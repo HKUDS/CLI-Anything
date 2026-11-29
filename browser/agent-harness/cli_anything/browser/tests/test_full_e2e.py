@@ -10,6 +10,8 @@ import os
 import pytest
 from click.testing import CliRunner
 
+from cli_anything.browser.core.session import Session
+from cli_anything.browser.utils import domshell_backend
 from cli_anything.browser.utils.domshell_backend import is_available
 from cli_anything.browser.browser_cli import cli
 
@@ -157,3 +159,57 @@ class TestCleanup:
         result = runner.invoke(cli, ["session", "daemon-stop"])
         # Should succeed whether daemon was running or not
         assert result.exit_code == 0
+
+
+class TestBackendContracts:
+    """What DOMShell accepts, not only what the wrappers emit (#315).
+
+    The unit tests in test_domshell_backend.py assert the exact command strings
+    the wrappers build. They would all still pass if DOMShell changed the
+    ``%here%`` semantic, stopped accepting a quoted ``cd`` argument, changed
+    the ``[lane: <id>]`` marker, or typed into the previously focused element
+    after a failed focus. These tests run the same workflows against a live
+    DOMShell and assert its answers.
+    """
+
+    def test_absolute_ls_anchors_at_the_tab_root_after_cd_drift(self):
+        """A drifted lane cwd must not change what an absolute path means."""
+        session = Session()
+        opened = domshell_backend.open_url(TEST_URL, session=session)
+        assert "error" not in opened, opened
+
+        moved = domshell_backend.cd("/main", session=session)
+        assert "error" not in moved, moved
+
+        root = domshell_backend.ls("/", session=session)
+        assert "error" not in root, root
+        assert root["entries"], root
+        # The split-and-check restores the harness's cwd after the anchor.
+        assert session.working_dir == "/main"
+
+    def test_a_failed_focus_never_types_into_the_page(self):
+        """focus and type are separate calls so a missing target types nothing."""
+        marker = "cli-anything-e2e-should-not-appear"
+        session = Session()
+        opened = domshell_backend.open_url(TEST_URL, session=session)
+        assert "error" not in opened, opened
+
+        typed = domshell_backend.type_text(
+            "/stale/missing/input", marker, session=session
+        )
+        assert "error" in typed, typed
+
+        found = domshell_backend.grep(marker, session=session)
+        assert marker not in (found.get("raw") or ""), found
+        assert not found.get("matches"), found
+
+    def test_the_lane_marker_is_parsed_and_reused(self):
+        """A real [lane: <id>] reply pins the session to that lane."""
+        session = Session()
+        opened = domshell_backend.open_url(TEST_URL, session=session)
+        assert "error" not in opened, opened
+        assert session.domshell_lane_id, opened
+
+        lane = session.domshell_lane_id
+        domshell_backend.ls("/", session=session)
+        assert session.domshell_lane_id == lane
