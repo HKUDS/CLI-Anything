@@ -804,6 +804,22 @@ class TestExport:
         monkeypatch.delenv("LOCALAPPDATA", raising=False)
         assert drawio_backend.find_drawio() == expected
 
+    def test_find_drawio_windows_native_program_files(self, monkeypatch):
+        """32-bit Python: %ProgramW6432% probes the native Program Files."""
+        from cli_anything.drawio.utils import drawio_backend
+
+        redirected = r"C:\Program Files (x86)"
+        native = r"C:\Program Files"
+        expected = os.path.join(native, "draw.io", "draw.io.exe")
+        monkeypatch.setattr(drawio_backend.shutil, "which", lambda name: None)
+        monkeypatch.setattr(
+            drawio_backend.os.path, "isfile", lambda p: p == expected
+        )
+        monkeypatch.setenv("ProgramFiles", redirected)
+        monkeypatch.setenv("ProgramW6432", native)
+        monkeypatch.delenv("LOCALAPPDATA", raising=False)
+        assert drawio_backend.find_drawio() == expected
+
 
 # ============================================================================
 # Complex workflows

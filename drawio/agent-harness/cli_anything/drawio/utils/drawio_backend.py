@@ -36,6 +36,13 @@ def find_drawio() -> str:
     # when draw.io was installed without adding it to PATH
     program_files = os.environ.get("ProgramFiles", r"C:\Program Files")
     windows_paths = [os.path.join(program_files, "draw.io", "draw.io.exe")]
+    # 32-bit Python on 64-bit Windows sees %ProgramFiles% redirected to
+    # "C:\Program Files (x86)"; %ProgramW6432% has the native location
+    native_program_files = os.environ.get("ProgramW6432")
+    if native_program_files and native_program_files != program_files:
+        windows_paths.append(
+            os.path.join(native_program_files, "draw.io", "draw.io.exe")
+        )
     local_app_data = os.environ.get("LOCALAPPDATA")
     if local_app_data:
         windows_paths.append(
