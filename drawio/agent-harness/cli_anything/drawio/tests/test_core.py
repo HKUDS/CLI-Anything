@@ -751,6 +751,59 @@ class TestExport:
         finally:
             os.unlink(path)
 
+    def test_render_or_save_fallback_writes_drawio(self, monkeypatch, tmp_path):
+        """Without the draw.io CLI the fallback saves a .drawio copy."""
+        from cli_anything.drawio.utils import drawio_backend
+
+        def _missing(**kwargs):
+            raise RuntimeError("draw.io desktop app is not installed")
+
+        monkeypatch.setattr(drawio_backend, "export_diagram", _missing)
+        s = Session()
+        proj_mod.new_project(s)
+        shapes_mod.add_shape(s, "rectangle", label="Fallback")
+
+        out = str(tmp_path / "out.png")
+        result = export_mod.render_or_save(s, out, "png", overwrite=True)
+        assert result["action"] == "export_fallback"
+        assert result["target_output"] == out
+        assert os.path.exists(result["drawio_file"])
+        assert not os.path.exists(out)
+
+    def test_export_render_fallback_exit_code(self, monkeypatch, tmp_path):
+        """Issue: export render must exit non-zero when no artifact is produced."""
+        from click.testing import CliRunner
+        from cli_anything.drawio import drawio_cli
+        from cli_anything.drawio.utils import drawio_backend
+
+        def _missing(**kwargs):
+            raise RuntimeError("draw.io desktop app is not installed")
+
+        monkeypatch.setattr(drawio_backend, "export_diagram", _missing)
+        runner = CliRunner()
+        proj = str(tmp_path / "t.drawio")
+        out = str(tmp_path / "out.png")
+        result = runner.invoke(drawio_cli.cli, ["project", "new", "-o", proj])
+        assert result.exit_code == 0, result.output
+        result = runner.invoke(
+            drawio_cli.cli,
+            ["--project", proj, "export", "render", out, "-f", "png", "--overwrite"],
+        )
+        assert result.exit_code == 1, result.output
+        assert not os.path.exists(out)
+
+    def test_find_drawio_windows_default_location(self, monkeypatch):
+        """find_drawio checks default Windows install paths off PATH."""
+        from cli_anything.drawio.utils import drawio_backend
+
+        expected = os.path.join(r"C:\Program Files", "draw.io", "draw.io.exe")
+        monkeypatch.setattr(drawio_backend.shutil, "which", lambda name: None)
+        monkeypatch.setattr(
+            drawio_backend.os.path, "isfile", lambda p: p == expected
+        )
+        monkeypatch.delenv("LOCALAPPDATA", raising=False)
+        assert drawio_backend.find_drawio() == expected
+
 
 # ============================================================================
 # Complex workflows

@@ -32,6 +32,19 @@ def find_drawio() -> str:
     if os.path.isfile(mac_path):
         return mac_path
 
+    # Windows default install locations (per-machine and per-user), used
+    # when draw.io was installed without adding it to PATH
+    program_files = os.environ.get("ProgramFiles", r"C:\Program Files")
+    windows_paths = [os.path.join(program_files, "draw.io", "draw.io.exe")]
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if local_app_data:
+        windows_paths.append(
+            os.path.join(local_app_data, "Programs", "draw.io", "draw.io.exe")
+        )
+    for path in windows_paths:
+        if os.path.isfile(path):
+            return path
+
     raise RuntimeError(
         "draw.io desktop app is not installed. Install it with:\n"
         "  macOS:   brew install --cask drawio\n"

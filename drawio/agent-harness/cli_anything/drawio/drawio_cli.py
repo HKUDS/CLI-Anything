@@ -534,6 +534,11 @@ def export_render(output_path, fmt, page_index, scale, width, height,
         transparent=transparent, crop=crop,
         overwrite=overwrite,
     )
+    if result.get("action") == "export_fallback":
+        # The requested artifact was not produced; report failure.
+        output(result, result.get("note", "Export failed"))
+        if not _repl_mode:
+            sys.exit(1)
     output(result, f"Exported to: {result.get('output', result.get('drawio_file', ''))}")
 
 
