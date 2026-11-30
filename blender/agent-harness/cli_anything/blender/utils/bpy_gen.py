@@ -528,9 +528,12 @@ def _gen_render_output(
         "HDR": "HDR", "FFMPEG": "FFMPEG",
     }
     bpy_format = format_map.get(fmt, "PNG")
+    media_type = "VIDEO" if bpy_format == "FFMPEG" else "IMAGE"
 
     lines = [
         "# ── Render Output ───────────────────────────────────────────",
+        "if hasattr(scene.render.image_settings, 'media_type'):",
+        f"    scene.render.image_settings.media_type = '{media_type}'",
         f"scene.render.image_settings.file_format = '{bpy_format}'",
         f"scene.render.filepath = {output_path!r}",
     ]

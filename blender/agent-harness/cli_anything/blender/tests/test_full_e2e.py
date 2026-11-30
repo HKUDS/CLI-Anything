@@ -1208,6 +1208,20 @@ class TestBlenderRenderE2E:
         assert result["file_size"] > 100
         print(f"\n  Rendered JPEG: {result['output']} ({result['file_size']:,} bytes)")
 
+    def test_render_ffmpeg_animation(self, tmp_path):
+        from cli_anything.blender.utils.blender_backend import render_scene_headless
+
+        project = create_scene(resolution_x=32, resolution_y=32, samples=1, frame_end=2)
+        set_render_settings(project, output_format="FFMPEG", use_denoising=False)
+        add_camera(project, set_active=True)
+
+        movie = tmp_path / "animation.mkv"
+        script = generate_full_script(project, str(movie), animation=True)
+        render_scene_headless(script, str(movie), timeout=120)
+
+        with movie.open("rb") as stream:
+            assert stream.read(4) == b"\x1a\x45\xdf\xa3"  # Matroska header
+
 
 class TestBlenderRenderScriptE2E:
     """Test the render_script function directly."""
