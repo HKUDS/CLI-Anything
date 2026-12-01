@@ -44,7 +44,10 @@ def local_api_scope(runtime: RuntimeContext, library_id: int) -> str:
     if library["type"] == "user":
         return "/api/users/0"
     if library["type"] == "group":
-        return f"/api/groups/{int(library['libraryID'])}"
+        group_id = library["groupID"]
+        if group_id is None:
+            raise RuntimeError(f"No Zotero group ID for local library {library_id}")
+        return f"/api/groups/{group_id}"
     raise RuntimeError(f"Unsupported library type for Zotero Local API: {library['type']}")
 
 

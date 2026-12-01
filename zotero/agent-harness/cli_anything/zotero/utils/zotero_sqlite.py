@@ -119,9 +119,11 @@ def resolve_library(sqlite_path: Path | str, ref: str | int) -> Optional[dict[st
     with closing(connect_readonly(sqlite_path)) as conn:
         row = conn.execute(
             """
-            SELECT libraryID, type, editable, filesEditable, version, storageVersion, lastSync, archived
-            FROM libraries
-            WHERE libraryID = ?
+            SELECT l.libraryID, l.type, l.editable, l.filesEditable, l.version,
+                   l.storageVersion, l.lastSync, l.archived, g.groupID
+            FROM libraries l
+            LEFT JOIN groups g ON g.libraryID = l.libraryID
+            WHERE l.libraryID = ?
             """,
             (library_id,),
         ).fetchone()
@@ -538,28 +540,37 @@ def resolve_attachment_real_path(item: dict[str, Any], data_dir: Path | str) -> 
 
 def fetch_saved_searches(sqlite_path: Path | str, library_id: int | None = None) -> list[dict[str, Any]]:
     with closing(connect_readonly(sqlite_path)) as conn:
+        conn.execute("BEGIN")
         rows = conn.execute(
             """
             SELECT savedSearchID, savedSearchName, clientDateModified, libraryID, key, version
             FROM savedSearches
             WHERE (? IS NULL OR libraryID = ?)
-            ORDER BY savedSearchName COLLATE NOCASE
+            ORDER BY savedSearchName COLLATE NOCASE, savedSearchID
             """,
             (library_id, library_id),
         ).fetchall()
-        searches = _as_dicts(rows)
-        for search in searches:
-            condition_rows = conn.execute(
-                """
-                SELECT searchConditionID, condition, operator, value, required
-                FROM savedSearchConditions
-                WHERE savedSearchID = ?
-                ORDER BY searchConditionID
-                """,
-                (search["savedSearchID"],),
-            ).fetchall()
-            search["conditions"] = _as_dicts(condition_rows)
-    return searches
+        searches = {row["savedSearchID"]: dict(row, conditions=[]) for row in rows}
+        if not searches:
+            return []
+
+        conditions = conn.execute(
+            """
+            SELECT c.*
+            FROM savedSearchConditions c
+            JOIN savedSearches s ON s.savedSearchID = c.savedSearchID
+            WHERE (? IS NULL OR s.libraryID = ?)
+            ORDER BY c.savedSearchID, c.searchConditionID
+            """,
+            (library_id, library_id),
+        )
+        # Zotero 10 removed the required column. Keep the field in the CLI output.
+        has_required = any(column[0] == "required" for column in conditions.description)
+        for row in conditions:
+            condition = {key: row[key] for key in ("searchConditionID", "condition", "operator", "value")}
+            condition["required"] = row["required"] if has_required else None
+            searches[row["savedSearchID"]]["conditions"].append(condition)
+    return list(searches.values())
 
 
 def resolve_saved_search(sqlite_path: Path | str, ref: str | int, *, library_id: int | None = None) -> Optional[dict[str, Any]]:

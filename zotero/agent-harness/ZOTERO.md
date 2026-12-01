@@ -335,7 +335,7 @@ Primary behavior:
 
 - when Local API is available, query the library-aware Zotero route:
   - `/api/users/0/...` for the local user library
-  - `/api/groups/<libraryID>/...` for group libraries
+  - `/api/groups/<groupID>/...` for group libraries, using the `groups` table to map the local library ID to Zotero's group ID
 - resolve Local API result keys back through SQLite so results always include local `itemID` and `key`
 
 Fallback behavior:

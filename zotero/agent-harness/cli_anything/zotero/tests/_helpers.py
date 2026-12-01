@@ -87,6 +87,7 @@ BuildID=20260114201345
         cur.executescript(
             """
             CREATE TABLE libraries (libraryID INTEGER PRIMARY KEY, type TEXT, editable INTEGER, filesEditable INTEGER, version INTEGER, storageVersion INTEGER, lastSync INTEGER, archived INTEGER);
+            CREATE TABLE groups (groupID INTEGER PRIMARY KEY, libraryID INTEGER NOT NULL UNIQUE REFERENCES libraries(libraryID), name TEXT, description TEXT, version INTEGER);
             CREATE TABLE itemTypes (itemTypeID INTEGER PRIMARY KEY, typeName TEXT, templateItemTypeID INTEGER, display INTEGER);
             CREATE TABLE items (itemID INTEGER PRIMARY KEY, itemTypeID INTEGER, dateAdded TEXT, dateModified TEXT, clientDateModified TEXT, libraryID INTEGER, key TEXT, version INTEGER, synced INTEGER);
             CREATE TABLE fields (fieldID INTEGER PRIMARY KEY, fieldName TEXT, fieldFormatID INTEGER);
@@ -112,6 +113,7 @@ BuildID=20260114201345
             "INSERT INTO libraries VALUES (?, ?, 1, 1, 1, 1, 0, 0)",
             [(1, "user"), (2, "group")],
         )
+        cur.execute("INSERT INTO groups VALUES (74291, 2, 'Sample Group', '', 1)")
         cur.executemany(
             "INSERT INTO itemTypes VALUES (?, ?, NULL, 1)",
             [(1, "journalArticle"), (2, "attachment"), (3, "note")],
@@ -528,13 +530,13 @@ def fake_zotero_http_server(
                     ],
                 )
                 return
-            if path.startswith("/api/groups/2/items/top"):
+            if path == "/api/groups/74291/items/top":
                 self._json_response(200, [{"key": "GROUPKEY", "data": {"title": "Group Title"}}])
                 return
-            if path.startswith("/api/groups/2/collections/GCOLLAAA/items/top"):
+            if path == "/api/groups/74291/collections/GCOLLAAA/items/top":
                 self._json_response(200, [{"key": "GROUPKEY", "data": {"title": "Group Title"}}])
                 return
-            if path.startswith("/api/groups/2/searches/GSEARCHKEY/items"):
+            if path == "/api/groups/74291/searches/GSEARCHKEY/items":
                 self._json_response(200, [{"key": "GROUPKEY"}])
                 return
             if path.startswith("/api/users/0/searches/SEARCHKEY/items"):
@@ -543,10 +545,10 @@ def fake_zotero_http_server(
             if path.startswith("/api/users/0/items/REG12345"):
                 self._item_response("REG12345", query)
                 return
-            if path.startswith("/api/groups/2/items/GROUPKEY"):
+            if path == "/api/groups/74291/items/GROUPKEY":
                 self._item_response("GROUPKEY", query)
                 return
-            if path.startswith("/api/"):
+            if path == "/api/":
                 self.send_response(local_api_root_status)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
