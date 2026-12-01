@@ -23,6 +23,7 @@
 
 ### SQLite Inspection
 
+- literal `%20` and `#` in data-directory names, including read-only access to the selected database
 - libraries
 - collections and collection tree
 - title search and collection search

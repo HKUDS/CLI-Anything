@@ -26,7 +26,7 @@ def connect_readonly(sqlite_path: Path | str) -> sqlite3.Connection:
     path = Path(sqlite_path).resolve()
     if not path.exists():
         raise FileNotFoundError(f"Zotero database not found: {path}")
-    uri = f"file:{path.as_posix()}?mode=ro&immutable=1"
+    uri = f"{path.as_uri()}?mode=ro&immutable=1"
     connection = sqlite3.connect(uri, uri=True, timeout=1.0)
     connection.row_factory = sqlite3.Row
     return connection

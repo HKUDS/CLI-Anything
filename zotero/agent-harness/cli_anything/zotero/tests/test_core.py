@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
@@ -71,6 +73,25 @@ class SQLiteInspectionTests(unittest.TestCase):
         libraries = zotero_sqlite.fetch_libraries(self.env["sqlite_path"])
         self.assertEqual(len(libraries), 2)
         self.assertEqual([entry["type"] for entry in libraries], ["user", "group"])
+
+    def test_literal_percent_escape_does_not_select_the_sibling_library(self):
+        root = Path(self.tmpdir.name)
+        sibling = create_sample_environment(root / "Reading Room")["sqlite_path"]
+        selected = create_sample_environment(root / "Reading%20Room")["sqlite_path"]
+        with closing(sqlite3.connect(sibling)) as conn:
+            conn.execute("UPDATE itemDataValues SET value = 'Sibling title' WHERE value = 'Sample Title'")
+            conn.commit()
+
+        self.assertEqual(zotero_sqlite.resolve_item(selected, "REG12345")["title"], "Sample Title")
+
+    def test_hash_in_data_directory_preserves_readonly_access(self):
+        root = Path(self.tmpdir.name)
+        database = create_sample_environment(root / "Topic#4")["sqlite_path"]
+        with closing(zotero_sqlite.connect_readonly(database)) as conn:
+            self.assertFalse((root / "Topic").exists())
+            self.assertEqual(conn.execute("SELECT count(*) FROM libraries").fetchone()[0], 2)
+            with self.assertRaisesRegex(sqlite3.OperationalError, "readonly"):
+                conn.execute("PRAGMA user_version = 123")
 
     def test_fetch_collections_and_tree(self):
         collections = zotero_sqlite.fetch_collections(self.env["sqlite_path"], library_id=1)
