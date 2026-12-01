@@ -76,7 +76,7 @@ def create_blank_diagram(page_width: int = 850, page_height: int = 1100,
     """
     mxfile = ET.Element("mxfile")
     mxfile.set("host", "cli-anything")
-    mxfile.set("agent", "cli-anything-drawio/1.0.0")
+    mxfile.set("agent", "cli-anything-drawio/1.0.1")
     mxfile.set("version", "24.0.0")
 
     diagram = ET.SubElement(mxfile, "diagram")
@@ -395,27 +395,38 @@ def add_edge(mxfile: ET.Element, source_id: str, target_id: str,
 
 def remove_cell(mxfile: ET.Element, cell_id: str,
                 diagram_index: int = 0) -> bool:
-    """Remove a cell by ID. Also removes edges connected to it.
-
-    Returns True if the cell was found and removed.
-    """
+    """Remove a shape or edge, its descendants and all incident edges on this page."""
     root = get_root(mxfile, diagram_index)
-    removed = False
+    record_ids = {}
+    dependents = {}
+    found = False
+    for record in root:
+        # A user object owns the ID. Its mxCell owns the graph references.
+        cell = record if record.tag == "mxCell" else record.find("mxCell")
+        if cell is None:
+            continue
+        cid = record.get("id") or cell.get("id")
+        if not cid:
+            continue
+        record_ids[record] = cid
+        if cid == cell_id and (cell.get("vertex") == "1" or cell.get("edge") == "1"):
+            found = True
+        for ref in ("parent", "source", "target"):
+            owner = cell.get(ref)
+            if owner is not None:
+                dependents.setdefault(owner, []).append(cid)
 
-    # First collect edges connected to this cell
-    to_remove = []
-    for cell in root.findall("mxCell"):
-        cid = cell.get("id", "")
-        if cid == cell_id:
-            to_remove.append(cell)
-            removed = True
-        elif cell.get("source") == cell_id or cell.get("target") == cell_id:
-            to_remove.append(cell)
-
-    for cell in to_remove:
-        root.remove(cell)
-
-    return removed
+    if not found:
+        return False
+    pending = [cell_id]
+    removed = {cell_id}
+    while pending:
+        for cid in dependents.get(pending.pop(), ()):
+            if cid not in removed:
+                removed.add(cid)
+                pending.append(cid)
+    root[:] = [record for record in root if record_ids.get(record) not in removed]
+    return True
 
 
 def update_cell_label(mxfile: ET.Element, cell_id: str, label: str,

@@ -12,6 +12,7 @@
 - Add edge with source/target
 - Remove cell
 - Remove vertex also removes connected edges
+- Delete nested groups and edge labels while preserving unrelated cells, other pages and undo history
 - Find cell by ID (found and not found)
 - Update cell label
 - Move cell
