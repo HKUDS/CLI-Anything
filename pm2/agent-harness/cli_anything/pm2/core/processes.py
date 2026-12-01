@@ -4,13 +4,14 @@ import json
 from typing import Any
 
 from ..utils.pm2_backend import pm2_jlist, pm2_describe
+from ..utils.redaction import redact_process_env, redact_processes
 
 
 def list_processes(as_json: bool = False) -> str | list[dict[str, Any]]:
     """List all PM2 processes.
 
     Args:
-        as_json: If True, return raw list of dicts. Otherwise, formatted string.
+        as_json: If True, return a list of dicts. Otherwise, formatted string.
 
     Returns:
         Formatted table string or list of process dicts.
@@ -18,7 +19,7 @@ def list_processes(as_json: bool = False) -> str | list[dict[str, Any]]:
     processes = pm2_jlist()
 
     if as_json:
-        return processes
+        return redact_processes(processes)
 
     if not processes:
         return "No PM2 processes running."
@@ -45,10 +46,10 @@ def describe_process(name: str, as_json: bool = False) -> str | dict[str, Any] |
 
     Args:
         name: Process name or ID.
-        as_json: If True, return raw dict.
+        as_json: If True, return a dict.
 
     Returns:
-        Formatted info string, raw dict, or None if not found.
+        Formatted info string, dict, or None if not found.
     """
     info = pm2_describe(name)
 
@@ -56,7 +57,7 @@ def describe_process(name: str, as_json: bool = False) -> str | dict[str, Any] |
         return None
 
     if as_json:
-        return info
+        return redact_process_env(info)
 
     pm2_env = info.get("pm2_env", {})
     monit = info.get("monit", {})

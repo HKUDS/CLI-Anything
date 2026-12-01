@@ -7,6 +7,7 @@ Test suites for the PM2 CLI-Anything harness.
 | File              | Type   | Count | Dependencies         |
 |-------------------|--------|-------|----------------------|
 | `test_core.py`    | Unit   | 28    | None (mocked subprocess) |
+| `test_redaction.py`| Unit   | 57    | None (mocked subprocess) |
 | `test_full_e2e.py`| E2E    | 9     | pm2 installed, CLI on PATH |
 
 ## Running Tests
@@ -57,6 +58,23 @@ python -m pytest cli_anything/pm2/tests/test_full_e2e.py -v
 - [x] `_output()` human dict with [ERROR] prefix
 - [x] `_format_bytes()` zero bytes
 - [x] `_format_bytes()` megabytes
+
+### Unit Tests (test_redaction.py)
+
+- [x] `is_sensitive_key()` detects token/key/secret/password style names
+- [x] `is_sensitive_key()` detects abbreviated forms (`S_PW`, `DB_PASS`)
+- [x] `is_sensitive_key()` ignores harmless names (`NODE_ENV`, `PORT`, `PATH`)
+- [x] `is_sensitive_key()` ignores `PWD` (shell working directory)
+- [x] `mask_value()` masks strings, preserves `None` and empty strings
+- [x] `redact_mapping()` masks nested dicts and lists
+- [x] `redact_mapping()` does not mutate its input
+- [x] `redact_process_env()` masks secrets in `pm2_env.env`
+- [x] `redact_process_env()` masks secrets flattened onto `pm2_env`
+- [x] `redact_process_env()` preserves non-secret env values
+- [x] `redact_process_env()` leaves the input untouched
+- [x] `redact_processes()` masks a full `jlist` payload
+- [x] `--json process list` does not leak environment secrets
+- [x] `--json process describe` does not leak environment secrets
 
 ### E2E Tests (test_full_e2e.py)
 
