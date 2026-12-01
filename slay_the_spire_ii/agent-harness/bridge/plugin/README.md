@@ -70,3 +70,7 @@ into:
 ```
 
 After that, launch the game and enable the `STS2_Bridge` mod.
+
+On Windows, close the game and copy both files from `../install/bridge_plugin/`
+to `<game_install>/mods/STS2_Bridge/`. Replace the previous bridge when updating.
+Bridge 0.3.1 resolves the missing `CombatManager.get_IsPlayPhase()` error during combat.

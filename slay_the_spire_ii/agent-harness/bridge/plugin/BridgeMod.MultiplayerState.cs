@@ -232,7 +232,7 @@ public static partial class BridgeMod
 
         battle["round"] = combatState.RoundNumber;
         battle["turn"] = combatState.CurrentSide.ToString().ToLower();
-        battle["is_play_phase"] = CombatManager.Instance.IsPlayPhase;
+        battle["is_play_phase"] = CombatPhase.IsPlayableFor(LocalContext.GetMe(runState));
         battle["all_players_ready"] = CombatManager.Instance.AllPlayersReadyToEndTurn();
 
         // All players in combat — full state for local player, summary for others
@@ -368,15 +368,20 @@ public static partial class BridgeMod
             if (currentRelics != null)
             {
                 var bids = new List<Dictionary<string, object?>>();
+                // The same game method returns int? on older builds and a PlayerVote on newer builds.
+                var readVote = typeof(TreasureRoomRelicSynchronizer).GetMethod("GetPlayerVote", [typeof(Player)])!;
+                var indexField = readVote.ReturnType.GetField("index");
+                var receivedField = readVote.ReturnType.GetField("voteReceived");
                 foreach (var player in runState.Players)
                 {
-                    var vote = treasureSync.GetPlayerVote(player);
+                    var vote = readVote.Invoke(treasureSync, [player]);
+                    int? index = vote as int? ?? (vote == null ? null : (int?)indexField?.GetValue(vote));
                     bids.Add(new Dictionary<string, object?>
                     {
                         ["player"] = SafeGetText(() => player.Character.Title),
                         ["is_local"] = LocalContext.IsMe(player),
-                        ["voted"] = vote != null,
-                        ["vote_relic_index"] = vote
+                        ["voted"] = vote is int || (vote != null && receivedField?.GetValue(vote) is true),
+                        ["vote_relic_index"] = index
                     });
                 }
                 state["bids"] = bids;

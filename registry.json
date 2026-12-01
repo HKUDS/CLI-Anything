@@ -828,7 +828,7 @@
     {
       "name": "slay_the_spire_ii",
       "display_name": "Slay the Spire 2",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "description": "Control the real Slay the Spire 2 game via local STS2_Bridge HTTP API",
       "requires": "Slay the Spire 2 (Steam) with STS2_Bridge mod enabled",
       "homepage": "https://github.com/HKUDS/CLI-Anything/tree/main/slay_the_spire_ii",

@@ -13,7 +13,7 @@ with open("cli_anything/slay_the_spire_ii/README.md", "r", encoding="utf-8") as 
 
 setup(
     name="cli-anything-slay-the-spire-ii",
-    version="1.0.0",
+    version="1.0.1",
     author="cli-anything contributors",
     author_email="",
     description="CLI harness for Slay the Spire 2 - Control the real game via a local bridge mod. Requires: Slay the Spire 2 (Steam) with STS2_Bridge mod enabled",

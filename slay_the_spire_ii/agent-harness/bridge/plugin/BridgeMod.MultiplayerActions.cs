@@ -61,7 +61,7 @@ public static partial class BridgeMod
     {
         if (!CombatManager.Instance.IsInProgress)
             return Error("Not in combat");
-        if (!CombatManager.Instance.IsPlayPhase)
+        if (!CombatPhase.IsPlayableFor(player))
             return Error("Not in play phase — cannot act during enemy turn");
         if (CombatManager.Instance.PlayerActionsDisabled)
             return Error("Player actions are currently disabled");
@@ -75,7 +75,7 @@ public static partial class BridgeMod
         if (hand != null && (hand.InCardPlay || hand.CurrentMode != NPlayerHand.Mode.Play))
             return Error("Cannot end turn while a card is being played or hand is in selection mode");
 
-        var combatState = player.Creature.CombatState;
+        var combatState = CombatManager.Instance.DebugOnlyGetState();
         if (combatState == null)
             return Error("No combat state");
 
@@ -94,7 +94,7 @@ public static partial class BridgeMod
     {
         if (!CombatManager.Instance.IsInProgress)
             return Error("Not in combat");
-        if (!CombatManager.Instance.IsPlayPhase)
+        if (!CombatPhase.IsPlayableFor(player))
             return Error("Not in play phase — cannot act during enemy turn");
         if (CombatManager.Instance.PlayerActionsDisabled)
             return Error("Player actions are currently disabled");
@@ -103,7 +103,7 @@ public static partial class BridgeMod
         if (!CombatManager.Instance.IsPlayerReadyToEndTurn(player))
             return Error("Not ready to end turn — nothing to undo");
 
-        var combatState = player.Creature.CombatState;
+        var combatState = CombatManager.Instance.DebugOnlyGetState();
         if (combatState == null)
             return Error("No combat state");
 

@@ -18,7 +18,7 @@ namespace STS2_Bridge;
 [ModInitializer("Initialize")]
 public static partial class BridgeMod
 {
-    public const string Version = "0.3.0";
+    public const string Version = "0.3.1";
 
     private static HttpListener? _listener;
     private static Thread? _serverThread;

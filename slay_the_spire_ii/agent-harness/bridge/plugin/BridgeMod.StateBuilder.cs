@@ -350,10 +350,10 @@ public static partial class BridgeMod
 
         battle["round"] = combatState.RoundNumber;
         battle["turn"] = combatState.CurrentSide.ToString().ToLower();
-        battle["is_play_phase"] = CombatManager.Instance.IsPlayPhase;
+        var player = LocalContext.GetMe(runState);
+        battle["is_play_phase"] = CombatPhase.IsPlayableFor(player);
 
         // Player state
-        var player = LocalContext.GetMe(runState);
         if (player != null)
         {
             battle["player"] = BuildPlayerState(player);
@@ -578,7 +578,7 @@ public static partial class BridgeMod
                 };
                 try
                 {
-                    var targets = creature.CombatState?.PlayerCreatures;
+                    var targets = CombatManager.Instance.DebugOnlyGetState()?.PlayerCreatures;
                     if (targets != null)
                     {
                         string label = intent.GetIntentLabel(targets, creature).GetFormattedText();
@@ -728,7 +728,7 @@ public static partial class BridgeMod
             };
         }
 
-        var inventory = merchantRoom.Inventory;
+        var inventory = GetLocalShopInventory(merchantRoom);
         var items = new List<Dictionary<string, object?>>();
         int index = 0;
 
