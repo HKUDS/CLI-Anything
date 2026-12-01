@@ -303,13 +303,18 @@ def _cell_data(cell_elem: ET.Element) -> Optional[Dict[str, Any]]:
     formula = _normalize_formula(_attr(cell_elem, "table", "formula"))
     text = _text_content(cell_elem)
     numeric_value = _attr(cell_elem, "office", "value")
+    temporal_value = _attr(cell_elem, "office", f"{value_type}-value") if value_type in ("date", "time") else None
 
-    if not formula and not numeric_value and not text:
+    if not formula and not numeric_value and not temporal_value and not text:
         return None
 
-    if value_type in ("float", "currency", "percentage") and numeric_value is not None:
+    value: Any
+    if temporal_value:
+        value = temporal_value
+        cell_type = value_type
+    elif value_type in ("float", "currency", "percentage") and numeric_value is not None:
         try:
-            value: Any = float(numeric_value)
+            value = float(numeric_value)
             cell_type = "float"
         except ValueError:
             value = numeric_value
@@ -322,6 +327,8 @@ def _cell_data(cell_elem: ET.Element) -> Optional[Dict[str, Any]]:
         cell_type = "string"
 
     data = {"value": value, "type": cell_type}
+    if temporal_value and text:
+        data["display_text"] = text
     if formula:
         data["formula"] = formula
     return data

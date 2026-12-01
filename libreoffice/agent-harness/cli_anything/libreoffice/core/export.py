@@ -303,7 +303,8 @@ def _sheet_to_html(sheet: Dict[str, Any]) -> str:
         for c in range(1, max_col + 1):
             ref = _num_to_col(c) + str(r)
             if ref in cells:
-                val = html_module.escape(str(cells[ref].get("value", "")))
+                cell = cells[ref]
+                val = html_module.escape(str(cell.get("display_text", cell.get("value", ""))))
             else:
                 val = ""
             row_cells.append(f"<td>{val}</td>")
@@ -391,7 +392,8 @@ def _sheet_to_text(sheet: Dict[str, Any]) -> str:
         for c in range(1, max_col + 1):
             ref = _num_to_col(c) + str(r)
             if ref in cells:
-                row_vals.append(str(cells[ref].get("value", "")))
+                cell = cells[ref]
+                row_vals.append(str(cell.get("display_text", cell.get("value", ""))))
             else:
                 row_vals.append("")
         lines.append("\t".join(row_vals))

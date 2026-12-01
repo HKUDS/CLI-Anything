@@ -27,6 +27,7 @@ All unit tests use synthetic/in-memory data only. No LibreOffice installation re
 - List supported import formats, including ODF and Microsoft Office extensions
 - Import generated ODT into Writer project content
 - Import generated ODS into Calc sheets and cells
+- Round-trip typed dates, date-times and elapsed durations with and without display paragraphs
 - Normalize imported Calc formulas before re-export
 - Import generated ODP into Impress slides
 - Route DOCX import through LibreOffice conversion without requiring LibreOffice in unit tests
