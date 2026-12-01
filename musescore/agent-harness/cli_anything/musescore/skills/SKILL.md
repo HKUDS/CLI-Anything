@@ -1,7 +1,7 @@
 ---
 name: musescore
 display_name: MuseScore
-version: 1.0.0
+version: 1.0.1
 description: CLI for music notation — transpose, export PDF/audio/MIDI, extract parts, manage instruments
 requires: MuseScore 4 (musescore.org)
 entry_point: cli-anything-musescore

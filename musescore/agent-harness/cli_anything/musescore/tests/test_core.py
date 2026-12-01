@@ -194,6 +194,56 @@ from cli_anything.musescore.utils.mscx_xml import (
 
 
 class TestXMLParsing:
+    @pytest.mark.parametrize("master_first", [True, False])
+    def test_instrument_edit_preserves_excerpt_archive(self, tmp_path, master_first):
+        from cli_anything.musescore.core.instruments import add_instrument
+
+        source, output = tmp_path / "renamed.mscz", tmp_path / "out.mscz"
+        score = b"<museScore><Score><Part><Instrument><longName>Piano</longName></Instrument></Part></Score></museScore>"
+        other = {
+            "Excerpts/Piano/Piano.mscx": b"<museScore><Score/></museScore>",
+            "Excerpts/Piano/score_style.mss": b"part style",
+            "Excerpts/Piano/viewsettings.json": b'{"part": true}',
+            "Excerpts/Piano/audiosettings.json": b'{"pan": 1}',
+            "score_style.mss": b"",
+            "audiosettings.json": b'{"master": true}',
+            "META-INF/container.xml": b"<container/>",
+        }
+        with zipfile.ZipFile(source, "w") as archive:
+            if master_first:
+                archive.writestr("original.mscx", score)
+            for name, contents in other.items():
+                archive.writestr(name, contents)
+            if not master_first:
+                archive.writestr("original.mscx", score)
+
+        add_instrument(str(source), str(output), "strings.violin", "Violin")
+        with zipfile.ZipFile(output) as archive:
+            assert set(archive.namelist()) == {"original.mscx", *other}
+            assert {name: archive.read(name) for name in other} == other
+            root = ET.fromstring(archive.read("original.mscx"))
+            assert [n.text for n in root.findall("Score/Part/Instrument/longName")] == ["Piano", "Violin"]
+
+    def test_mscz_matches_archive_name_before_other_root_scores(self, tmp_path):
+        from cli_anything.musescore.utils.mscx_xml import read_mscz
+
+        path = tmp_path / "work.mscz"
+        with zipfile.ZipFile(path, "w") as archive:
+            for name in ("first.mscx", "work.mscx", "last.mscx"):
+                archive.writestr(name, b"<museScore><Score/></museScore>")
+        data = read_mscz(str(path))
+        assert data["mscx_filename"] == "work.mscx"
+        assert set(data["other_files"]) == {"first.mscx", "last.mscx"}
+
+    def test_mscz_requires_a_root_score(self, tmp_path):
+        from cli_anything.musescore.utils.mscx_xml import read_mscz
+
+        path = tmp_path / "only-excerpts.mscz"
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("Excerpts/Flute/Flute.mscx", b"<museScore><Score/></museScore>")
+        with pytest.raises(ValueError, match="root"):
+            read_mscz(str(path))
+
     def _make_musicxml(self, fifths=-5, beats="4", beat_type="4",
                        title="Test Score", num_measures=4, num_notes=16):
         """Create a synthetic MusicXML tree for testing."""

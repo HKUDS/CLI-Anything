@@ -88,22 +88,27 @@ def read_mscz(path: str) -> dict:
     }
 
     with zipfile.ZipFile(path, "r") as zf:
-        for name in zf.namelist():
-            if name.endswith(".mscx"):
-                result["mscx_filename"] = name
-                xml_bytes = zf.read(name)
-                result["mscx"] = ET.ElementTree(_defused_fromstring(xml_bytes))
-            elif name == "score_style.mss" or name.endswith("/score_style.mss"):
+        names = zf.namelist()
+        # MuseScore prefers the archive basename, then a score in the ZIP root.
+        main_name = Path(path).with_suffix(".mscx").name
+        if main_name not in names:
+            main_name = next((n for n in names if "/" not in n and n.lower().endswith(".mscx")), None)
+        if main_name is None:
+            raise ValueError(f"No root .mscx score found inside {path}")
+
+        result["mscx_filename"] = main_name
+        result["mscx"] = ET.ElementTree(_defused_fromstring(zf.read(main_name)))
+        for name in names:
+            if name == main_name:
+                continue
+            if name == "score_style.mss":
                 result["style"] = zf.read(name).decode("utf-8")
-            elif name == "audiosettings.json" or name.endswith("/audiosettings.json"):
+            elif name == "audiosettings.json":
                 result["audio_settings"] = zf.read(name).decode("utf-8")
-            elif name == "viewsettings.json" or name.endswith("/viewsettings.json"):
+            elif name == "viewsettings.json":
                 result["view_settings"] = zf.read(name).decode("utf-8")
             else:
                 result["other_files"][name] = zf.read(name)
-
-    if result["mscx"] is None:
-        raise ValueError(f"No .mscx file found inside {path}")
 
     return result
 
@@ -126,13 +131,13 @@ def write_mscz(path: str, data: dict) -> Path:
         zf.writestr(mscx_filename, xml_str)
 
         # Write style
-        if data.get("style"):
+        if data.get("style") is not None:
             zf.writestr("score_style.mss", data["style"])
 
         # Write settings
-        if data.get("audio_settings"):
+        if data.get("audio_settings") is not None:
             zf.writestr("audiosettings.json", data["audio_settings"])
-        if data.get("view_settings"):
+        if data.get("view_settings") is not None:
             zf.writestr("viewsettings.json", data["view_settings"])
 
         # Write other files

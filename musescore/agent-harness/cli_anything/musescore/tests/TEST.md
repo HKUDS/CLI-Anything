@@ -2,6 +2,8 @@
 
 ## Test Plan
 
+MSCZ instrument-edit regressions cover root-score selection and byte-for-byte preservation of excerpt scores and their settings.
+
 ### Unit Tests (`test_core.py`)
 
 | # | Test | Module | Description |
