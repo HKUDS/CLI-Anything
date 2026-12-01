@@ -970,7 +970,11 @@ class TestInstaller:
         ):
             def communicate(timeout=None):
                 if timeout is not None:
-                    handler = register_signal.call_args.args[1]
+                    handler = next(
+                        call.args[1]
+                        for call in register_signal.call_args_list
+                        if call.args[0] == signal.SIGHUP and call.args[1] != signal.SIG_DFL
+                    )
                     handler(signal.SIGHUP, None)
                 return "", ""
 
@@ -1010,6 +1014,114 @@ class TestInstaller:
         terminate.assert_called_once_with(process)
         assert process.communicate.call_count == 2
         assert (signal.SIGTERM, signal.SIG_DFL) in [call.args for call in register_signal.call_args_list]
+
+    @pytest.mark.skipif(not hasattr(signal, "SIGQUIT"), reason="POSIX quit")
+    @patch("cli_hub.installer._terminate_process_tree")
+    @patch("cli_hub.installer.subprocess.Popen")
+    def test_sigquit_reaps_detached_installer(self, popen, terminate):
+        process = popen.return_value
+        with (
+            patch("cli_hub.installer.signal.getsignal", return_value=signal.SIG_DFL),
+            patch("cli_hub.installer.signal.signal") as register_signal,
+        ):
+            def communicate(timeout=None):
+                if timeout is not None:
+                    handler = next(
+                        call.args[1]
+                        for call in register_signal.call_args_list
+                        if call.args[0] == signal.SIGQUIT and call.args[1] != signal.SIG_DFL
+                    )
+                    handler(signal.SIGQUIT, None)
+                return "", ""
+
+            process.communicate.side_effect = communicate
+            with pytest.raises(SystemExit) as error:
+                _run_command("pip install example", timeout=60)
+
+        assert error.value.code == 128 + signal.SIGQUIT
+        terminate.assert_called_once_with(process)
+        assert process.communicate.call_count == 2
+
+    @pytest.mark.skipif(not hasattr(signal, "SIGTERM"), reason="POSIX termination")
+    @patch("cli_hub.installer._terminate_process_tree")
+    @patch("cli_hub.installer.subprocess.Popen")
+    def test_repeated_termination_signal_during_cleanup_is_coalesced(self, popen, terminate):
+        process = popen.return_value
+        with (
+            patch("cli_hub.installer.signal.getsignal", return_value=signal.SIG_DFL),
+            patch("cli_hub.installer.signal.signal") as register_signal,
+        ):
+            def handler():
+                return next(
+                    call.args[1]
+                    for call in register_signal.call_args_list
+                    if call.args[0] == signal.SIGTERM and call.args[1] != signal.SIG_DFL
+                )
+
+            def communicate(timeout=None):
+                if timeout is not None:
+                    handler()(signal.SIGTERM, None)
+                return "", ""
+
+            def terminate_and_repeat(_process):
+                handler()(signal.SIGTERM, None)
+
+            process.communicate.side_effect = communicate
+            terminate.side_effect = terminate_and_repeat
+            with pytest.raises(SystemExit) as error:
+                _run_command("pip install example", timeout=60)
+
+        assert error.value.code == 128 + signal.SIGTERM
+        terminate.assert_called_once_with(process)
+        assert process.communicate.call_count == 2
+
+    @pytest.mark.skipif(not hasattr(signal, "SIGTSTP"), reason="POSIX job control")
+    @patch("cli_hub.installer.os.killpg")
+    @patch("cli_hub.installer.os.kill")
+    @patch("cli_hub.installer.subprocess.Popen")
+    def test_job_control_signals_are_forwarded(self, popen, kill, killpg):
+        process = popen.return_value
+        with (
+            patch("cli_hub.installer.signal.getsignal", return_value=signal.SIG_DFL),
+            patch("cli_hub.installer.signal.signal") as register_signal,
+        ):
+            def installed_handler(signum):
+                return next(
+                    call.args[1]
+                    for call in register_signal.call_args_list
+                    if call.args[0] == signum and call.args[1] != signal.SIG_DFL
+                )
+
+            def communicate(timeout=None):
+                installed_handler(signal.SIGTSTP)(signal.SIGTSTP, None)
+                installed_handler(signal.SIGCONT)(signal.SIGCONT, None)
+                return "", ""
+
+            process.communicate.side_effect = communicate
+            _run_command("pip install example", timeout=60)
+
+        killpg.assert_any_call(process.pid, signal.SIGTSTP)
+        kill.assert_any_call(os.getpid(), signal.SIGSTOP)
+        killpg.assert_any_call(process.pid, signal.SIGCONT)
+
+    @patch("cli_hub.installer._terminate_process_tree")
+    @patch("cli_hub.installer.subprocess.Popen")
+    def test_timeout_drain_is_bounded_when_a_descendant_keeps_pipes_open(self, popen, terminate):
+        process = popen.return_value
+        process.communicate.side_effect = [
+            subprocess.TimeoutExpired("installer", 60),
+            subprocess.TimeoutExpired("installer", 5, output=b"partial out", stderr=b"partial err"),
+        ]
+
+        result = _run_command("pip install example", timeout=60)
+
+        terminate.assert_called_once_with(process)
+        process.stdout.close.assert_called_once_with()
+        process.stderr.close.assert_called_once_with()
+        process.wait.assert_called_once_with(timeout=5)
+        assert result.returncode == 124
+        assert result.stdout == "partial out"
+        assert "partial err" in result.stderr
 
     @patch("cli_hub.installer.subprocess.Popen")
     @patch("cli_hub.installer.get_cli")
