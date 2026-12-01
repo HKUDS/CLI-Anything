@@ -4,13 +4,14 @@ Exports project JSON to ODF files (real ZIP archives), HTML, plain text,
 and via LibreOffice headless to PDF, DOCX, XLSX, PPTX, and other formats.
 """
 
+import copy
 import os
 import html as html_module
 import tempfile
 from typing import Dict, Any, Optional, List
 
 from cli_anything.libreoffice.utils.odf_utils import write_odf, ODF_EXTENSIONS
-from cli_anything.libreoffice.utils.lo_backend import convert_odf_to
+from cli_anything.libreoffice.utils.lo_backend import convert, convert_odf_to
 
 
 # Export presets
@@ -84,7 +85,7 @@ def to_html(project: Dict[str, Any], path: str, overwrite: bool = False) -> Dict
         raise FileExistsError(f"Output file exists: {path}. Use --overwrite.")
 
     doc_type = project.get("type", "writer")
-    html_content = _build_html(project, doc_type)
+    html_content = _build_html(_with_computed_values(project), doc_type)
 
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
@@ -103,7 +104,7 @@ def to_text(project: Dict[str, Any], path: str, overwrite: bool = False) -> Dict
         raise FileExistsError(f"Output file exists: {path}. Use --overwrite.")
 
     doc_type = project.get("type", "writer")
-    text_content = _build_text(project, doc_type)
+    text_content = _build_text(_with_computed_values(project), doc_type)
 
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
@@ -209,6 +210,75 @@ def _export_odf(
         "extension": ODF_EXTENSIONS.get(doc_type, ".odf"),
         "file_size": os.path.getsize(abs_path),
     }
+
+
+def _with_computed_values(project: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a copy of a Calc project whose formula cells hold real results.
+
+    The html/text presets are rendered natively from the project, which only
+    stores the formula text plus a placeholder value. Printing that
+    placeholder would silently show wrong numbers, so the formulas are
+    evaluated by the real LibreOffice: write an .ods, let LibreOffice
+    recalculate and re-save it, and read the cached results back.
+    Projects without formulas are returned unchanged (no LibreOffice call).
+    """
+    if project.get("type") != "calc":
+        return project
+    sheets = project.get("sheets") or []
+    if not any(cell.get("formula")
+               for s in sheets for cell in (s.get("cells") or {}).values()):
+        return project
+
+    # Imported here: importer pulls in document creation, not needed otherwise.
+    from cli_anything.libreoffice.core.importer import import_odf
+
+    with tempfile.TemporaryDirectory() as tmp:
+        src = os.path.join(tmp, "src", "calc.ods")
+        write_odf(src, "calc", project)
+        recalculated = convert(src, "ods", output_dir=os.path.join(tmp, "out"))
+        computed = import_odf(recalculated, doc_type="calc")
+
+    result = copy.deepcopy(project)
+    computed_sheets = computed.get("sheets") or []
+    for index, sheet in enumerate(result.get("sheets") or []):
+        if index >= len(computed_sheets):
+            break
+        computed_cells = computed_sheets[index].get("cells") or {}
+        cells = sheet.get("cells") or {}
+        # Formula cells take their computed result. Cells covered by an
+        # array formula are either absent from the project (added below) or,
+        # after an import, plain cells holding an old cached result; those
+        # are refreshed too.
+        covered = set()
+        for ref, cell in cells.items():
+            matrix = cell.get("matrix")
+            if not (cell.get("formula") and isinstance(matrix, dict)):
+                continue
+            col, row = _split_ref(ref)
+            try:
+                mcols, mrows = int(matrix.get("cols", 1)), int(matrix.get("rows", 1))
+                base_col, base_row = _col_to_num(col), int(row)
+            except (TypeError, ValueError):
+                continue
+            for r in range(mrows):
+                for c in range(mcols):
+                    covered.add(f"{_num_to_col(base_col + c)}{base_row + r}")
+        for ref, cell in cells.items():
+            if cell.get("formula") or ref in covered:
+                cell["value"] = _display_value(computed_cells.get(ref))
+        for ref, ccell in computed_cells.items():
+            if ref not in cells:
+                cells[ref] = {"value": _display_value(ccell),
+                              "type": ccell.get("type", "string")}
+        sheet["cells"] = cells
+    return result
+
+
+def _display_value(cell: Optional[Dict[str, Any]]) -> Any:
+    """Value to print for a recalculated cell (same form as plain cells)."""
+    if not cell:
+        return ""
+    return cell.get("value", "")
 
 
 def _build_html(project: Dict[str, Any], doc_type: str) -> str:

@@ -11,6 +11,8 @@ Key ODF structure:
   META-INF/manifest.xml - Manifest of all files in the archive
 """
 
+import re
+import unicodedata
 import os
 import zipfile
 import xml.etree.ElementTree as ET
@@ -35,6 +37,191 @@ ODF_NS = {
     "number": "urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0",
     "xlink": "http://www.w3.org/1999/xlink",
 }
+
+# OpenFormula namespace. It is only ever referenced from inside attribute
+# *values* (table:formula="of:=..."), so ElementTree never emits a declaration
+# for it on its own; create_content_xml() declares it explicitly for Calc.
+# Without the declaration LibreOffice cannot resolve the "of:" prefix and every
+# formula cell evaluates to Err:510.
+OF_NS = "urn:oasis:names:tc:opendocument:xmlns:of:1.2"
+
+_FORMULA_NS_PREFIX = re.compile(r"^[A-Za-z_][\w.-]*:(?==)")
+
+
+def strip_formula_prefix(formula: str) -> str:
+    """Drop a formula namespace prefix ("of:", "oooc:", "msoxl:", ...).
+
+    The writer always adds "of:" itself, so a stored prefix would be doubled
+    ("of:of:=A1") and LibreOffice would evaluate the cell to Err:510.
+    """
+    return _FORMULA_NS_PREFIX.sub("", formula)
+
+
+def normalize_formula(formula: str) -> str:
+    """Normalize user formula text to what OpenFormula accepts.
+
+    - strips a namespace prefix (see strip_formula_prefix)
+    - converts Excel-style ',' argument separators to ';'. Commas inside
+      string literals, quoted sheet names and {...} inline arrays are kept.
+
+    Idempotent, so it is safe to apply both on input and when writing.
+    """
+    formula = strip_formula_prefix(formula)
+    out, quote, depth = [], None, 0
+    for ch in formula:
+        if quote:
+            if ch == quote:
+                quote = None
+        elif ch in ('"', "'"):
+            quote = ch
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth = max(0, depth - 1)
+        elif ch == "," and depth == 0:
+            ch = ";"
+        out.append(ch)
+    return "".join(out)
+
+
+_SIMPLE_SHEET_NAME = re.compile(r"[^\W\d]\w*\Z")
+# What may follow "Sheet." in a reference: a cell (A1, $B$12) or a whole
+# column / row range start (A:, 1:). Function names such as NORM.DIST do not
+# match, so they are never mistaken for sheet references.
+_AFTER_SHEET_DOT = re.compile(
+    r"\.\$?(?:[A-Za-z]{1,3}\$?[0-9]+(?![\w.])|[A-Za-z]{1,3}:|[0-9]+:)")
+
+# Attributes of named ranges / expressions that can contain sheet references.
+NAMED_EXPRESSION_KINDS = ("named-range", "named-expression")
+NAMED_EXPRESSION_ATTRS = (
+    "name", "base-cell-address", "cell-range-address", "range-usable-as",
+    "expression",
+)
+NAMED_EXPRESSION_REF_ATTRS = (
+    "base-cell-address", "cell-range-address", "expression",
+)
+
+
+def quote_sheet_name(name: str) -> str:
+    """Quote a sheet name for use in a formula when it needs quoting."""
+    if _SIMPLE_SHEET_NAME.match(name):
+        return name
+    return "'" + name.replace("'", "''") + "'"
+
+
+def map_sheet_refs(text: str, fn) -> str:
+    """Rewrite the sheet names referenced in a formula or range address.
+
+    ``fn(name)`` is called with each referenced sheet name (unquoted) and
+    returns a replacement name, or None to leave the reference unchanged.
+    Handles Sheet.A1, $Sheet.$A$1, 'My Sheet'.A1 and the bracketed
+    OpenFormula forms ([Sheet.A1], [$'My Sheet'.A1:.B2]). String literals and
+    references into other documents ('file:///x.ods'#Sheet.A1) are skipped.
+    """
+    out = []
+    i, n = 0, len(text)
+    external = False  # inside the sheet part of an external reference
+    while i < n:
+        ch = text[i]
+        if ch == '"':  # string literal: copy through
+            j = i + 1
+            while j < n:
+                if text[j] == '"':
+                    if j + 1 < n and text[j + 1] == '"':
+                        j += 2
+                        continue
+                    break
+                j += 1
+            out.append(text[i:j + 1])
+            i = j + 1
+            continue
+        if ch == "'":  # quoted sheet name (or external document URL)
+            j = i + 1
+            buf = []
+            while j < n:
+                if text[j] == "'":
+                    if j + 1 < n and text[j + 1] == "'":
+                        buf.append("'")
+                        j += 2
+                        continue
+                    break
+                buf.append(text[j])
+                j += 1
+            end = min(j + 1, n)
+            token = text[i:end]
+            if end < n and text[end] == "#":
+                external = True
+            elif end < n and text[end] == "." and j < n:
+                if not external:
+                    name = "".join(buf)
+                    new = fn(name)
+                    if new is not None and new != name:
+                        token = quote_sheet_name(new)
+                external = False
+            out.append(token)
+            i = end
+            continue
+        if ch.isalpha() or ch == "_":
+            j = i + 1
+            # Combining marks (Hindi/Thai/Tamil vowel signs, decomposed
+            # accents) are part of a name; LibreOffice writes such sheet
+            # names unquoted.
+            while j < n and (text[j].isalnum() or text[j] == "_"
+                             or unicodedata.category(text[j])[0] == "M"):
+                j += 1
+            word = text[i:j]
+            prev = text[i - 1] if i else ""
+            if prev != "." and _AFTER_SHEET_DOT.match(text, j):
+                if not external:
+                    new = fn(word)
+                    if new is not None and new != word:
+                        word = quote_sheet_name(new)
+                external = False
+            out.append(word)
+            i = j
+            continue
+        if ch == "#":
+            external = True
+        elif ch not in "$":
+            external = False
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def rename_sheet_refs(text: str, old: str, new: str) -> str:
+    """Point references to sheet ``old`` at ``new`` (names compare
+    case-insensitively, as in LibreOffice)."""
+    key = old.casefold()
+    return map_sheet_refs(
+        text, lambda name: new if name.casefold() == key else None)
+
+
+def referenced_sheets(text: str) -> set:
+    """Return the (case-folded) sheet names a formula or address refers to."""
+    found = set()
+
+    def collect(name):
+        found.add(name.casefold())
+        return None
+
+    map_sheet_refs(text, collect)
+    return found
+
+
+def _append_named_expressions(parent: ET.Element, items) -> None:
+    """Write a table:named-expressions block (named ranges/expressions)."""
+    valid = [it for it in (items or [])
+             if isinstance(it, dict)
+             and it.get("kind") in NAMED_EXPRESSION_KINDS and it.get("name")]
+    if not valid:
+        return
+    block = ET.SubElement(parent, _ns("table", "named-expressions"))
+    for item in valid:
+        elem = ET.SubElement(block, _ns("table", item["kind"]))
+        for attr in NAMED_EXPRESSION_ATTRS:
+            if item.get(attr) not in (None, ""):
+                elem.set(_nsattr("table", attr), str(item[attr]))
 
 # MIME types for ODF document types
 ODF_MIMETYPES = {
@@ -74,6 +261,8 @@ def create_content_xml(doc_type: str, project: Dict[str, Any]) -> str:
     # Root element
     root = ET.Element(_ns("office", "document-content"))
     root.set(_nsattr("office", "version"), "1.2")
+    if doc_type == "calc":
+        root.set("xmlns:of", OF_NS)
 
     # Automatic styles
     auto_styles = ET.SubElement(root, _ns("office", "automatic-styles"))
@@ -328,6 +517,8 @@ def _build_calc_content(root: ET.Element, auto_styles: ET.Element,
             # Empty sheet with at least one row/cell
             row = ET.SubElement(table, _ns("table", "table-row"))
             cell = ET.SubElement(row, _ns("table", "table-cell"))
+            _append_named_expressions(
+                table, sheet_data.get("named_expressions"))
             continue
 
         # Determine the grid bounds
@@ -341,10 +532,34 @@ def _build_calc_content(root: ET.Element, auto_styles: ET.Element,
 
                 if cell_ref in cells:
                     cell_data = cells[cell_ref]
-                    if "formula" in cell_data:
-                        cell_elem.set(_nsattr("table", "formula"),
-                                      f"of:{cell_data['formula']}")
-                        cell_elem.set(_nsattr("office", "value-type"), "float")
+                    if cell_data.get("formula"):
+                        # Write only the formula. We cannot compute the
+                        # result, and a fabricated cached value (a "float"
+                        # type with no office:value, or the placeholder
+                        # VALUE as text) is invalid ODF and misleads readers
+                        # that trust cached values. LibreOffice recalculates
+                        # on load.
+                        cell_elem.set(
+                            _nsattr("table", "formula"),
+                            f"of:{normalize_formula(cell_data['formula'])}")
+                        # Array (matrix) formula: without the span the
+                        # formula would be evaluated as a scalar and give a
+                        # different result.
+                        matrix = cell_data.get("matrix")
+                        if isinstance(matrix, dict):
+                            try:
+                                mcols = int(matrix.get("cols", 0))
+                                mrows = int(matrix.get("rows", 0))
+                            except (TypeError, ValueError):
+                                mcols = mrows = 0
+                            if mcols > 0 and mrows > 0:
+                                cell_elem.set(_nsattr(
+                                    "table", "number-matrix-columns-spanned"),
+                                    str(mcols))
+                                cell_elem.set(_nsattr(
+                                    "table", "number-matrix-rows-spanned"),
+                                    str(mrows))
+                        continue
                     elif cell_data.get("type") == "float":
                         cell_elem.set(_nsattr("office", "value-type"), "float")
                         cell_elem.set(_nsattr("office", "value"),
@@ -354,6 +569,12 @@ def _build_calc_content(root: ET.Element, auto_styles: ET.Element,
 
                     para = ET.SubElement(cell_elem, _ns("text", "p"))
                     para.text = str(cell_data.get("value", ""))
+
+        # Sheet-local names go last inside the table, global ones after all
+        # tables (this is where LibreOffice writes them).
+        _append_named_expressions(table, sheet_data.get("named_expressions"))
+
+    _append_named_expressions(spreadsheet, project.get("named_expressions"))
 
 
 def _build_impress_content(root: ET.Element, auto_styles: ET.Element,

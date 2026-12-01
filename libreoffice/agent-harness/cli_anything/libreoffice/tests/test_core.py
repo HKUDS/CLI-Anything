@@ -207,6 +207,9 @@ class TestImport:
         assert formula == "=A1+A2"
         assert 'table:formula="of:=A1+A2"' in content_xml
         assert "of:of:=" not in content_xml
+        # The "of:" prefix must be declared, or LibreOffice yields Err:510.
+        assert content_xml.count(
+            'xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2"') == 1
 
     def test_import_impress_odp(self):
         proj = create_document(doc_type="impress", name="import_impress")
@@ -975,3 +978,164 @@ class TestBackend:
         assert "bugs.documentfoundation.org/show_bug.cgi?id=169711" in msg
         assert "open -W -n -a" in msg
         assert "soffice" in msg
+
+
+class TestFormulaNormalization:
+    """Formula input handling (namespace prefix, argument separators)."""
+
+    def test_commas_become_semicolons(self):
+        from cli_anything.libreoffice.utils.odf_utils import normalize_formula
+        assert normalize_formula("=IF(A1>3,1,0)") == "=IF(A1>3;1;0)"
+        assert normalize_formula("=ROUND(SUM(A1,B1),2)") == "=ROUND(SUM(A1;B1);2)"
+
+    def test_commas_in_literals_are_kept(self):
+        from cli_anything.libreoffice.utils.odf_utils import normalize_formula
+        assert normalize_formula('=IF(A1>3,"a,b","c")') == '=IF(A1>3;"a,b";"c")'
+        assert normalize_formula("='My, Sheet'.A1+1") == "='My, Sheet'.A1+1"
+        assert normalize_formula("=SUM({1,2,3})") == "=SUM({1,2,3})"
+        assert normalize_formula('=A1&"say ""hi, you"""') == '=A1&"say ""hi, you"""'
+
+    def test_prefix_stripped_and_idempotent(self):
+        from cli_anything.libreoffice.utils.odf_utils import normalize_formula
+        for src in ("of:=A1+1", "oooc:=A1+1", "msoxl:=A1+1", "=A1+1"):
+            assert normalize_formula(src) == "=A1+1"
+        once = normalize_formula("of:=IF(A1,1,2)")
+        assert normalize_formula(once) == once
+
+    def test_set_cell_normalizes_and_allows_empty_float_value(self):
+        proj = create_document(doc_type="calc", name="f")
+        result = set_cell(proj, "B1", "", cell_type="float",
+                          formula="of:=ROUND(A1,1)")
+        assert result["formula"] == "=ROUND(A1;1)"
+
+    def test_formula_cell_has_no_fabricated_value(self):
+        proj = create_document(doc_type="calc", name="f")
+        set_cell(proj, "A1", "2", cell_type="float")
+        set_cell(proj, "B1", "999", cell_type="float", formula="=A1*2")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "f.ods")
+            to_ods(proj, path)
+            content_xml = parse_odf(path)["content_xml"]
+        assert '<table:table-cell table:formula="of:=A1*2" />' in content_xml
+        assert "999" not in content_xml
+
+
+class TestSheetReferences:
+    """Renaming / removing sheets must keep formulas consistent."""
+
+    def _two_sheets(self):
+        from cli_anything.libreoffice.core.calc import add_sheet
+        proj = create_document(doc_type="calc", name="refs")
+        add_sheet(proj, name="Data")
+        set_cell(proj, "A1", "10", cell_type="float", sheet=1)
+        set_cell(proj, "A1", "4", cell_type="float")
+        set_cell(proj, "B1", "", formula="=Data.A1*A1")
+        set_cell(proj, "B2", "", formula='=SUM([$Data.A1:.A3])&"Data.A1"')
+        return proj
+
+    def test_rename_updates_formulas(self):
+        from cli_anything.libreoffice.core.calc import rename_sheet
+        proj = self._two_sheets()
+        rename_sheet(proj, 1, "My Data")
+        cells = proj["sheets"][0]["cells"]
+        assert cells["B1"]["formula"] == "='My Data'.A1*A1"
+        assert cells["B2"]["formula"] == "=SUM([$'My Data'.A1:.A3])&\"Data.A1\""
+        rename_sheet(proj, 1, "It's")
+        assert cells["B1"]["formula"] == "='It''s'.A1*A1"
+        rename_sheet(proj, 1, "Plain")
+        assert cells["B1"]["formula"] == "=Plain.A1*A1"
+
+    def test_rename_leaves_lookalikes_alone(self):
+        from cli_anything.libreoffice.utils.odf_utils import rename_sheet_refs
+        f = "=NORM.DIST(Data2.A1;0;1;1)+XData.A1+'file:///x.ods'#$Data.A1"
+        assert rename_sheet_refs(f, "Data", "New") == f
+        assert rename_sheet_refs("=data.$A$1", "Data", "New") == "=New.$A$1"
+        assert rename_sheet_refs("=SUM(Data.A:A)", "Data", "N") == "=SUM(N.A:A)"
+
+    def test_rename_updates_named_ranges(self):
+        from cli_anything.libreoffice.core.calc import rename_sheet
+        proj = self._two_sheets()
+        proj["named_expressions"] = [{
+            "kind": "named-range", "name": "Rates",
+            "base-cell-address": "$Data.$A$1",
+            "cell-range-address": "$Data.$A$1:.$A$3",
+        }]
+        rename_sheet(proj, 1, "Q1")
+        item = proj["named_expressions"][0]
+        assert item["cell-range-address"] == "$Q1.$A$1:.$A$3"
+        assert item["base-cell-address"] == "$Q1.$A$1"
+
+    def test_remove_referenced_sheet_needs_force(self):
+        from cli_anything.libreoffice.core.calc import remove_sheet
+        proj = self._two_sheets()
+        with pytest.raises(ValueError, match="still referenced"):
+            remove_sheet(proj, 1)
+        assert len(proj["sheets"]) == 2
+        remove_sheet(proj, 1, force=True)
+        assert len(proj["sheets"]) == 1
+
+    def test_remove_unreferenced_sheet(self):
+        from cli_anything.libreoffice.core.calc import add_sheet, remove_sheet
+        proj = self._two_sheets()
+        add_sheet(proj, name="Spare")
+        remove_sheet(proj, 2)
+        assert [s["name"] for s in proj["sheets"]] == ["Sheet1", "Data"]
+
+
+class TestMatrixAndNamedRoundTrip:
+    """Array formulas and named ranges survive export -> import."""
+
+    def test_round_trip(self):
+        proj = create_document(doc_type="calc", name="m")
+        set_cell(proj, "A1", "2", cell_type="float")
+        set_cell(proj, "B1", "", formula="=A1:A3*A1:A3")
+        proj["sheets"][0]["cells"]["B1"]["matrix"] = {"cols": 1, "rows": 3}
+        proj["sheets"][0]["named_expressions"] = [{
+            "kind": "named-range", "name": "Local",
+            "base-cell-address": "$Sheet1.$A$1",
+            "cell-range-address": "$Sheet1.$A$1",
+        }]
+        proj["named_expressions"] = [
+            {"kind": "named-expression", "name": "Twice",
+             "base-cell-address": "$Sheet1.$A$1",
+             "expression": "[$Sheet1.$A$1]*2"},
+            {"kind": "bogus", "name": "Ignored"},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "m.ods")
+            to_ods(proj, path)
+            content_xml = parse_odf(path)["content_xml"]
+            imported = importer_mod.import_document(path)
+        assert 'table:number-matrix-columns-spanned="1"' in content_xml
+        assert 'table:number-matrix-rows-spanned="3"' in content_xml
+        assert "Ignored" not in content_xml
+        # sheet-local names inside the table, global names after all tables
+        assert content_xml.index('table:name="Local"') < content_xml.index("</table:table>")
+        assert content_xml.index('table:name="Twice"') > content_xml.rindex("</table:table>")
+        sheet = imported["sheets"][0]
+        assert sheet["cells"]["B1"]["matrix"] == {"cols": 1, "rows": 3}
+        assert sheet["named_expressions"][0]["name"] == "Local"
+        assert imported["named_expressions"] == [proj["named_expressions"][0]]
+
+
+class TestReviewRegressions:
+    def test_combining_marks_in_unquoted_sheet_names(self):
+        from cli_anything.libreoffice.utils.odf_utils import (
+            referenced_sheets, rename_sheet_refs)
+        hindi = "हिंदी"
+        formula = f"=[{hindi}.A1]+[ét.A1]"
+        assert referenced_sheets(formula) == {hindi.casefold(), "ét"}
+        assert rename_sheet_refs(formula, hindi, "Hindi") == "=[Hindi.A1]+[ét.A1]"
+        assert rename_sheet_refs(formula, "t", "Z") == formula
+
+    def test_sheet_names_are_unique_ignoring_case(self):
+        from cli_anything.libreoffice.core.calc import add_sheet, rename_sheet
+        proj = create_document(doc_type="calc", name="c")
+        add_sheet(proj, name="Data")
+        with pytest.raises(ValueError, match="already exists"):
+            add_sheet(proj, name="data")
+        with pytest.raises(ValueError, match="already exists"):
+            rename_sheet(proj, 0, "DATA")
+        set_cell(proj, "A1", "", formula="=Data.A1")
+        rename_sheet(proj, 1, "data")  # case-only rename of itself is fine
+        assert proj["sheets"][0]["cells"]["A1"]["formula"] == "=data.A1"

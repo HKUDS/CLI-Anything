@@ -10,7 +10,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from cli_anything.libreoffice.core.document import create_document
 from cli_anything.libreoffice.utils.lo_backend import convert
-from cli_anything.libreoffice.utils.odf_utils import ODF_MIMETYPES, ODF_NS, parse_odf
+from cli_anything.libreoffice.utils.odf_utils import (
+    ODF_MIMETYPES, ODF_NS, parse_odf, strip_formula_prefix,
+    NAMED_EXPRESSION_ATTRS, NAMED_EXPRESSION_KINDS,
+)
 
 
 ODF_EXTENSION_TYPES = {
@@ -135,6 +138,9 @@ def import_odf(
         project["sheets"] = _parse_calc_content(root)
         if not project["sheets"]:
             project["sheets"] = [{"name": "Sheet1", "cells": {}}]
+        global_names = _parse_named_expressions(_calc_spreadsheet(root))
+        if global_names:
+            project["named_expressions"] = global_names
     elif inferred_type == "impress":
         project["slides"] = _parse_impress_content(root)
 
@@ -247,9 +253,13 @@ def _parse_writer_table(table_elem: ET.Element) -> Optional[Dict[str, Any]]:
     }
 
 
-def _parse_calc_content(root: ET.Element) -> List[Dict[str, Any]]:
+def _calc_spreadsheet(root: ET.Element) -> Optional[ET.Element]:
     body = root.find(_q("office", "body"))
-    spreadsheet = body.find(_q("office", "spreadsheet")) if body is not None else None
+    return body.find(_q("office", "spreadsheet")) if body is not None else None
+
+
+def _parse_calc_content(root: ET.Element) -> List[Dict[str, Any]]:
+    spreadsheet = _calc_spreadsheet(root)
     if spreadsheet is None:
         return []
 
@@ -257,8 +267,37 @@ def _parse_calc_content(root: ET.Element) -> List[Dict[str, Any]]:
     for i, table_elem in enumerate(_children_by_local(spreadsheet, "table")):
         name = _attr(table_elem, "table", "name") or f"Sheet{i + 1}"
         cells = _parse_calc_cells(table_elem)
-        sheets.append({"name": name, "cells": cells})
+        sheet = {"name": name, "cells": cells}
+        local_names = _parse_named_expressions(table_elem)
+        if local_names:
+            sheet["named_expressions"] = local_names
+        sheets.append(sheet)
     return sheets
+
+
+def _parse_named_expressions(parent: Optional[ET.Element]) -> List[Dict[str, Any]]:
+    """Read named ranges / expressions that are direct children of ``parent``
+    (office:spreadsheet for global names, table:table for sheet-local ones).
+
+    Formulas refer to these by name, so dropping them turns every such
+    formula into #NAME? after export.
+    """
+    items: List[Dict[str, Any]] = []
+    if parent is None:
+        return items
+    for block in _children_by_local(parent, "named-expressions"):
+        for elem in list(block):
+            kind = _local_name(elem.tag)
+            if kind not in NAMED_EXPRESSION_KINDS:
+                continue
+            item: Dict[str, Any] = {"kind": kind}
+            for attr in NAMED_EXPRESSION_ATTRS:
+                value = _attr(elem, "table", attr)
+                if value is not None:
+                    item[attr] = value
+            if item.get("name"):
+                items.append(item)
+    return items
 
 
 def _parse_calc_cells(table_elem: ET.Element) -> Dict[str, Dict[str, Any]]:
@@ -324,6 +363,10 @@ def _cell_data(cell_elem: ET.Element) -> Optional[Dict[str, Any]]:
     data = {"value": value, "type": cell_type}
     if formula:
         data["formula"] = formula
+        mcols = _int_attr(cell_elem, "table", "number-matrix-columns-spanned", 0)
+        mrows = _int_attr(cell_elem, "table", "number-matrix-rows-spanned", 0)
+        if mcols > 0 and mrows > 0:
+            data["matrix"] = {"cols": mcols, "rows": mrows}
     return data
 
 
@@ -331,10 +374,7 @@ def _normalize_formula(formula: Optional[str]) -> Optional[str]:
     """Strip ODF formula namespace prefixes before storing project state."""
     if formula is None:
         return None
-    for prefix in ("of:", "oooc:"):
-        if formula.startswith(prefix):
-            return formula[len(prefix):]
-    return formula
+    return strip_formula_prefix(formula)
 
 
 def _parse_impress_content(root: ET.Element) -> List[Dict[str, Any]]:

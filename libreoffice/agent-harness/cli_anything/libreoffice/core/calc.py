@@ -2,6 +2,41 @@
 
 from typing import Dict, Any, List, Optional
 
+from cli_anything.libreoffice.utils.odf_utils import (
+    NAMED_EXPRESSION_REF_ATTRS, normalize_formula, referenced_sheets,
+    rename_sheet_refs,
+)
+
+
+def _named_expression_lists(project: Dict[str, Any]):
+    """Yield (owner_label, list) for global and sheet-local named ranges."""
+    yield "global name", project.get("named_expressions") or []
+    for s in project.get("sheets", []):
+        yield f"name in sheet '{s.get('name')}'", s.get("named_expressions") or []
+
+
+def _sheet_reference_sites(project: Dict[str, Any], name: str,
+                           skip_sheet: Optional[int] = None) -> List[str]:
+    """List where formulas / named ranges refer to sheet ``name``."""
+    key = name.casefold()
+    sites: List[str] = []
+    for i, s in enumerate(project.get("sheets", [])):
+        if i == skip_sheet:
+            continue
+        for ref, cell in (s.get("cells") or {}).items():
+            formula = cell.get("formula")
+            if formula and key in referenced_sheets(formula):
+                sites.append(f"{s.get('name')}.{ref}")
+        for item in s.get("named_expressions") or []:
+            if any(key in referenced_sheets(str(item.get(a) or ""))
+                   for a in NAMED_EXPRESSION_REF_ATTRS):
+                sites.append(f"name '{item.get('name')}' in sheet '{s.get('name')}'")
+    for item in project.get("named_expressions") or []:
+        if any(key in referenced_sheets(str(item.get(a) or ""))
+               for a in NAMED_EXPRESSION_REF_ATTRS):
+            sites.append(f"name '{item.get('name')}'")
+    return sites
+
 
 def _ensure_calc(project: Dict[str, Any]) -> None:
     """Ensure the project is a Calc document."""
@@ -54,9 +89,9 @@ def add_sheet(
     _ensure_calc(project)
     sheets = project["sheets"]
 
-    # Check for duplicate names
-    existing = [s["name"] for s in sheets]
-    if name in existing:
+    # Check for duplicate names (case-insensitive, as in LibreOffice)
+    existing = {s["name"].casefold() for s in sheets}
+    if name.casefold() in existing:
         raise ValueError(f"Sheet name '{name}' already exists.")
 
     sheet = {"name": name, "cells": {}}
@@ -76,8 +111,13 @@ def add_sheet(
 def remove_sheet(
     project: Dict[str, Any],
     sheet: int,
+    force: bool = False,
 ) -> Dict[str, Any]:
-    """Remove a sheet by index."""
+    """Remove a sheet by index.
+
+    Refuses when formulas or named ranges elsewhere still refer to the sheet
+    (they would evaluate to #REF! / #NAME?), unless ``force`` is set.
+    """
     _ensure_calc(project)
     sheets = project["sheets"]
     if not sheets:
@@ -88,6 +128,16 @@ def remove_sheet(
         raise IndexError(
             f"Sheet index {sheet} out of range (0-{len(sheets) - 1})"
         )
+    if not force:
+        name = sheets[sheet].get("name", "")
+        sites = _sheet_reference_sites(project, name, skip_sheet=sheet)
+        if sites:
+            shown = ", ".join(sites[:8]) + (" ..." if len(sites) > 8 else "")
+            raise ValueError(
+                f"Sheet '{name}' is still referenced by {len(sites)} "
+                f"formula(s)/name(s): {shown}. Update them first, or use "
+                f"--force to remove the sheet anyway (they will show errors)."
+            )
     return sheets.pop(sheet)
 
 
@@ -96,15 +146,28 @@ def rename_sheet(
     sheet: int,
     name: str,
 ) -> Dict[str, Any]:
-    """Rename a sheet."""
+    """Rename a sheet and update every formula / named range that refers to it."""
     _ensure_calc(project)
     s = _get_sheet(project, sheet)
-    # Check for duplicate names
-    existing = [
-        sh["name"] for i, sh in enumerate(project["sheets"]) if i != sheet
-    ]
-    if name in existing:
+    # Check for duplicate names (case-insensitive, as in LibreOffice; the
+    # reference rewriting below matches names the same way)
+    existing = {
+        sh["name"].casefold()
+        for i, sh in enumerate(project["sheets"]) if i != sheet
+    }
+    if name.casefold() in existing:
         raise ValueError(f"Sheet name '{name}' already exists.")
+    old = s.get("name", "")
+    if old and old != name:
+        for sh in project["sheets"]:
+            for cell in (sh.get("cells") or {}).values():
+                if cell.get("formula"):
+                    cell["formula"] = rename_sheet_refs(cell["formula"], old, name)
+        for _, items in _named_expression_lists(project):
+            for item in items:
+                for attr in NAMED_EXPRESSION_REF_ATTRS:
+                    if item.get(attr):
+                        item[attr] = rename_sheet_refs(str(item[attr]), old, name)
     s["name"] = name
     return s
 
@@ -127,8 +190,8 @@ def set_cell(
 
     cell_data = {"value": value, "type": cell_type}
     if formula:
-        cell_data["formula"] = formula
-    if cell_type == "float":
+        cell_data["formula"] = normalize_formula(formula)
+    if cell_type == "float" and not (formula and value in ("", None)):
         try:
             cell_data["value"] = float(value)
         except (ValueError, TypeError):
