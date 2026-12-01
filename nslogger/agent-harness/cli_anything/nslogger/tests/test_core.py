@@ -569,6 +569,21 @@ class TestMergeFiles:
         result = merge_files([path])
         assert len(result) == 1
 
+    def test_merge_timestamped_and_untimestamped_messages(self, tmp_path):
+        path = self._write(
+            tmp_path,
+            "mixed.rawnsloggerdata",
+            {"text": "timestamped", "timestamp": 1700000000.0},
+            {"text": "untimestamped"},
+        )
+
+        result = merge_files([path])
+
+        assert [message.text for message in result] == [
+            "untimestamped",
+            "timestamped",
+        ]
+
     def test_merge_preserves_all_messages(self, tmp_path):
         path_a = self._write(tmp_path, "d.rawnsloggerdata",
                              {"text": "a1"}, {"text": "a2"})
