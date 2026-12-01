@@ -28,7 +28,7 @@
 - title search and collection search
 - items, notes, attachments, and annotations
 - item fields, creators, and tags
-- saved searches and conditions
+- saved searches with ordered or empty condition lists, with and without the legacy `required` column
 - tag-linked item lookup
 - attachment real-path resolution
 - duplicate key resolution across user and group libraries
@@ -36,7 +36,9 @@
 ### Context, Notes, and Analysis
 
 - `item find` Local API preference and SQLite fallback
-- group-library Local API scope selection
+- group-library API requests use the group's `groupID` while CLI sessions and SQLite results use the local `libraryID`
+- a missing group mapping fails before an API request
+- item context keeps the selected record's children and exports when two libraries share an item key
 - `item notes` and `note get`
 - `note add` payload construction for text and markdown
 - `item context` aggregation of links, notes, and exports
@@ -301,7 +303,7 @@ cli_anything/zotero/tests/test_full_e2e.py::ZoteroFullE2E::test_tag_and_session_
 
 - SQLite inspection uses a read-only immutable connection so local reads continue to work while Zotero is open.
 - bare key lookup is library-aware: unique keys resolve automatically, while duplicate keys require `session use-library <id>`.
-- stable Local API read/export routes are validated for both `/api/users/0/...` and `/api/groups/<libraryID>/...`.
+- stable Local API read/export routes are validated for both `/api/users/0/...` and `/api/groups/<groupID>/...`.
 - experimental collection write commands require Zotero to be closed, require `--experimental`, and create a timestamped backup before each write.
 - `item context` is the recommended model-independent AI interface.
 - `item analyze` is covered by mocked OpenAI-compatible subprocess tests, not by live external API calls.

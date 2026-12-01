@@ -96,16 +96,17 @@ def build_item_context(
     session: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     item = get_item(runtime, ref, session=session)
-    attachments = item_attachments(runtime, item["key"], session=session)
+    item_id = item["itemID"]
+    attachments = item_attachments(runtime, item_id)
     notes: list[dict[str, Any]] = []
     if include_notes:
-        notes = notes_core.get_item_notes(runtime, item["key"], session=session)
+        notes = notes_core.get_item_notes(runtime, item_id)
 
     exports: dict[str, str] = {}
     if include_bibtex:
-        exports["bibtex"] = rendering.export_item(runtime, item["key"], "bibtex", session=session)["content"]
+        exports["bibtex"] = rendering.export_item(runtime, item_id, "bibtex")["content"]
     if include_csljson:
-        exports["csljson"] = rendering.export_item(runtime, item["key"], "csljson", session=session)["content"]
+        exports["csljson"] = rendering.export_item(runtime, item_id, "csljson")["content"]
 
     payload = {
         "item": item,

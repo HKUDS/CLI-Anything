@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
@@ -131,6 +132,32 @@ class SQLiteInspectionTests(unittest.TestCase):
         items = zotero_sqlite.fetch_tag_items(self.env["sqlite_path"], "sample-tag", library_id=1)
         self.assertGreaterEqual(len(items), 1)
 
+    def test_saved_search_conditions_across_schema_versions(self):
+        db = self.env["sqlite_path"]
+        with closing(zotero_sqlite.connect_writable(db)) as conn:
+            conn.execute("DELETE FROM savedSearchConditions WHERE savedSearchID = 2")
+            conn.execute("INSERT INTO savedSearchConditions VALUES (1, 0, 'title', 'beginsWith', 'A', 0)")
+            conn.commit()
+
+        for legacy in (True, False):
+            with self.subTest(legacy_required_column=legacy):
+                if not legacy:
+                    with closing(zotero_sqlite.connect_writable(db)) as conn:
+                        conn.executescript("""
+                            ALTER TABLE savedSearchConditions RENAME TO legacyConditions;
+                            CREATE TABLE savedSearchConditions AS
+                                SELECT savedSearchID, searchConditionID, condition, operator, value FROM legacyConditions;
+                        """)
+                searches = zotero_sqlite.fetch_saved_searches(db, library_id=1)
+                self.assertEqual([search["key"] for search in searches], ["SEARCHKEY", "DUPSEARCH"])
+                self.assertEqual(searches[1]["conditions"], [])
+                conditions = searches[0]["conditions"]
+                self.assertEqual(
+                    [(c["searchConditionID"], c["condition"], c["operator"], c["value"]) for c in conditions],
+                    [(0, "title", "beginsWith", "A"), (1, "title", "contains", "Sample")],
+                )
+                self.assertEqual([c["required"] for c in conditions], [0, 1] if legacy else [None, None])
+
     def test_find_collections_and_items_and_notes(self):
         collections = zotero_sqlite.find_collections(self.env["sqlite_path"], "collection", library_id=1, limit=10)
         self.assertGreaterEqual(len(collections), 2)
@@ -255,6 +282,9 @@ class ImportCoreTests(unittest.TestCase):
             profile_dir=str(self.env["profile_dir"]),
             executable=str(self.env["executable"]),
         )
+        selection = mock.patch.object(zotero_http, "get_selected_collection", return_value={"libraryID": 1})
+        selection.start()
+        self.addCleanup(selection.stop)
 
     def test_enable_local_api_reports_idempotent_state(self):
         payload = imports_mod.enable_local_api(self.runtime)
@@ -584,7 +614,7 @@ class WorkflowCoreTests(unittest.TestCase):
 
     def test_group_library_local_api_scope_and_search_routes(self):
         self.assertEqual(catalog.local_api_scope(self.runtime, 1), "/api/users/0")
-        self.assertEqual(catalog.local_api_scope(self.runtime, 2), "/api/groups/2")
+        self.assertEqual(catalog.local_api_scope(self.runtime, 2), "/api/groups/74291")
 
         with mock.patch.object(self.runtime, "local_api_available", True):
             with mock.patch("cli_anything.zotero.utils.zotero_http.local_api_get_json", return_value=[{"key": "GROUPKEY"}]) as local_api:
@@ -596,13 +626,26 @@ class WorkflowCoreTests(unittest.TestCase):
                     session={"current_library": 2},
                 )
         self.assertEqual(items[0]["libraryID"], 2)
-        self.assertIn("/api/groups/2/collections/GCOLLAAA/items/top", local_api.call_args.args[1])
+        self.assertEqual(local_api.call_args.args[1], "/api/groups/74291/collections/GCOLLAAA/items/top")
 
         with mock.patch.object(self.runtime, "local_api_available", True):
             with mock.patch("cli_anything.zotero.utils.zotero_http.local_api_get_json", return_value=[{"key": "GROUPKEY"}]) as local_api:
                 payload = catalog.search_items(self.runtime, "GSEARCHKEY", session={"current_library": 2})
         self.assertEqual(payload[0]["key"], "GROUPKEY")
-        self.assertIn("/api/groups/2/searches/GSEARCHKEY/items", local_api.call_args.args[1])
+        self.assertEqual(local_api.call_args.args[1], "/api/groups/74291/searches/GSEARCHKEY/items")
+
+    def test_export_requires_group_mapping_before_request(self):
+        with closing(zotero_sqlite.connect_writable(self.env["sqlite_path"])) as conn:
+            conn.execute("DELETE FROM groups WHERE libraryID = 2")
+            conn.commit()
+
+        with (
+            mock.patch.object(self.runtime, "local_api_available", True),
+            mock.patch.object(zotero_http, "local_api_get_text") as request,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "group ID for local library 2"):
+                rendering.export_item(self.runtime, "GROUPKEY", "ris")
+        request.assert_not_called()
 
     def test_item_notes_and_note_get(self):
         item_notes = catalog.item_notes(self.runtime, "REG12345")
@@ -681,7 +724,7 @@ class WorkflowCoreTests(unittest.TestCase):
             with mock.patch("cli_anything.zotero.utils.zotero_http.local_api_get_text", return_value="TY  - JOUR\nER  - \n") as get_text:
                 export_payload = rendering.export_item(self.runtime, "GROUPKEY", "ris", session={"current_library": 2})
         self.assertEqual(export_payload["libraryID"], 2)
-        self.assertIn("/api/groups/2/items/GROUPKEY", get_text.call_args.args[1])
+        self.assertEqual(get_text.call_args.args[1], "/api/groups/74291/items/GROUPKEY")
 
 
 class OpenAIUtilityTests(unittest.TestCase):

@@ -176,10 +176,12 @@ cli-anything-zotero --json item find "vision" --collection COLLAAAA --limit 10
 Behavior:
 
 - default mode prefers Local API search and falls back to SQLite title search when needed
-- when Local API is used, the harness automatically switches between `/api/users/0/...` and `/api/groups/<libraryID>/...`
+- `session use-library` accepts the local library ID. Local API reads use `/api/users/0/...` for a personal library and `/api/groups/<groupID>/...` for a group.
 - `--exact-title` forces exact title matching through SQLite
 - results include `itemID` and `key`, so you can pass them directly to `item get`
 - if a bare key is duplicated across libraries, set `session use-library <id>` to disambiguate follow-up commands
+
+While Zotero is open in write-ahead logging (WAL) mode, SQLite reads can lag behind the Local API. If an exact-title search misses a new import, close Zotero normally and repeat the search after it finishes writing to the database.
 
 Backend:
 
@@ -414,6 +416,8 @@ Backend:
 | `list` | List saved searches | No | SQLite |
 | `get <ref>` | Read one saved search definition | No | SQLite |
 | `items <ref>` | Execute one saved search | Yes | Local API |
+
+Saved search conditions retain their stored order. The JSON field `required` contains the stored value on older databases and `null` on databases without that column.
 
 ### `tag`
 

@@ -3,11 +3,13 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import sysconfig
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
@@ -275,6 +277,30 @@ class CliEntrypointTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, msg=result.stderr)
         self.assertIn('"current_item": "REG12345"', result.stdout)
 
+    def test_numeric_item_context_keeps_children_and_exports_with_a_shared_key(self):
+        with closing(sqlite3.connect(self.env_paths["sqlite_path"])) as conn:
+            conn.execute("UPDATE items SET key = 'REG12345' WHERE itemID = 5 AND libraryID = 2")
+            conn.commit()
+
+        with fake_zotero_http_server() as server:
+            env = {"ZOTERO_HTTP_PORT": str(server["port"])}
+            for library in (None, "L2"):
+                with self.subTest(library=library):
+                    if library:
+                        selected = self.run_cli(["session", "use-library", library], extra_env=env)
+                        self.assertEqual(selected.returncode, 0, msg=selected.stderr)
+                    result = self.run_cli(
+                        ["--json", "item", "context", "1", "--include-notes", "--include-bibtex", "--include-csljson"],
+                        extra_env=env,
+                    )
+                    self.assertEqual(result.returncode, 0, msg=result.stderr)
+                    context = json.loads(result.stdout)
+                    self.assertEqual(context["item"]["itemID"], 1)
+                    self.assertEqual([a["key"] for a in context["attachments"]], ["ATTACHKEY"])
+                    self.assertEqual([n["key"] for n in context["notes"]], ["NOTEKEY"])
+                    self.assertIn("@article{reg12345}", context["exports"]["bibtex"])
+                    self.assertEqual(json.loads(context["exports"]["csljson"]), [{"id": "REG12345"}])
+
     def test_session_use_library_normalizes_tree_view_library_ref(self):
         result = self.run_cli(["--json", "session", "use-library", "L2"])
         self.assertEqual(result.returncode, 0, msg=result.stderr)
@@ -291,36 +317,39 @@ class CliEntrypointTests(unittest.TestCase):
                 extra_env=extra_env,
             )
             self.assertEqual(find_result.returncode, 0, msg=find_result.stderr)
-            self.assertIn("GROUPKEY", find_result.stdout)
+            matches = json.loads(find_result.stdout)
+            self.assertEqual([(item["key"], item["libraryID"]) for item in matches], [("GROUPKEY", 2)])
 
             export_result = self.run_cli(["--json", "item", "export", "GROUPKEY", "--format", "ris"], extra_env=extra_env)
             self.assertEqual(export_result.returncode, 0, msg=export_result.stderr)
-            self.assertIn("GROUPKEY", export_result.stdout)
+            exported = json.loads(export_result.stdout)
+            self.assertEqual(exported["libraryID"], 2)
+            self.assertIn("ID  - GROUPKEY", exported["content"])
 
             citation_result = self.run_cli(
                 ["--json", "item", "citation", "GROUPKEY", "--style", "apa", "--locale", "en-US"],
                 extra_env=extra_env,
             )
             self.assertEqual(citation_result.returncode, 0, msg=citation_result.stderr)
-            self.assertIn("citation", citation_result.stdout)
+            self.assertEqual(json.loads(citation_result.stdout)["citation"], "(GROUPKEY citation)")
 
             bibliography_result = self.run_cli(
                 ["--json", "item", "bibliography", "GROUPKEY", "--style", "apa", "--locale", "en-US"],
                 extra_env=extra_env,
             )
             self.assertEqual(bibliography_result.returncode, 0, msg=bibliography_result.stderr)
-            self.assertIn("bibliography", bibliography_result.stdout)
+            self.assertEqual(json.loads(bibliography_result.stdout)["bibliography"], "GROUPKEY bibliography")
 
             search_result = self.run_cli(["--json", "search", "items", "GSEARCHKEY"], extra_env=extra_env)
             self.assertEqual(search_result.returncode, 0, msg=search_result.stderr)
-            self.assertIn("GROUPKEY", search_result.stdout)
+            self.assertEqual(json.loads(search_result.stdout), [{"key": "GROUPKEY"}])
 
         get_paths = [entry["path"] for entry in server["calls"] if entry["method"] == "GET"]
-        self.assertTrue(any("/api/groups/2/collections/GCOLLAAA/items/top" in path for path in get_paths))
-        self.assertTrue(any("/api/groups/2/items/GROUPKEY?format=ris" in path for path in get_paths))
-        self.assertTrue(any("/api/groups/2/items/GROUPKEY?format=json&include=citation" in path for path in get_paths))
-        self.assertTrue(any("/api/groups/2/items/GROUPKEY?format=json&include=bib" in path for path in get_paths))
-        self.assertTrue(any("/api/groups/2/searches/GSEARCHKEY/items?format=json" in path for path in get_paths))
+        self.assertTrue(any("/api/groups/74291/collections/GCOLLAAA/items/top" in path for path in get_paths))
+        self.assertTrue(any("/api/groups/74291/items/GROUPKEY?format=ris" in path for path in get_paths))
+        self.assertTrue(any("/api/groups/74291/items/GROUPKEY?format=json&include=citation" in path for path in get_paths))
+        self.assertTrue(any("/api/groups/74291/items/GROUPKEY?format=json&include=bib" in path for path in get_paths))
+        self.assertTrue(any("/api/groups/74291/searches/GSEARCHKEY/items?format=json" in path for path in get_paths))
 
     def test_import_file_subprocess(self):
         import_path = Path(self.tmpdir.name) / "sample.ris"
