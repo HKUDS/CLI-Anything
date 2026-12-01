@@ -1,6 +1,7 @@
 """Import existing Office/ODF files into the LibreOffice CLI project model."""
 
 import os
+import re
 import tempfile
 import zipfile
 import xml.etree.ElementTree as ET
@@ -13,7 +14,7 @@ from cli_anything.libreoffice.utils.lo_backend import convert
 from cli_anything.libreoffice.utils.odf_utils import (
     ODF_MIMETYPES, ODF_NS, parse_odf, strip_formula_prefix,
     NAMED_EXPRESSION_ATTRS, NAMED_EXPRESSION_KINDS,
-    normalize_named_expression,
+    normalize_named_expression, formula_prefix, is_foreign_formula,
 )
 
 
@@ -142,6 +143,9 @@ def import_odf(
         global_names = _parse_named_expressions(_calc_spreadsheet(root))
         if global_names:
             project["named_expressions"] = global_names
+        foreign = _foreign_formula_namespaces(project, content_xml)
+        if foreign:
+            project["formula_namespaces"] = foreign
     elif inferred_type == "impress":
         project["slides"] = _parse_impress_content(root)
 
@@ -252,6 +256,31 @@ def _parse_writer_table(table_elem: ET.Element) -> Optional[Dict[str, Any]]:
         "cols": max_cols,
         "data": rows,
     }
+
+
+def _foreign_formula_namespaces(project: Dict[str, Any], content_xml: Any) -> Dict[str, str]:
+    """Namespace URIs of the non-OpenFormula prefixes used by imported
+    formulas (e.g. msoxl), read from the document's xmlns declarations so the
+    formulas can be written back under the grammar they were authored in."""
+    if isinstance(content_xml, bytes):
+        content_xml = content_xml.decode("utf-8", "replace")
+    declared = dict(re.findall(
+        r"""xmlns:([A-Za-z_][\w.-]*)\s*=\s*["']([^"']*)["']""", content_xml or ""))
+    texts: List[str] = []
+    named = list(project.get("named_expressions") or [])
+    for sheet in project.get("sheets") or []:
+        for cell in (sheet.get("cells") or {}).values():
+            if cell.get("formula"):
+                texts.append(cell["formula"])
+        named.extend(sheet.get("named_expressions") or [])
+    texts.extend(item["expression"] for item in named if item.get("expression"))
+    result: Dict[str, str] = {}
+    for text in texts:
+        if is_foreign_formula(text):
+            prefix = formula_prefix(text)
+            if prefix in declared:
+                result[prefix] = declared[prefix]
+    return result
 
 
 def _calc_spreadsheet(root: ET.Element) -> Optional[ET.Element]:

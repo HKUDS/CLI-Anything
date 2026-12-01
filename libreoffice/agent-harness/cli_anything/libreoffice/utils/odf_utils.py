@@ -48,24 +48,100 @@ OF_NS = "urn:oasis:names:tc:opendocument:xmlns:of:1.2"
 _FORMULA_NS_PREFIX = re.compile(r"^[A-Za-z_][\w.-]*:(?==)")
 
 
+# Prefixes whose formulas are (compatible with) OpenFormula. They are dropped
+# from stored formulas; the writer adds "of:" itself.
+_OPENFORMULA_PREFIXES = ("of", "oooc")
+
+# Formula grammars other than OpenFormula. Such a formula is kept verbatim,
+# prefix included, and its namespace is declared on export: removing only the
+# prefix would have the text parsed under the wrong grammar
+# (msoxl:=Sheet2!A1 is not valid OpenFormula).
+KNOWN_FORMULA_NAMESPACES = {
+    "msoxl": "http://schemas.microsoft.com/office/excel/formula",
+}
+
+_NS_PREFIX_NAME = re.compile(r"[A-Za-z_][\w.-]*\Z")
+
+
+def formula_prefix(formula: str) -> Optional[str]:
+    """Namespace prefix of a formula ("msoxl" for "msoxl:=A1"), or None."""
+    match = _FORMULA_NS_PREFIX.match(formula or "")
+    return match.group(0)[:-1] if match else None
+
+
+def is_foreign_formula(formula: str) -> bool:
+    """True if the formula carries a non-OpenFormula grammar prefix."""
+    prefix = formula_prefix(formula)
+    return prefix is not None and prefix not in _OPENFORMULA_PREFIXES
+
+
 def strip_formula_prefix(formula: str) -> str:
-    """Drop a formula namespace prefix ("of:", "oooc:", "msoxl:", ...).
+    """Drop an OpenFormula namespace prefix ("of:", "oooc:").
 
     The writer always adds "of:" itself, so a stored prefix would be doubled
     ("of:of:=A1") and LibreOffice would evaluate the cell to Err:510.
+    Prefixes of other grammars ("msoxl:") are kept, see
+    KNOWN_FORMULA_NAMESPACES.
     """
+    if is_foreign_formula(formula):
+        return formula
     return _FORMULA_NS_PREFIX.sub("", formula)
+
+
+def formula_namespaces(project: Dict[str, Any]) -> Dict[str, str]:
+    """prefix -> namespace URI for the foreign-grammar formulas a Calc
+    project uses and for which a namespace is known (built-in, or recorded
+    by the importer in project["formula_namespaces"])."""
+    known = dict(KNOWN_FORMULA_NAMESPACES)
+    recorded = project.get("formula_namespaces")
+    if isinstance(recorded, dict):
+        for prefix, uri in recorded.items():
+            if (isinstance(prefix, str) and isinstance(uri, str) and uri
+                    and _NS_PREFIX_NAME.match(prefix)):
+                known[prefix] = uri
+    texts = []
+    named = list(project.get("named_expressions") or [])
+    for sheet in project.get("sheets") or []:
+        for cell in (sheet.get("cells") or {}).values():
+            if isinstance(cell, dict) and cell.get("formula"):
+                texts.append(str(cell["formula"]))
+        named.extend(sheet.get("named_expressions") or [])
+    for item in named:
+        if isinstance(item, dict) and item.get("expression"):
+            texts.append(str(item["expression"]))
+    used: Dict[str, str] = {}
+    for text in texts:
+        prefix = formula_prefix(text)
+        if (prefix and prefix not in _OPENFORMULA_PREFIXES
+                and prefix not in ODF_NS and prefix in known):
+            used[prefix] = known[prefix]
+    return used
+
+
+def formula_attribute(formula: str, namespaces: Dict[str, str]) -> str:
+    """Value for table:formula. Foreign-grammar formulas whose namespace is
+    declared are written verbatim; everything else as OpenFormula."""
+    prefix = formula_prefix(formula)
+    if prefix and prefix not in _OPENFORMULA_PREFIXES:
+        if prefix in namespaces:
+            return formula
+        # Unknown namespace: nothing to declare, fall back to OpenFormula.
+        formula = formula[len(prefix) + 1:]
+    return f"of:{normalize_formula(formula)}"
 
 
 def normalize_formula(formula: str) -> str:
     """Normalize user formula text to what OpenFormula accepts.
 
-    - strips a namespace prefix (see strip_formula_prefix)
+    - strips an OpenFormula namespace prefix (see strip_formula_prefix)
+    - leaves formulas in another grammar ("msoxl:=...") untouched
     - converts Excel-style ',' argument separators to ';'. Commas inside
       string literals, quoted sheet names and {...} inline arrays are kept.
 
     Idempotent, so it is safe to apply both on input and when writing.
     """
+    if is_foreign_formula(formula):
+        return formula
     formula = strip_formula_prefix(formula)
     out, quote, depth = [], None, 0
     for ch in formula:
@@ -116,6 +192,8 @@ def normalize_named_expression(expression: str) -> str:
     A legacy/vendor prefix such as "oooc:=" would otherwise be re-emitted
     into a document that only declares xmlns:of.
     """
+    if is_foreign_formula(expression):
+        return expression  # other grammar: keep verbatim, namespace declared
     expression = strip_formula_prefix(expression)
     return expression[1:] if expression.startswith("=") else expression
 
@@ -157,7 +235,7 @@ def map_sheet_refs(text: str, fn, local_names=None) -> str:
     """
     out = []
     i, n = 0, len(text)
-    external = False  # inside the sheet part of an external reference
+    external = False  # inside a reference into another document
     while i < n:
         ch = text[i]
         if ch == '"':  # string literal: copy through
@@ -194,7 +272,6 @@ def map_sheet_refs(text: str, fn, local_names=None) -> str:
                     new = fn(name)
                     if new is not None and new != name:
                         token = quote_sheet_name(new)
-                external = False
             out.append(token)
             i = end
             continue
@@ -214,13 +291,15 @@ def map_sheet_refs(text: str, fn, local_names=None) -> str:
                     new = fn(word)
                     if new is not None and new != word:
                         word = quote_sheet_name(new)
-                external = False
             out.append(word)
             i = j
             continue
         if ch == "#":
             external = True
-        elif ch not in "$":
+        elif not (ch in "$.:" or ch.isdigit()):
+            # An external reference lasts until the whole reference ends, so
+            # that the second endpoint of 'file:///x.ods'#$Data.A1:$Data.A5
+            # is not mistaken for a local sheet.
             external = False
         out.append(ch)
         i += 1
@@ -305,6 +384,8 @@ def create_content_xml(doc_type: str, project: Dict[str, Any]) -> str:
     root.set(_nsattr("office", "version"), "1.2")
     if doc_type == "calc":
         root.set("xmlns:of", OF_NS)
+        for prefix, uri in sorted(formula_namespaces(project).items()):
+            root.set(f"xmlns:{prefix}", uri)
 
     # Automatic styles
     auto_styles = ET.SubElement(root, _ns("office", "automatic-styles"))
@@ -549,6 +630,7 @@ def _build_calc_content(root: ET.Element, auto_styles: ET.Element,
     body = ET.SubElement(root, _ns("office", "body"))
     spreadsheet = ET.SubElement(body, _ns("office", "spreadsheet"))
 
+    foreign_ns = formula_namespaces(project)
     sheets = project.get("sheets", [])
     for sheet_data in sheets:
         table = ET.SubElement(spreadsheet, _ns("table", "table"))
@@ -583,7 +665,8 @@ def _build_calc_content(root: ET.Element, auto_styles: ET.Element,
                         # on load.
                         cell_elem.set(
                             _nsattr("table", "formula"),
-                            f"of:{normalize_formula(cell_data['formula'])}")
+                            formula_attribute(
+                                str(cell_data["formula"]), foreign_ns))
                         # Array (matrix) formula: without the span the
                         # formula would be evaluated as a scalar and give a
                         # different result.

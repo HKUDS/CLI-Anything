@@ -997,8 +997,10 @@ class TestFormulaNormalization:
 
     def test_prefix_stripped_and_idempotent(self):
         from cli_anything.libreoffice.utils.odf_utils import normalize_formula
-        for src in ("of:=A1+1", "oooc:=A1+1", "msoxl:=A1+1", "=A1+1"):
+        for src in ("of:=A1+1", "oooc:=A1+1", "=A1+1"):
             assert normalize_formula(src) == "=A1+1"
+        # another grammar is kept verbatim (see TestForeignFormulaGrammar)
+        assert normalize_formula("msoxl:=SUM(A1,B1)") == "msoxl:=SUM(A1,B1)"
         once = normalize_formula("of:=IF(A1,1,2)")
         assert normalize_formula(once) == once
 
@@ -1196,3 +1198,53 @@ class TestLocalNamesAndExpressionPrefix:
         assert "oooc:" not in content_xml
         assert 'table:expression="[$Data.$A$1]*2"' in content_xml
         assert imported["named_expressions"][0]["expression"] == "[$Data.$A$1]*2"
+
+
+class TestForeignFormulaGrammar:
+    """Formulas in a non-OpenFormula grammar keep prefix and namespace."""
+
+    MSOXL = "http://schemas.microsoft.com/office/excel/formula"
+
+    def test_msoxl_formula_round_trip(self):
+        from cli_anything.libreoffice.core.calc import add_sheet
+        proj = create_document(doc_type="calc", name="x")
+        add_sheet(proj, name="Sheet2")
+        set_cell(proj, "A1", "", formula="msoxl:=Sheet2!A1*2")
+        assert proj["sheets"][0]["cells"]["A1"]["formula"] == "msoxl:=Sheet2!A1*2"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "x.ods")
+            to_ods(proj, path)
+            content_xml = parse_odf(path)["content_xml"]
+            imported = importer_mod.import_document(path)
+        assert f'xmlns:msoxl="{self.MSOXL}"' in content_xml
+        assert 'table:formula="msoxl:=Sheet2!A1*2"' in content_xml
+        assert "of:msoxl" not in content_xml
+        assert imported["sheets"][0]["cells"]["A1"]["formula"] == "msoxl:=Sheet2!A1*2"
+        assert imported["formula_namespaces"] == {"msoxl": self.MSOXL}
+
+    def test_unknown_prefix_without_namespace_falls_back(self):
+        from cli_anything.libreoffice.utils.odf_utils import formula_attribute
+        assert formula_attribute("vendor:=A1+1", {}) == "of:=A1+1"
+        assert formula_attribute("vendor:=A1+1", {"vendor": "urn:x"}) == "vendor:=A1+1"
+        assert formula_attribute("=IF(A1,1,2)", {}) == "of:=IF(A1;1;2)"
+
+    def test_no_foreign_namespace_declared_when_unused(self):
+        proj = create_document(doc_type="calc", name="x")
+        set_cell(proj, "A1", "", formula="=1+1")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "x.ods")
+            to_ods(proj, path)
+            assert "msoxl" not in parse_odf(path)["content_xml"]
+
+
+class TestExternalReferenceRanges:
+    def test_external_range_endpoints_are_not_local(self):
+        from cli_anything.libreoffice.utils.odf_utils import (
+            referenced_sheets, rename_sheet_refs)
+        f = "='file:///x.ods'#$Data.A1:$Data.A5"
+        assert rename_sheet_refs(f, "Data", "New") == f
+        assert referenced_sheets(f) == set()
+        f2 = "=SUM('file:///x.ods'#$Data.A1:$Data.A5)+Data.B1+['file:///x.ods'#$Data.$1:$Data.$5]"
+        assert rename_sheet_refs(f2, "Data", "New") == (
+            "=SUM('file:///x.ods'#$Data.A1:$Data.A5)+New.B1+['file:///x.ods'#$Data.$1:$Data.$5]")
+        assert referenced_sheets(f2) == {"data"}
