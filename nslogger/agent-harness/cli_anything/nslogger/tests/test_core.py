@@ -574,11 +574,12 @@ class TestMergeFiles:
             tmp_path,
             "mixed.rawnsloggerdata",
             {"text": "timestamped", "timestamp": 1700000000.0},
-            {"text": "untimestamped"},
+            {"text": "untimestamped", "include_timestamp": False},
         )
 
         result = merge_files([path])
 
+        assert result[0].timestamp is None
         assert [message.text for message in result] == [
             "untimestamped",
             "timestamped",

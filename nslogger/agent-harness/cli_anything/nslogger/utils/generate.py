@@ -40,15 +40,17 @@ def encode_message(
     os_name: str = "",
     os_version: str = "",
     machine: str = "",
+    include_timestamp: bool = True,
 ) -> bytes:
-    if timestamp is None:
+    if include_timestamp and timestamp is None:
         timestamp = time.time()
 
     parts = b""
     parts += _encode_int32_part(PART_KEY_MESSAGE_TYPE, msg_type)           # message type
-    parts += _encode_int32_part(PART_KEY_TIMESTAMP_S, int(timestamp))     # timestamp seconds
-    ms = int((timestamp - int(timestamp)) * 1000)
-    parts += _encode_int16_part(PART_KEY_TIMESTAMP_MS, ms)                 # timestamp ms
+    if include_timestamp:
+        parts += _encode_int32_part(PART_KEY_TIMESTAMP_S, int(timestamp)) # timestamp seconds
+        ms = int((timestamp - int(timestamp)) * 1000)
+        parts += _encode_int16_part(PART_KEY_TIMESTAMP_MS, ms)            # timestamp ms
     if thread_id:
         parts += _encode_string_part(PART_KEY_THREAD_ID, thread_id)
     if tag:
