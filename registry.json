@@ -1513,6 +1513,25 @@
           "url": "https://github.com/workcr"
         }
       ]
+    },
+    {
+      "name": "mongodb-atlas",
+      "display_name": "MongoDB Atlas",
+      "version": "0.1.0",
+      "description": "Deploy or manage MongoDB databases for agent memory, knowledge bases and RAG with vector search and full-text search: cloud-hosted (Atlas account, 100% free option available), local offline (Docker), free cloud ephemeral cluster (no sign-up, paused after 48h, claimable via saved claim URL to keep free forever), or manage existing clusters and more (API keys or login)",
+      "requires": "atlas CLI (mongodb-atlas-cli); Atlas account for cloud clusters; Atlas API keys or login to manage existing clusters; Docker or Podman for local deployments; none for ephemeral clusters",
+      "homepage": "https://github.com/mongodb/mongodb-atlas-cli",
+      "source_url": "https://github.com/desteves/cli-anything-mongodb-atlas",
+      "install_cmd": "pip install git+https://github.com/desteves/cli-anything-mongodb-atlas.git",
+      "entry_point": "cli-anything-mongodb-atlas",
+      "skill_md": "https://github.com/desteves/cli-anything-mongodb-atlas/blob/main/cli_anything/mongodb_atlas/skills/SKILL.md",
+      "category": "database",
+      "contributors": [
+        {
+          "name": "desteves",
+          "url": "https://github.com/desteves"
+        }
+      ]
     }
   ]
 }
