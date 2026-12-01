@@ -404,6 +404,19 @@ class TestGenerateTextCommands:
         assert result.exit_code == 0
         assert "Hello world!" in result.output
 
+    @patch("cli_anything.ollama.core.generate.api_post_stream")
+    def test_generate_text_streaming_error(self, mock_stream, runner):
+        mock_stream.return_value = iter([
+            {"response": "partial", "done": False},
+            {"error": "stream failed"},
+        ])
+        result = runner.invoke(cli, ["generate", "text",
+                                     "--model", "llama3.2",
+                                     "--prompt", "Hello"])
+        assert result.exit_code == 1
+        assert "partial" in result.output
+        assert "Error: stream failed" in result.output
+
     @patch("cli_anything.ollama.core.generate.api_post")
     def test_generate_text_with_system(self, mock_api, runner):
         mock_api.return_value = {
@@ -899,3 +912,15 @@ class TestStreamToStdout:
         final = stream_to_stdout(chunks)
         captured = capsys.readouterr()
         assert final["done"] is True
+
+    def test_stream_to_stdout_raises_on_error_chunk(self, capsys):
+        from cli_anything.ollama.core.generate import stream_to_stdout
+        chunks = iter([
+            {"response": "partial", "done": False},
+            {"error": "stream failed"},
+        ])
+
+        with pytest.raises(RuntimeError, match="stream failed"):
+            stream_to_stdout(chunks)
+
+        assert capsys.readouterr().out == "partial"
