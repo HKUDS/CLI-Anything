@@ -229,6 +229,23 @@ class TestPartsE2E:
 
 @requires_mscore
 @requires_samples
+def test_native_reopens_instrument_added_to_piano(tmp_path):
+    from cli_anything.musescore.utils.musescore_backend import get_score_meta
+
+    out = tmp_path / "duet.mscz"
+    command = _resolve_cli("cli-anything-musescore") + [
+        "--json", "instruments", "add", "-i", str(_SAMPLE_MSCZ), "-o", str(out),
+        "--id", "strings.violin", "--name", "Violin",
+    ]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    meta = get_score_meta(str(out))
+    assert [part["name"] for part in meta["parts"]] == ["Piano", "Violin"]
+    assert meta["measures"] == 12
+
+
+@requires_mscore
+@requires_samples
 class TestMediaE2E:
     def test_probe_mxl(self):
         """Probe sample MXL file."""

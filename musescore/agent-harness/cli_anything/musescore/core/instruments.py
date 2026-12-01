@@ -6,6 +6,7 @@ manipulates the MSCX XML directly.
 
 import logging
 import os
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from cli_anything.musescore.utils import musescore_backend as backend
@@ -54,6 +55,15 @@ def list_instruments(path: str) -> list[dict]:
         raise RuntimeError(f"Could not list instruments: {e}")
 
 
+def _next_id(elements: list[ET.Element]) -> str:
+    highest = len(elements)
+    for element in elements:
+        identifier = element.get("id", "")
+        if identifier.isdecimal():
+            highest = max(highest, int(identifier))
+    return str(highest + 1)
+
+
 def add_instrument(path: str, output_path: str, instrument_id: str,
                    name: str) -> dict:
     """Add an instrument to a .mscz score via MSCX XML manipulation.
@@ -79,13 +89,14 @@ def add_instrument(path: str, output_path: str, instrument_id: str,
     if score is None:
         raise RuntimeError("No <Score> element found in MSCX")
 
-    # Count existing parts BEFORE adding the new one
-    import xml.etree.ElementTree as ET
-    staff_id = str(len(score.findall("Part")) + 1)
-
-    part = ET.SubElement(score, "Part")
-    staff = ET.SubElement(part, "Staff")
-    staff.set("id", staff_id)
+    parts = score.findall("Part")
+    staves = score.findall("Staff")
+    staff_id = _next_id(staves or score.findall("Part/Staff"))
+    part = ET.Element("Part", id=_next_id(parts))
+    # All part declarations precede the notation for the staves they describe.
+    score.insert(list(score).index(staves[0]) if staves else len(score), part)
+    ET.SubElement(part, "Staff", id=staff_id)
+    ET.SubElement(part, "trackName").text = name
 
     instrument = ET.SubElement(part, "Instrument")
     instrument.set("id", instrument_id)
@@ -94,9 +105,24 @@ def add_instrument(path: str, output_path: str, instrument_id: str,
     short_name = ET.SubElement(instrument, "shortName")
     short_name.text = name[:3]
 
-    # Also add a Staff element at the score level
-    score_staff = ET.SubElement(score, "Staff")
-    score_staff.set("id", staff_id)
+    score_staff = ET.SubElement(score, "Staff", id=staff_id)
+    if staves:
+        meter = "4/4"
+        for existing in staves[0].findall("Measure"):
+            if existing.find("multiMeasureRest") is not None:
+                continue  # Display representation of measures already in the score.
+            time_signature = existing.find(".//TimeSig")
+            if time_signature is not None:
+                beats = time_signature.findtext("sigN")
+                beat_type = time_signature.findtext("sigD")
+                if beats and beat_type:
+                    meter = f"{beats}/{beat_type}"
+            measure = ET.SubElement(score_staff, "Measure")
+            if "len" in existing.attrib:
+                measure.set("len", existing.attrib["len"])
+            rest = ET.SubElement(ET.SubElement(measure, "voice"), "Rest")
+            ET.SubElement(rest, "durationType").text = "measure"
+            ET.SubElement(rest, "duration").text = existing.get("len", meter)
 
     xml_utils.write_mscz(output_path, data)
 
