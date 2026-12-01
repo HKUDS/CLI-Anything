@@ -57,6 +57,10 @@
 | 16 | TestCLISubprocess::test_json_transpose_by_key | mscore + samples | Subprocess transpose |
 | 17 | TestCLISubprocess::test_full_workflow | mscore + samples | Info→transpose→export→verify |
 
+### Instrument insertion
+
+Check grand staff IDs, pickup lengths, meter changes and native reopening of the edited piano score.
+
 ## Test Results
 
 ```
