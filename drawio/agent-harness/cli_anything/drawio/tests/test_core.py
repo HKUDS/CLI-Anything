@@ -4,6 +4,7 @@ import os
 import sys
 import json
 import tempfile
+import xml.etree.ElementTree as ET
 import pytest
 
 # Add project root to path
@@ -23,6 +24,46 @@ from cli_anything.drawio.utils import drawio_xml
 # ============================================================================
 
 class TestDrawioXml:
+    def test_group_deletion_removes_descendants_and_incident_edges_only(self):
+        session = Session()
+        session.new_project()
+        drawio_xml.add_page(session.root, "Other")
+        for page in range(2):
+            root = drawio_xml.get_root(session.root, page)
+            for cell_id, parent in (("g", "1"), ("sub", "g"), ("in", "sub"), ("outside", "1"), ("keep", "1")):
+                ET.SubElement(root, "mxCell", id=cell_id, parent=parent, vertex="1")
+            ET.SubElement(root, "mxCell", id="cross", parent="1", edge="1", source="in", target="outside")
+            label = ET.SubElement(root, "UserObject", id="label", label="Crossing")
+            ET.SubElement(label, "mxCell", parent="cross", vertex="1")
+            ET.SubElement(root, "mxCell", id="other-edge", parent="1", edge="1", source="outside", target="keep")
+
+        before = ET.tostring(session.root)
+        other = ET.tostring(drawio_xml.get_diagram(session.root, 1))
+        shapes_mod.remove_shape(session, "g")
+        assert [el.get("id") for el in drawio_xml.get_root(session.root)] == ["0", "1", "outside", "keep", "other-edge"]
+        assert ET.tostring(drawio_xml.get_diagram(session.root, 1)) == other
+        session.undo()
+        assert ET.tostring(session.root) == before
+
+    def test_connector_delete_removes_its_labels_and_preserves_endpoints(self):
+        root = drawio_xml.create_blank_diagram()
+        graph = drawio_xml.get_root(root)
+        for key in ("a", "b"):
+            ET.SubElement(graph, "mxCell", id=key, parent="1", vertex="1")
+        ET.SubElement(graph, "mxCell", id="edge", parent="1", edge="1", source="a", target="b")
+        ET.SubElement(graph, "mxCell", id="label", parent="edge", vertex="1")
+        assert drawio_xml.remove_cell(root, "edge")
+        assert [el.get("id") for el in graph] == ["0", "1", "a", "b"]
+
+    def test_invalid_removal_does_not_cascade(self):
+        root = drawio_xml.create_blank_diagram()
+        graph = drawio_xml.get_root(root)
+        ET.SubElement(graph, "mxCell", id="existing", parent="1", edge="1", source="missing")
+        before = ET.tostring(root)
+        for cell_id in ("missing", "0", "1"):
+            assert not drawio_xml.remove_cell(root, cell_id)
+            assert ET.tostring(root) == before
+
     def test_create_blank_diagram(self):
         root = drawio_xml.create_blank_diagram(850, 1100)
         assert root.tag == "mxfile"
