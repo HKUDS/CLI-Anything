@@ -8,6 +8,17 @@
 | `test_full_e2e.py` | 2 | 5 | CLI subprocess tests against a mocked local bridge server |
 | **Total** | **4** | **14** | |
 
+### Bundled bridge regression (#411)
+
+From the repository root, run the .NET 9 check against the DLL that users install.
+
+```sh
+dotnet run --project slay_the_spire_ii/agent-harness/bridge/tests/CombatPhase -- slay_the_spire_ii/agent-harness/bridge/install/bridge_plugin/STS2_Bridge.dll
+```
+
+It checks the compiled references and exercises the phase gate with the changed enum layout,
+including setup, enemy turns, end-turn transitions and another player's extra turn.
+
 ## Unit Tests (`test_core.py`)
 
 All unit tests use synthetic state payloads and direct function calls. No game

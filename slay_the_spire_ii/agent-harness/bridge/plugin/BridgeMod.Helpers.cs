@@ -5,13 +5,26 @@ using System.Text;
 using System.Text.Json;
 using Godot;
 using MegaCrit.Sts2.Core.Entities.Cards;
+using MegaCrit.Sts2.Core.Entities.Merchant;
 using MegaCrit.Sts2.Core.HoverTips;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Rooms;
 
 namespace STS2_Bridge;
 
 public static partial class BridgeMod
 {
+    // 0.107 moved the local player's inventory from a property to a method.
+    private static readonly Lazy<Func<MerchantRoom, MerchantInventory>> LocalShopInventory = new(() =>
+    {
+        var type = typeof(MerchantRoom);
+        var getter = type.GetMethod("GetLocalInventory", Type.EmptyTypes) ?? type.GetProperty("Inventory")?.GetMethod
+            ?? throw new MissingMemberException(type.FullName, "GetLocalInventory");
+        return getter.CreateDelegate<Func<MerchantRoom, MerchantInventory>>();
+    });
+
+    private static MerchantInventory GetLocalShopInventory(MerchantRoom room) => LocalShopInventory.Value(room);
+
     private static string? SafeGetCardDescription(CardModel card, PileType pile = PileType.Hand)
     {
         try { return StripRichTextTags(card.GetDescriptionForPile(pile)).Replace("\n", " "); }

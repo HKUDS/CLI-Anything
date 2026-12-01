@@ -15,7 +15,6 @@ using MegaCrit.Sts2.Core.Nodes.Screens.TreasureRoomRelic;
 using MegaCrit.Sts2.Core.Nodes.Screens.MainMenu;
 using MegaCrit.Sts2.Core.Nodes.Screens.CharacterSelect;
 using MegaCrit.Sts2.Core.Nodes.Screens.GameOverScreen;
-using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Entities.Merchant;
 using MegaCrit.Sts2.Core.Nodes.Events;
@@ -288,14 +287,14 @@ public static partial class BridgeMod
     {
         if (!CombatManager.Instance.IsInProgress)
             return Error("Not in combat");
-        if (!CombatManager.Instance.IsPlayPhase)
+        if (!CombatPhase.IsPlayableFor(player))
             return Error("Not in play phase — cannot act during enemy turn");
         if (CombatManager.Instance.PlayerActionsDisabled)
             return Error("Player actions are currently disabled");
         if (!player.Creature.IsAlive)
             return Error("Player creature is dead — cannot play cards");
 
-        var combatState = player.Creature.CombatState;
+        var combatState = CombatManager.Instance.DebugOnlyGetState();
         if (combatState == null)
             return Error("No combat state");
 
@@ -343,7 +342,7 @@ public static partial class BridgeMod
     {
         if (!CombatManager.Instance.IsInProgress)
             return Error("Not in combat");
-        if (!CombatManager.Instance.IsPlayPhase)
+        if (!CombatPhase.IsPlayableFor(player))
             return Error("Not in play phase — cannot act during enemy turn");
         if (CombatManager.Instance.PlayerActionsDisabled)
             return Error("Player actions are currently disabled (turn may already be ending)");
@@ -386,7 +385,7 @@ public static partial class BridgeMod
         {
             if (!inCombat)
                 return Error($"Potion '{SafeGetText(() => potion.Title)}' can only be used in combat");
-            if (!CombatManager.Instance.IsPlayPhase)
+            if (!CombatPhase.IsPlayableFor(player))
                 return Error("Cannot use potions outside of play phase");
         }
         else if (potion.Usage == PotionUsage.Automatic)
@@ -397,7 +396,7 @@ public static partial class BridgeMod
 
         // Resolve target
         Creature? target = null;
-        var combatState = player.Creature.CombatState;
+        var combatState = CombatManager.Instance.DebugOnlyGetState();
 
         switch (potion.TargetType)
         {
@@ -535,7 +534,8 @@ public static partial class BridgeMod
 
         int index = indexElem.GetInt32();
 
-        var allEntries = merchantRoom.Inventory.AllEntries.ToList();
+        var inventory = GetLocalShopInventory(merchantRoom);
+        var allEntries = inventory.AllEntries.ToList();
         if (index < 0 || index >= allEntries.Count)
             return Error($"Shop item index {index} out of range ({allEntries.Count} items)");
 
@@ -546,7 +546,7 @@ public static partial class BridgeMod
             return Error($"Not enough gold (need {entry.Cost}, have {player.Gold})");
 
         // Fire-and-forget purchase (same path as AutoSlay)
-        _ = entry.OnTryPurchaseWrapper(merchantRoom.Inventory);
+        _ = entry.OnTryPurchaseWrapper(inventory);
 
         return new Dictionary<string, object?>
         {
