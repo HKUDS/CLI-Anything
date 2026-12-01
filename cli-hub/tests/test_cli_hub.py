@@ -981,7 +981,35 @@ class TestInstaller:
         assert error.value.code == 128 + signal.SIGHUP
         terminate.assert_called_once_with(process)
         assert process.communicate.call_count == 2
-        register_signal.assert_called_with(signal.SIGHUP, signal.SIG_DFL)
+        assert (signal.SIGHUP, signal.SIG_DFL) in [call.args for call in register_signal.call_args_list]
+        assert (signal.SIGTERM, signal.SIG_DFL) in [call.args for call in register_signal.call_args_list]
+
+    @patch("cli_hub.installer._terminate_process_tree")
+    @patch("cli_hub.installer.subprocess.Popen")
+    def test_sigterm_reaps_detached_installer_and_restores_handler(self, popen, terminate):
+        process = popen.return_value
+        with (
+            patch("cli_hub.installer.signal.getsignal", return_value=signal.SIG_DFL),
+            patch("cli_hub.installer.signal.signal") as register_signal,
+        ):
+            def communicate(timeout=None):
+                if timeout is not None:
+                    handler = next(
+                        call.args[1]
+                        for call in register_signal.call_args_list
+                        if call.args[0] == signal.SIGTERM and call.args[1] != signal.SIG_DFL
+                    )
+                    handler(signal.SIGTERM, None)
+                return "", ""
+
+            process.communicate.side_effect = communicate
+            with pytest.raises(SystemExit) as error:
+                _run_command("pip install example", timeout=60)
+
+        assert error.value.code == 128 + signal.SIGTERM
+        terminate.assert_called_once_with(process)
+        assert process.communicate.call_count == 2
+        assert (signal.SIGTERM, signal.SIG_DFL) in [call.args for call in register_signal.call_args_list]
 
     @patch("cli_hub.installer.subprocess.Popen")
     @patch("cli_hub.installer.get_cli")

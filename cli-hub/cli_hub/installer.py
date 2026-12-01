@@ -85,25 +85,23 @@ def _run_process(command, *, shell=False, timeout=None):
 
 def _run_timed_process(command, *, shell, timeout):
     process = None
-    hangup_received = False
+    received_signal = None
 
-    def handle_hangup(signum, _frame):
-        nonlocal hangup_received
-        if hangup_received:
-            return
-        hangup_received = True
+    def handle_termination_signal(signum, _frame):
+        nonlocal received_signal
+        if received_signal is None:
+            received_signal = signum
         if process is not None:
-            raise SystemExit(128 + signum)
+            raise SystemExit(128 + received_signal)
 
-    # A detached group no longer receives the terminal's hangup. Turn the
-    # default parent action into an exit that runs our cleanup first.
-    trap_hangup = (
-        hasattr(signal, "SIGHUP")
-        and threading.current_thread() is threading.main_thread()
-        and signal.getsignal(signal.SIGHUP) == signal.SIG_DFL
-    )
-    if trap_hangup:
-        signal.signal(signal.SIGHUP, handle_hangup)
+    # A detached process group no longer receives the parent's terminal
+    # signals. Turn their default actions into exits that run our cleanup first.
+    original_handlers = {}
+    if threading.current_thread() is threading.main_thread():
+        for signum in (getattr(signal, "SIGHUP", None), getattr(signal, "SIGTERM", None)):
+            if signum is not None and signal.getsignal(signum) == signal.SIG_DFL:
+                original_handlers[signum] = signal.SIG_DFL
+                signal.signal(signum, handle_termination_signal)
 
     try:
         try:
@@ -111,8 +109,8 @@ def _run_timed_process(command, *, shell, timeout):
                 command, shell=shell, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 start_new_session=os.name != "nt",
             )
-            if hangup_received:
-                raise SystemExit(128 + signal.SIGHUP)
+            if received_signal is not None:
+                raise SystemExit(128 + received_signal)
             stdout, stderr = process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             _terminate_process_tree(process)
@@ -126,8 +124,8 @@ def _run_timed_process(command, *, shell, timeout):
             raise
         return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
     finally:
-        if trap_hangup:
-            signal.signal(signal.SIGHUP, signal.SIG_DFL)
+        for signum, handler in original_handlers.items():
+            signal.signal(signum, handler)
 
 
 def _terminate_process_tree(process):
