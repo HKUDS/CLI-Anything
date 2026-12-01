@@ -12,10 +12,35 @@ The generated SKILL.md files contain:
 """
 
 import ast
+import json
 import re
 from pathlib import Path
 from typing import Optional
 from dataclasses import dataclass, field
+
+
+LOCAL_INSTALL = "# Run from the agent-harness directory\npip install -e ."
+
+
+def _install_command(harness_path: Path) -> str:
+    """Use the in-repo harness's registered source, or install the local checkout."""
+    if harness_path.name != "agent-harness":
+        return LOCAL_INSTALL
+    try:
+        registry = json.loads((harness_path.parent.parent / "registry.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return LOCAL_INSTALL
+    entries = registry.get("clis") if isinstance(registry, dict) else None
+    if isinstance(entries, list):
+        slug = harness_path.parent.name.lower().replace("_", "-")
+        for entry in entries:
+            if not isinstance(entry, dict) or entry.get("source_url"):
+                continue
+            name = str(entry.get("name", "")).lower().replace("_", "-")
+            command = entry.get("install_cmd")
+            if name == slug and isinstance(command, str) and command.strip():
+                return command
+    return LOCAL_INSTALL
 
 
 def _format_display_name(name: str) -> str:
@@ -111,6 +136,7 @@ class SkillMetadata:
     system_package: Optional[str] = None
     command_groups: list[CommandGroup] = field(default_factory=list)
     examples: list[Example] = field(default_factory=list)
+    install_command: str = LOCAL_INSTALL
 
 
 def extract_cli_metadata(harness_path: str) -> SkillMetadata:
@@ -123,7 +149,7 @@ def extract_cli_metadata(harness_path: str) -> SkillMetadata:
     Returns:
         SkillMetadata containing extracted information
     """
-    harness_path = Path(harness_path)
+    harness_path = Path(harness_path).resolve()
 
     # Find the cli_anything/<software> directory
     cli_anything_dir = harness_path / "cli_anything"
@@ -185,7 +211,8 @@ def extract_cli_metadata(harness_path: str) -> SkillMetadata:
         version=version,
         system_package=system_package,
         command_groups=command_groups,
-        examples=examples
+        examples=examples,
+        install_command=_install_command(harness_path),
     )
 
 
@@ -411,6 +438,7 @@ def generate_skill_md(metadata: SkillMetadata, template_path: Optional[str] = No
         skill_intro=metadata.skill_intro,
         version=metadata.version,
         system_package=metadata.system_package,
+        install_command=metadata.install_command,
         command_groups=[{
             "name": g.name,
             "description": g.description,
@@ -438,10 +466,8 @@ def generate_skill_md_simple(metadata: SkillMetadata) -> str:
         "",
         "## Installation",
         "",
-        f"This CLI is installed as part of the cli-anything-{metadata.software_name} package:",
-        "",
         f"```bash",
-        f"pip install cli-anything-{metadata.software_name}",
+        metadata.install_command,
         f"```",
         "",
         "**Prerequisites:**",

@@ -11,7 +11,8 @@ Agent-native CLI for Pioneer Rekordbox 6/7. Drives the DJ library and live decks
 ## Installation
 
 ```bash
-pip install cli-anything-rekordbox
+# From the rekordbox/agent-harness directory
+pip install -e .
 ```
 
 **Prerequisites:**
