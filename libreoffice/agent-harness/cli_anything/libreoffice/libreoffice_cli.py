@@ -417,12 +417,14 @@ def calc_add_sheet(name, position):
 
 @calc.command("remove-sheet")
 @click.argument("index", type=int)
+@click.option("--force", is_flag=True, default=False,
+              help="Remove even if formulas elsewhere still reference the sheet")
 @handle_error
-def calc_remove_sheet(index):
+def calc_remove_sheet(index, force):
     """Remove a sheet by index."""
     sess = get_session()
     sess.snapshot(f"Remove sheet {index}")
-    removed = calc_mod.remove_sheet(sess.get_project(), index)
+    removed = calc_mod.remove_sheet(sess.get_project(), index, force=force)
     output(removed, f"Removed sheet at index {index}")
 
 
@@ -431,7 +433,7 @@ def calc_remove_sheet(index):
 @click.argument("name")
 @handle_error
 def calc_rename_sheet(index, name):
-    """Rename a sheet."""
+    """Rename a sheet (formulas referencing it are updated)."""
     sess = get_session()
     sess.snapshot(f"Rename sheet {index}")
     sheet = calc_mod.rename_sheet(sess.get_project(), index, name)
@@ -443,7 +445,8 @@ def calc_rename_sheet(index, name):
 @click.argument("value")
 @click.option("--type", "cell_type", default="string", help="Cell type: string, float")
 @click.option("--sheet", "-s", type=int, default=0, help="Sheet index")
-@click.option("--formula", type=str, default=None, help="Cell formula")
+@click.option("--formula", type=str, default=None, help="Cell formula, e.g. '=IF(A1>3;1;0)'. Other sheets: Sheet2.A1. "
+                   "Excel-style ',' separators are converted to ';'.")
 @handle_error
 def calc_set_cell(ref, value, cell_type, sheet, formula):
     """Set a cell value."""
