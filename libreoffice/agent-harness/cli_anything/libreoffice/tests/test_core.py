@@ -9,6 +9,7 @@ import sys
 import tempfile
 import shutil
 import zipfile
+from xml.etree import ElementTree as ET
 from pathlib import Path
 import pytest
 
@@ -144,6 +145,62 @@ class TestDocument:
 
 
 class TestImport:
+    def test_calc_temporal_cells_keep_native_values_across_roundtrip(self, tmp_path):
+        from cli_anything.libreoffice.core.export import to_html, to_text
+        from cli_anything.libreoffice.utils.odf_utils import ODF_NS
+
+        office = "{" + ODF_NS["office"] + "}"
+        table = "{" + ODF_NS["table"] + "}"
+        text = "{" + ODF_NS["text"] + "}"
+        source = tmp_path / "source.ods"
+        blank = tmp_path / "blank.ods"
+        to_ods(create_document(doc_type="calc"), str(blank))
+        cases = [
+            ("date", "2025-01-02", None), ("date", "2025-01-02T15:45:30", "2 Jan & 15:45"),
+            ("time", "PT36H30M00S", "36:30:00"), ("time", "PT0S", None),
+        ]
+        with zipfile.ZipFile(blank) as original, zipfile.ZipFile(source, "w") as new:
+            for member in original.infolist():
+                data = original.read(member)
+                if member.filename == "content.xml":
+                    xml = ET.fromstring(data)
+                    row = xml.find(f".//{table}table-row")
+                    row.clear()
+                    for kind, value, display in cases:
+                        cell = ET.SubElement(row, table + "table-cell", {
+                            office + "value-type": kind, office + kind + "-value": value,
+                        })
+                        if display is not None:
+                            ET.SubElement(cell, text + "p").text = display
+                    plain = ET.SubElement(row, table + "table-cell", {office + "value-type": "string"})
+                    ET.SubElement(plain, text + "p").text = "PT36H30M00S"
+                    data = ET.tostring(xml, encoding="utf-8")
+                new.writestr(member, data)
+
+        project = importer_mod.import_document(str(source))
+        cells = project["sheets"][0]["cells"]
+        assert [(cells[f"{col}1"]["type"], cells[f"{col}1"]["value"]) for col in "ABCD"] == [
+            (kind, value) for kind, value, _ in cases
+        ]
+        result = tmp_path / "result.ods"
+        to_ods(project, str(result))
+        with zipfile.ZipFile(result) as archive:
+            xml = ET.fromstring(archive.read("content.xml"))
+        row = xml.find(f".//{table}table-row")
+        assert len({cell.get(table + "style-name") for cell in row[:4]}) == 3
+        duration_style = xml.find(".//number:time-style", ODF_NS)
+        assert duration_style.get("{" + ODF_NS["number"] + "}truncate-on-overflow") == "false"
+        for cell, (kind, value, display) in zip(row, cases):
+            assert cell.get(office + "value-type") == kind
+            assert cell.get(office + kind + "-value") == value
+            if display is not None:
+                assert cell.findtext(text + "p") == display
+        assert row[4].get(office + "value-type") == "string"
+        to_html(project, str(tmp_path / "sheet.html"))
+        to_text(project, str(tmp_path / "sheet.txt"))
+        assert "2 Jan &amp; 15:45" in (tmp_path / "sheet.html").read_text(encoding="utf-8")
+        assert "2 Jan & 15:45" in (tmp_path / "sheet.txt").read_text(encoding="utf-8")
+
     def test_list_import_formats_includes_office_and_odf(self):
         formats = importer_mod.list_import_formats()
         extensions = {item["extension"] for item in formats}

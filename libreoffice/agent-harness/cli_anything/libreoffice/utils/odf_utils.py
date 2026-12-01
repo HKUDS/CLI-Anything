@@ -312,11 +312,36 @@ def _create_char_auto_style(auto_styles: ET.Element, name: str,
         tp.set(_nsattr("fo", "color"), str(style["color"]))
 
 
+def _calc_temporal_style(auto_styles: ET.Element, kind: str) -> str:
+    """Give numeric temporal cells a date or elapsed-time display in Calc."""
+    data_style = f"number-{kind}"
+    cell_style = f"cell-{kind}"
+    tag = "time-style" if kind == "time" else "date-style"
+    style = ET.SubElement(auto_styles, _ns("number", tag), {_nsattr("style", "name"): data_style})
+    if kind == "time":
+        style.set(_nsattr("number", "truncate-on-overflow"), "false")
+
+    date_parts = ("year", "-", "month", "-", "day")
+    time_parts = ("hours", ":", "minutes", ":", "seconds")
+    parts = {"date": date_parts, "datetime": date_parts + (" ",) + time_parts, "time": time_parts}
+    for part in parts[kind]:
+        if part in ("-", " ", ":"):
+            ET.SubElement(style, _ns("number", "text")).text = part
+        else:
+            ET.SubElement(style, _ns("number", part), {_nsattr("number", "style"): "long"})
+    ET.SubElement(auto_styles, _ns("style", "style"), {
+        _nsattr("style", "name"): cell_style, _nsattr("style", "family"): "table-cell",
+        _nsattr("style", "data-style-name"): data_style,
+    })
+    return cell_style
+
+
 def _build_calc_content(root: ET.Element, auto_styles: ET.Element,
                         project: Dict[str, Any]) -> None:
     """Build Calc content.xml body."""
     body = ET.SubElement(root, _ns("office", "body"))
     spreadsheet = ET.SubElement(body, _ns("office", "spreadsheet"))
+    temporal_styles = {}
 
     sheets = project.get("sheets", [])
     for sheet_data in sheets:
@@ -344,8 +369,18 @@ def _build_calc_content(root: ET.Element, auto_styles: ET.Element,
                     if "formula" in cell_data:
                         cell_elem.set(_nsattr("table", "formula"),
                                       f"of:{cell_data['formula']}")
+                    cell_type = cell_data.get("type")
+                    if cell_type in ("date", "time"):
+                        value = str(cell_data["value"])
+                        kind = "datetime" if cell_type == "date" and "T" in value else cell_type
+                        if kind not in temporal_styles:
+                            temporal_styles[kind] = _calc_temporal_style(auto_styles, kind)
+                        cell_elem.set(_nsattr("table", "style-name"), temporal_styles[kind])
+                        cell_elem.set(_nsattr("office", "value-type"), cell_type)
+                        cell_elem.set(_nsattr("office", f"{cell_type}-value"), value)
+                    elif "formula" in cell_data:
                         cell_elem.set(_nsattr("office", "value-type"), "float")
-                    elif cell_data.get("type") == "float":
+                    elif cell_type == "float":
                         cell_elem.set(_nsattr("office", "value-type"), "float")
                         cell_elem.set(_nsattr("office", "value"),
                                       str(cell_data.get("value", 0)))
@@ -353,7 +388,7 @@ def _build_calc_content(root: ET.Element, auto_styles: ET.Element,
                         cell_elem.set(_nsattr("office", "value-type"), "string")
 
                     para = ET.SubElement(cell_elem, _ns("text", "p"))
-                    para.text = str(cell_data.get("value", ""))
+                    para.text = str(cell_data.get("display_text", cell_data.get("value", "")))
 
 
 def _build_impress_content(root: ET.Element, auto_styles: ET.Element,
