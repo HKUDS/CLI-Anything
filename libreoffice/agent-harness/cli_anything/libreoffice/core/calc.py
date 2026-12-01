@@ -15,24 +15,38 @@ def _named_expression_lists(project: Dict[str, Any]):
         yield f"name in sheet '{s.get('name')}'", s.get("named_expressions") or []
 
 
+def _local_names(project: Dict[str, Any]) -> Dict[str, set]:
+    """Case-folded sheet name -> case-folded names of its sheet-local named
+    ranges, so that references like Data.Rates are recognised."""
+    result: Dict[str, set] = {}
+    for s in project.get("sheets", []):
+        names = {str(item.get("name")).casefold()
+                 for item in s.get("named_expressions") or []
+                 if isinstance(item, dict) and item.get("name")}
+        if names:
+            result[str(s.get("name", "")).casefold()] = names
+    return result
+
+
 def _sheet_reference_sites(project: Dict[str, Any], name: str,
                            skip_sheet: Optional[int] = None) -> List[str]:
     """List where formulas / named ranges refer to sheet ``name``."""
     key = name.casefold()
+    local = _local_names(project)
     sites: List[str] = []
     for i, s in enumerate(project.get("sheets", [])):
         if i == skip_sheet:
             continue
         for ref, cell in (s.get("cells") or {}).items():
             formula = cell.get("formula")
-            if formula and key in referenced_sheets(formula):
+            if formula and key in referenced_sheets(formula, local):
                 sites.append(f"{s.get('name')}.{ref}")
         for item in s.get("named_expressions") or []:
-            if any(key in referenced_sheets(str(item.get(a) or ""))
+            if any(key in referenced_sheets(str(item.get(a) or ""), local)
                    for a in NAMED_EXPRESSION_REF_ATTRS):
                 sites.append(f"name '{item.get('name')}' in sheet '{s.get('name')}'")
     for item in project.get("named_expressions") or []:
-        if any(key in referenced_sheets(str(item.get(a) or ""))
+        if any(key in referenced_sheets(str(item.get(a) or ""), local)
                for a in NAMED_EXPRESSION_REF_ATTRS):
             sites.append(f"name '{item.get('name')}'")
     return sites
@@ -159,15 +173,18 @@ def rename_sheet(
         raise ValueError(f"Sheet name '{name}' already exists.")
     old = s.get("name", "")
     if old and old != name:
+        local = _local_names(project)
         for sh in project["sheets"]:
             for cell in (sh.get("cells") or {}).values():
                 if cell.get("formula"):
-                    cell["formula"] = rename_sheet_refs(cell["formula"], old, name)
+                    cell["formula"] = rename_sheet_refs(
+                        cell["formula"], old, name, local)
         for _, items in _named_expression_lists(project):
             for item in items:
                 for attr in NAMED_EXPRESSION_REF_ATTRS:
                     if item.get(attr):
-                        item[attr] = rename_sheet_refs(str(item[attr]), old, name)
+                        item[attr] = rename_sheet_refs(
+                            str(item[attr]), old, name, local)
     s["name"] = name
     return s
 

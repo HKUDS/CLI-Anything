@@ -109,7 +109,39 @@ def quote_sheet_name(name: str) -> str:
     return "'" + name.replace("'", "''") + "'"
 
 
-def map_sheet_refs(text: str, fn) -> str:
+def normalize_named_expression(expression: str) -> str:
+    """Canonical form of a table:expression value: no namespace prefix and
+    no leading "=" (this is what LibreOffice itself writes).
+
+    A legacy/vendor prefix such as "oooc:=" would otherwise be re-emitted
+    into a document that only declares xmlns:of.
+    """
+    expression = strip_formula_prefix(expression)
+    return expression[1:] if expression.startswith("=") else expression
+
+
+def _is_name_char(ch: str) -> bool:
+    return ch.isalnum() or ch == "_" or unicodedata.category(ch)[0] == "M"
+
+
+def _local_name_follows(word: str, text: str, pos: int, local_names) -> bool:
+    """True if text[pos:] is ".Name" where Name is a sheet-local named range
+    of sheet ``word`` (LibreOffice writes such references as Sheet.Name)."""
+    if not local_names or pos >= len(text) or text[pos] != ".":
+        return False
+    names = local_names.get(word.casefold())
+    if not names:
+        return False
+    k = pos + 1
+    if k < len(text) and text[k] == "$":
+        k += 1
+    end = k
+    while end < len(text) and _is_name_char(text[end]):
+        end += 1
+    return end > k and text[k:end].casefold() in names
+
+
+def map_sheet_refs(text: str, fn, local_names=None) -> str:
     """Rewrite the sheet names referenced in a formula or range address.
 
     ``fn(name)`` is called with each referenced sheet name (unquoted) and
@@ -117,6 +149,11 @@ def map_sheet_refs(text: str, fn) -> str:
     Handles Sheet.A1, $Sheet.$A$1, 'My Sheet'.A1 and the bracketed
     OpenFormula forms ([Sheet.A1], [$'My Sheet'.A1:.B2]). String literals and
     references into other documents ('file:///x.ods'#Sheet.A1) are skipped.
+
+    ``local_names`` maps a case-folded sheet name to the case-folded names of
+    its sheet-local named ranges, so that Sheet.LocalName is recognised as a
+    reference to that sheet too (it cannot be told apart from a dotted
+    function name without knowing the names).
     """
     out = []
     i, n = 0, len(text)
@@ -166,12 +203,13 @@ def map_sheet_refs(text: str, fn) -> str:
             # Combining marks (Hindi/Thai/Tamil vowel signs, decomposed
             # accents) are part of a name; LibreOffice writes such sheet
             # names unquoted.
-            while j < n and (text[j].isalnum() or text[j] == "_"
-                             or unicodedata.category(text[j])[0] == "M"):
+            while j < n and _is_name_char(text[j]):
                 j += 1
             word = text[i:j]
             prev = text[i - 1] if i else ""
-            if prev != "." and _AFTER_SHEET_DOT.match(text, j):
+            if prev != "." and (
+                    _AFTER_SHEET_DOT.match(text, j)
+                    or _local_name_follows(word, text, j, local_names)):
                 if not external:
                     new = fn(word)
                     if new is not None and new != word:
@@ -189,15 +227,16 @@ def map_sheet_refs(text: str, fn) -> str:
     return "".join(out)
 
 
-def rename_sheet_refs(text: str, old: str, new: str) -> str:
+def rename_sheet_refs(text: str, old: str, new: str, local_names=None) -> str:
     """Point references to sheet ``old`` at ``new`` (names compare
     case-insensitively, as in LibreOffice)."""
     key = old.casefold()
     return map_sheet_refs(
-        text, lambda name: new if name.casefold() == key else None)
+        text, lambda name: new if name.casefold() == key else None,
+        local_names)
 
 
-def referenced_sheets(text: str) -> set:
+def referenced_sheets(text: str, local_names=None) -> set:
     """Return the (case-folded) sheet names a formula or address refers to."""
     found = set()
 
@@ -205,7 +244,7 @@ def referenced_sheets(text: str) -> set:
         found.add(name.casefold())
         return None
 
-    map_sheet_refs(text, collect)
+    map_sheet_refs(text, collect, local_names)
     return found
 
 
@@ -221,7 +260,10 @@ def _append_named_expressions(parent: ET.Element, items) -> None:
         elem = ET.SubElement(block, _ns("table", item["kind"]))
         for attr in NAMED_EXPRESSION_ATTRS:
             if item.get(attr) not in (None, ""):
-                elem.set(_nsattr("table", attr), str(item[attr]))
+                value = str(item[attr])
+                if attr == "expression":
+                    value = normalize_named_expression(value)
+                elem.set(_nsattr("table", attr), value)
 
 # MIME types for ODF document types
 ODF_MIMETYPES = {

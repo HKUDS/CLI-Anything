@@ -1139,3 +1139,60 @@ class TestReviewRegressions:
         set_cell(proj, "A1", "", formula="=Data.A1")
         rename_sheet(proj, 1, "data")  # case-only rename of itself is fine
         assert proj["sheets"][0]["cells"]["A1"]["formula"] == "=data.A1"
+
+
+class TestLocalNamesAndExpressionPrefix:
+    """Sheet-qualified local names and prefixed named expressions."""
+
+    def _project(self):
+        from cli_anything.libreoffice.core.calc import add_sheet
+        proj = create_document(doc_type="calc", name="ln")
+        add_sheet(proj, name="Data")
+        set_cell(proj, "A1", "7", cell_type="float", sheet=1)
+        proj["sheets"][1]["named_expressions"] = [{
+            "kind": "named-range", "name": "Rates",
+            "base-cell-address": "$Data.$A$1",
+            "cell-range-address": "$Data.$A$1",
+        }]
+        set_cell(proj, "A1", "", formula="=Data.Rates+$data.rates+NORM.DIST(1;0;1;1)")
+        return proj
+
+    def test_rename_rewrites_sheet_qualified_local_name(self):
+        from cli_anything.libreoffice.core.calc import rename_sheet
+        proj = self._project()
+        rename_sheet(proj, 1, "My Data")
+        assert proj["sheets"][0]["cells"]["A1"]["formula"] == (
+            "='My Data'.Rates+$'My Data'.rates+NORM.DIST(1;0;1;1)")
+
+    def test_remove_detects_sheet_qualified_local_name(self):
+        from cli_anything.libreoffice.core.calc import remove_sheet
+        proj = self._project()
+        with pytest.raises(ValueError, match="still referenced"):
+            remove_sheet(proj, 1)
+
+    def test_unknown_dotted_names_are_not_sheet_refs(self):
+        from cli_anything.libreoffice.utils.odf_utils import referenced_sheets
+        local = {"data": {"rates"}}
+        assert referenced_sheets("=Data.Other+NORM.S.INV(0.5)", local) == set()
+        assert referenced_sheets("=Data.Rates", local) == {"data"}
+        assert referenced_sheets("=Data.Rates") == set()
+
+    def test_named_expression_prefix_is_normalized(self):
+        from cli_anything.libreoffice.utils.odf_utils import normalize_named_expression
+        for src in ("oooc:=[$Data.$A$1]*2", "of:=[$Data.$A$1]*2",
+                    "=[$Data.$A$1]*2", "[$Data.$A$1]*2"):
+            assert normalize_named_expression(src) == "[$Data.$A$1]*2"
+        proj = self._project()
+        proj["named_expressions"] = [{
+            "kind": "named-expression", "name": "Twice",
+            "base-cell-address": "$Sheet1.$A$1",
+            "expression": "oooc:=[$Data.$A$1]*2",
+        }]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "p.ods")
+            to_ods(proj, path)
+            content_xml = parse_odf(path)["content_xml"]
+            imported = importer_mod.import_document(path)
+        assert "oooc:" not in content_xml
+        assert 'table:expression="[$Data.$A$1]*2"' in content_xml
+        assert imported["named_expressions"][0]["expression"] == "[$Data.$A$1]*2"

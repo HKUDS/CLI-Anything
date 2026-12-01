@@ -13,6 +13,7 @@ from cli_anything.libreoffice.utils.lo_backend import convert
 from cli_anything.libreoffice.utils.odf_utils import (
     ODF_MIMETYPES, ODF_NS, parse_odf, strip_formula_prefix,
     NAMED_EXPRESSION_ATTRS, NAMED_EXPRESSION_KINDS,
+    normalize_named_expression,
 )
 
 
@@ -294,6 +295,8 @@ def _parse_named_expressions(parent: Optional[ET.Element]) -> List[Dict[str, Any
             for attr in NAMED_EXPRESSION_ATTRS:
                 value = _attr(elem, "table", attr)
                 if value is not None:
+                    if attr == "expression":
+                        value = normalize_named_expression(value)
                     item[attr] = value
             if item.get("name"):
                 items.append(item)
