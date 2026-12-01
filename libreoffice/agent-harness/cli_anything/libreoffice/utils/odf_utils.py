@@ -24,6 +24,7 @@ ODF_NS = {
     "office": "urn:oasis:names:tc:opendocument:xmlns:office:1.0",
     "text": "urn:oasis:names:tc:opendocument:xmlns:text:1.0",
     "table": "urn:oasis:names:tc:opendocument:xmlns:table:1.0",
+    "of": "urn:oasis:names:tc:opendocument:xmlns:of:1.2",
     "style": "urn:oasis:names:tc:opendocument:xmlns:style:1.0",
     "fo": "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0",
     "draw": "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0",
@@ -81,6 +82,7 @@ def create_content_xml(doc_type: str, project: Dict[str, Any]) -> str:
     if doc_type == "writer":
         _build_writer_content(root, auto_styles, project)
     elif doc_type == "calc":
+        root.set("xmlns:of", ODF_NS["of"])
         _build_calc_content(root, auto_styles, project)
     elif doc_type == "impress":
         _build_impress_content(root, auto_styles, project)

@@ -206,6 +206,7 @@ class TestImport:
         formula = imported["sheets"][0]["cells"]["A3"]["formula"]
         assert formula == "=A1+A2"
         assert 'table:formula="of:=A1+A2"' in content_xml
+        assert 'xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2"' in content_xml
         assert "of:of:=" not in content_xml
 
     def test_import_impress_odp(self):
