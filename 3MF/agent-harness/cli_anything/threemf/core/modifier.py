@@ -116,8 +116,7 @@ def resize_single_hole(
 
     if mesh_data is None:
         raise ValueError("mesh_data must not be None")
-    if target_diameter <= 0:
-        raise ValueError(f"target_diameter must be positive, got {target_diameter}")
+    _validate_target_diameter(target_diameter)
 
     old_radius = hole.diameter / 2.0
     new_radius = target_diameter / 2.0
@@ -166,10 +165,16 @@ def _validate_resize_inputs(
             f"mesh_index {mesh_index} out of range "
             f"(0..{len(threemf_data.meshes) - 1})"
         )
-    if target_diameter <= 0:
-        raise ValueError(f"target_diameter must be positive, got {target_diameter}")
+    _validate_target_diameter(target_diameter)
     if not hole_ids:
         raise ValueError("hole_ids must not be empty")
+
+
+def _validate_target_diameter(target_diameter: float) -> None:
+    if not np.isfinite(target_diameter):
+        raise ValueError(f"target_diameter must be finite, got {target_diameter}")
+    if target_diameter <= 0:
+        raise ValueError(f"target_diameter must be positive, got {target_diameter}")
 
 
 def _perpendicular_axes(axis: int) -> tuple[int, int]:
