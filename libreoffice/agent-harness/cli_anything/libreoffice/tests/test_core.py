@@ -37,7 +37,7 @@ from cli_anything.libreoffice.core.styles import (
 from cli_anything.libreoffice.core.session import Session
 from cli_anything.libreoffice.core.export import to_odt, to_ods, to_odp
 from cli_anything.libreoffice.core import importer as importer_mod
-from cli_anything.libreoffice.utils.odf_utils import parse_odf
+from cli_anything.libreoffice.utils.odf_utils import create_styles_xml, parse_odf
 
 
 # ── Document Tests ───────────────────────────────────────────────
@@ -81,6 +81,7 @@ class TestDocument:
     def test_create_invalid_profile(self):
         with pytest.raises(ValueError, match="Unknown profile"):
             create_document(profile="bogus")
+
 
     def test_save_and_open(self):
         proj = create_document(name="roundtrip_test")
@@ -141,6 +142,19 @@ class TestDocument:
         assert "metadata" in proj
         assert "created" in proj["metadata"]
         assert proj["metadata"]["software"] == "libreoffice-cli 1.0"
+
+
+class TestStylesXML:
+    def test_writer_master_page_uses_standard_page_style(self):
+        styles_xml = create_styles_xml("writer", {"settings": {"page_width": "21cm"}})
+
+        assert 'style:name="Standard"' in styles_xml
+        assert 'style:page-layout-name="PM1"' in styles_xml
+
+    def test_impress_master_page_keeps_default_name(self):
+        styles_xml = create_styles_xml("impress", {})
+
+        assert 'style:name="Default"' in styles_xml
 
 
 class TestImport:
