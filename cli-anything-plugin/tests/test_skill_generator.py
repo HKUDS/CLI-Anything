@@ -6,6 +6,7 @@ Verifies metadata extraction, SKILL.md generation, and edge cases.
 Run with: pytest tests/test_skill_generator.py -v
 """
 
+import json
 import os
 import sys
 import textwrap
@@ -482,7 +483,26 @@ class TestGenerateSkillMd:
         metadata = self._make_metadata()
         content = generate_skill_md_simple(metadata)
         assert "## Installation" in content
-        assert "pip install cli-anything-testapp" in content
+        assert "# Run from the agent-harness directory\npip install -e ." in content
+
+    @pytest.mark.parametrize(("registry_name", "source_url"), [
+        ("my-app", None), ("my_app", None), ("my-app", "https://example.org/standalone"),
+    ])
+    @pytest.mark.parametrize("use_fallback", [False, True])
+    def test_install_source_follows_the_harness_directory(self, tmp_path, registry_name, source_url, use_fallback):
+        harness = tmp_path / "my_app" / "agent-harness"
+        package = harness / "cli_anything" / "app"
+        package.mkdir(parents=True)
+        (package / "__init__.py").touch()
+        command = "pip install git+https://example.org/project.git#subdirectory=my_app/agent-harness"
+        registry = {"clis": [{"name": registry_name, "source_url": source_url, "install_cmd": command}]}
+        (tmp_path / "registry.json").write_text(json.dumps(registry), encoding="utf-8")
+
+        metadata = extract_cli_metadata(str(harness))
+        template = str(tmp_path / "missing.template") if use_fallback else None
+        content = generate_skill_md(metadata, template)
+        expected = command if source_url is None else "# Run from the agent-harness directory\npip install -e ."
+        assert f"```bash\n{expected}\n```" in content
 
     def test_simple_output_includes_version(self):
         metadata = self._make_metadata(version="2.5.0")

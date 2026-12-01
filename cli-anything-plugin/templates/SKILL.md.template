@@ -11,10 +11,8 @@ description: >-
 
 ## Installation
 
-This CLI is installed as part of the cli-anything-{{ software_name }} package:
-
 ```bash
-pip install cli-anything-{{ software_name }}
+{{ install_command }}
 ```
 
 **Prerequisites:**
