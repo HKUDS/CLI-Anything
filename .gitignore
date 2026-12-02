@@ -228,6 +228,7 @@
 # Step 6: ...except agent-harness/
 !/gimp/agent-harness/
 !/blender/agent-harness/
+!/blender/zluda-local/
 !/inkscape/agent-harness/
 !/audacity/agent-harness/
 !/wavetone/

@@ -6,6 +6,7 @@ run with: blender --background --python script.py
 
 import json
 import math
+import os
 from typing import Dict, Any, Optional, List
 
 
@@ -114,6 +115,24 @@ def _gen_render_settings(project: Dict[str, Any]) -> List[str]:
     if engine == "CYCLES":
         lines.append(f"scene.cycles.samples = {render.get('samples', 128)}")
         lines.append(f"scene.cycles.use_denoising = {render.get('use_denoising', True)}")
+        requested_device = str(
+            render.get("device")
+            or os.environ.get("CLI_ANYTHING_BLENDER_CYCLES_DEVICE", "GPU")
+        ).upper()
+        if requested_device == "GPU":
+            lines.extend([
+                "try:",
+                "    _prefs = bpy.context.preferences.addons['cycles'].preferences",
+                "    _prefs.compute_device_type = 'CUDA'",
+                "    _prefs.get_devices()",
+                "    for _dev in _prefs.devices:",
+                "        _dev.use = (_dev.type != 'CPU')",
+                "    scene.cycles.device = 'GPU'",
+                "except Exception:",
+                "    scene.cycles.device = 'CPU'",
+            ])
+        else:
+            lines.append("scene.cycles.device = 'CPU'")
     elif engine == "EEVEE":
         lines.append(f"scene.eevee.taa_render_samples = {render.get('samples', 64)}")
 

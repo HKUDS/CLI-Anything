@@ -4,19 +4,64 @@ Requires: blender (system package)
     apt install blender
 """
 
+import glob
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
+from pathlib import Path
 from typing import Optional
+
+_ZLUDA_EXE = r"C:\Users\USUARIO\Downloads\zluda\zluda.exe"
+_DEFAULT_BLENDER_EXE = r"C:\Program Files\Blender Foundation\Blender 4.4\blender.exe"
+
+
+def _find_zluda_wrapper() -> Optional[str]:
+    """Return the local ZLUDA headless wrapper path on Windows when available."""
+    if sys.platform != "win32":
+        return None
+    if os.environ.get("CLI_ANYTHING_BLENDER_USE_ZLUDA", "1").strip() == "0":
+        return None
+    if not (os.path.isfile(_ZLUDA_EXE) and os.path.isfile(_DEFAULT_BLENDER_EXE)):
+        return None
+    # Walk up from utils/blender_backend.py -> .../blender/zluda-local/blender_zluda_headless.bat
+    repo_blender_dir = Path(__file__).resolve().parents[4]
+    wrapper = repo_blender_dir / "zluda-local" / "blender_zluda_headless.bat"
+    return str(wrapper) if wrapper.is_file() else None
 
 
 def find_blender() -> str:
-    """Find the Blender executable. Raises RuntimeError if not found."""
+    """Find the Blender executable (preferring local ZLUDA wrapper on Windows).
+
+    Resolution order:
+    1. BLENDER_EXECUTABLE environment variable
+    2. Local ZLUDA headless wrapper (when zluda.exe and Blender 4.4 exist)
+    3. 'blender' in PATH
+    4. Standard Windows Blender Foundation install paths
+    """
+    env_exec = os.environ.get("BLENDER_EXECUTABLE", "").strip()
+    if env_exec and os.path.isfile(env_exec):
+        return env_exec
+
+    zluda_wrapper = _find_zluda_wrapper()
+    if zluda_wrapper:
+        return zluda_wrapper
+
     for name in ("blender",):
         path = shutil.which(name)
         if path:
             return path
+
+    if sys.platform == "win32":
+        candidates = sorted(
+            glob.glob(r"C:\Program Files\Blender Foundation\Blender *\blender.exe"),
+            reverse=True,
+        )
+        for candidate in candidates:
+            if os.path.isfile(candidate):
+                return candidate
+
     raise RuntimeError(
         "Blender is not installed. Install it with:\n"
         "  apt install blender   # Debian/Ubuntu\n"
