@@ -249,6 +249,35 @@ class TestImport:
         assert imported["metadata"]["original_format"] == "docx"
         assert imported["content"][0]["text"] == "Converted content"
 
+    def test_roundtrip_calc_stored_strings_and_display_text(self, tmp_path):
+        source = tmp_path / "strings.ods"
+        with zipfile.ZipFile(source, "w") as archive:
+            archive.writestr("mimetype", "application/vnd.oasis.opendocument.spreadsheet")
+            archive.writestr("content.xml", """<office:document-content
+                xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+                xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+                xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+                <office:body><office:spreadsheet><table:table table:name="Sheet1"><table:table-row>
+                  <table:table-cell office:value-type="string" office:string-value="Stored only"/>
+                  <table:table-cell office:value-type="string" office:string-value="Code &amp; 01">
+                    <text:p>Shelf label</text:p></table:table-cell>
+                  <table:table-cell office:value-type="string" office:string-value="">
+                    <text:p>Empty attribute fallback</text:p></table:table-cell>
+                  <table:table-cell office:value-type="string"><text:p>Paragraph only</text:p></table:table-cell>
+                  <table:table-cell office:value-type="string" office:string-value="  padded  "/>
+                </table:table-row></table:table></office:spreadsheet></office:body>
+                </office:document-content>""")
+
+        expected = {"A1": "Stored only", "B1": "Code & 01", "C1": "Empty attribute fallback",
+                    "D1": "Paragraph only", "E1": "  padded  "}
+        imported = importer_mod.import_document(str(source))
+        output = tmp_path / "roundtrip.ods"
+        to_ods(imported, str(output))
+        for project in (imported, importer_mod.import_document(str(output))):
+            cells = project["sheets"][0]["cells"]
+            assert {ref: cell["value"] for ref, cell in cells.items()} == expected
+            assert cells["B1"]["display_text"] == "Shelf label"
+
     def test_reject_unsupported_import_format(self):
         with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as f:
             path = f.name

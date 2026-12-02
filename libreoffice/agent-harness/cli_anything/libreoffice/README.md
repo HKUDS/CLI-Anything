@@ -192,6 +192,8 @@ ODF-compatible applications.
 
 ## Existing Files
 
+Calc imports the stored string value from ODS text cells, including cells without a display paragraph. When the displayed text differs, it is retained as `display_text` for ODS export.
+
 `document open` opens CLI project JSON directly. When the input is an Office or
 ODF file, it imports the file into the harness project model. Use `-o` for
 one-shot workflows so the imported project is saved as JSON before subsequent
