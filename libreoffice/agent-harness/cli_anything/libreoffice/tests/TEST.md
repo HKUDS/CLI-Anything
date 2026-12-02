@@ -28,6 +28,7 @@ All unit tests use synthetic/in-memory data only. No LibreOffice installation re
 - Import generated ODT into Writer project content
 - Import generated ODS into Calc sheets and cells
 - Normalize imported Calc formulas before re-export
+- Round-trip stored Calc string values with missing, different, or empty display text and significant whitespace
 - Import generated ODP into Impress slides
 - Route DOCX import through LibreOffice conversion without requiring LibreOffice in unit tests
 - Reject unsupported import formats

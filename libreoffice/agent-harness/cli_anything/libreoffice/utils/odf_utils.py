@@ -351,9 +351,10 @@ def _build_calc_content(root: ET.Element, auto_styles: ET.Element,
                                       str(cell_data.get("value", 0)))
                     else:
                         cell_elem.set(_nsattr("office", "value-type"), "string")
+                        cell_elem.set(_nsattr("office", "string-value"), str(cell_data.get("value", "")))
 
                     para = ET.SubElement(cell_elem, _ns("text", "p"))
-                    para.text = str(cell_data.get("value", ""))
+                    para.text = str(cell_data.get("display_text", cell_data.get("value", "")))
 
 
 def _build_impress_content(root: ET.Element, auto_styles: ET.Element,

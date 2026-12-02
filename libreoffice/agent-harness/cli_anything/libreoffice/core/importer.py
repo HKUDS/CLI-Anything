@@ -301,7 +301,9 @@ def _parse_calc_row(row_elem: ET.Element, row_index: int) -> Dict[str, Dict[str,
 def _cell_data(cell_elem: ET.Element) -> Optional[Dict[str, Any]]:
     value_type = _attr(cell_elem, "office", "value-type") or "string"
     formula = _normalize_formula(_attr(cell_elem, "table", "formula"))
-    text = _text_content(cell_elem)
+    display_text = _text_content(cell_elem)
+    stored_text = _attr(cell_elem, "office", "string-value") if value_type == "string" else None
+    text = stored_text or display_text
     numeric_value = _attr(cell_elem, "office", "value")
 
     if not formula and not numeric_value and not text:
@@ -324,6 +326,8 @@ def _cell_data(cell_elem: ET.Element) -> Optional[Dict[str, Any]]:
     data = {"value": value, "type": cell_type}
     if formula:
         data["formula"] = formula
+    if stored_text and display_text and stored_text != display_text:
+        data["display_text"] = display_text
     return data
 
 
