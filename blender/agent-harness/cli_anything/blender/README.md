@@ -57,6 +57,7 @@ python3 -m cli.blender_cli --json --project scene.json object list
 ## Preview and Live Preview
 
 Blender exposes real preview bundles through the `preview` command group.
+On Windows, live preview publishes a copy of the latest bundle under `current/` when the account lacks permission to create symbolic links.
 
 ```bash
 # Capture a real preview bundle
