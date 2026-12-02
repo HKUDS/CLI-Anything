@@ -123,7 +123,16 @@ def write_mscz(path: str, data: dict) -> Path:
     Returns:
         Path to the written file.
     """
-    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+    output_path = Path(path)
+    output_score_name = output_path.with_suffix(".mscx").name
+    other_files = data.get("other_files", {})
+    if output_score_name in other_files:
+        raise ValueError(
+            f"Opening {output_path.name!r} would select the other root score {output_score_name!r}. "
+            "Choose a different output filename."
+        )
+
+    with zipfile.ZipFile(output_path, "w", zipfile.ZIP_DEFLATED) as zf:
         # Write the .mscx XML
         mscx_filename = data.get("mscx_filename", "score.mscx")
         xml_str = ET.tostring(data["mscx"].getroot(), encoding="unicode",
@@ -141,10 +150,10 @@ def write_mscz(path: str, data: dict) -> Path:
             zf.writestr("viewsettings.json", data["view_settings"])
 
         # Write other files
-        for name, content in data.get("other_files", {}).items():
+        for name, content in other_files.items():
             zf.writestr(name, content)
 
-    return Path(path)
+    return output_path
 
 
 # ── MXL (MusicXML ZIP) I/O ───────────────────────────────────────────

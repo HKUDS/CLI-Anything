@@ -198,7 +198,7 @@ class TestXMLParsing:
     def test_instrument_edit_preserves_excerpt_archive(self, tmp_path, master_first):
         from cli_anything.musescore.core.instruments import add_instrument
 
-        source, output = tmp_path / "renamed.mscz", tmp_path / "out.mscz"
+        source, output = tmp_path / "renamed.mscz", tmp_path / "Piano.mscz"
         score = b"<museScore><Score><Part><Instrument><longName>Piano</longName></Instrument></Part></Score></museScore>"
         other = {
             "Excerpts/Piano/Piano.mscx": b"<museScore><Score/></museScore>",
@@ -225,7 +225,7 @@ class TestXMLParsing:
             assert [n.text for n in root.findall("Score/Part/Instrument/longName")] == ["Piano", "Violin"]
 
     def test_mscz_matches_archive_name_before_other_root_scores(self, tmp_path):
-        from cli_anything.musescore.utils.mscx_xml import read_mscz
+        from cli_anything.musescore.core.instruments import add_instrument
 
         path = tmp_path / "work.mscz"
         with zipfile.ZipFile(path, "w") as archive:
@@ -234,6 +234,32 @@ class TestXMLParsing:
         data = read_mscz(str(path))
         assert data["mscx_filename"] == "work.mscx"
         assert set(data["other_files"]) == {"first.mscx", "last.mscx"}
+
+        renamed = tmp_path / "renamed.mscz"
+        add_instrument(str(path), str(renamed), "wind.flute", "Flute")
+        reopened = read_mscz(str(renamed))
+        assert reopened["mscx_filename"] == "work.mscx"
+        assert reopened["mscx"].findtext("Score/Part/Instrument/longName") == "Flute"
+        assert reopened["other_files"] == data["other_files"]
+
+    @pytest.mark.parametrize("existing_output", [None, b"existing score"], ids=["new", "existing"])
+    def test_instrument_edit_rejects_conflicting_output_name(self, tmp_path, existing_output):
+        from cli_anything.musescore.core.instruments import add_instrument
+
+        source, output = tmp_path / "work.mscz", tmp_path / "other.mscz"
+        with zipfile.ZipFile(source, "w") as archive:
+            archive.writestr("work.mscx", b"<museScore><Score/></museScore>")
+            archive.writestr("other.mscx", b"<museScore><Score/></museScore>")
+        if existing_output is not None:
+            output.write_bytes(existing_output)
+
+        with pytest.raises(ValueError, match=r"other\.mscx"):
+            add_instrument(str(source), str(output), "wind.flute", "Flute")
+
+        if existing_output is None:
+            assert not output.exists()
+        else:
+            assert output.read_bytes() == existing_output
 
     def test_mscz_requires_a_root_score(self, tmp_path):
         from cli_anything.musescore.utils.mscx_xml import read_mscz
