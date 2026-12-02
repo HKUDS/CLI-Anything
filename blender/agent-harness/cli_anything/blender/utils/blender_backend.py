@@ -6,15 +6,62 @@ Requires: blender (system package)
 
 import glob
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+from importlib import resources
 from pathlib import Path
 from typing import Optional
 
-_ZLUDA_EXE = r"C:\Users\USUARIO\Downloads\zluda\zluda.exe"
-_DEFAULT_BLENDER_EXE = r"C:\Program Files\Blender Foundation\Blender 4.4\blender.exe"
+_BAT_SET_RE = re.compile(
+    r'^\s*(?:if\s+not\s+defined\s+\w+\s+)?set\s+"?(?P<key>ZLUDA_EXE|BLENDER_EXE)=(?P<val>[^"\r\n]+)"?',
+    re.IGNORECASE,
+)
+
+
+def _parse_wrapper_executables(wrapper_path: Path) -> tuple[Optional[str], Optional[str]]:
+    """Extract ZLUDA_EXE and BLENDER_EXE configured in a wrapper batch file."""
+    try:
+        content = wrapper_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None, None
+
+    configured: dict[str, str] = {}
+    for line in content.splitlines():
+        match = _BAT_SET_RE.match(line)
+        if match:
+            key = match.group("key").upper()
+            configured[key] = os.path.expandvars(match.group("val").strip())
+
+    zluda_exe = os.environ.get("ZLUDA_EXE", "").strip() or configured.get("ZLUDA_EXE")
+    blender_exe = os.environ.get("BLENDER_EXE", "").strip() or configured.get("BLENDER_EXE")
+    return zluda_exe, blender_exe
+
+
+def _candidate_zluda_wrappers() -> list[Path]:
+    """Return candidate ZLUDA wrapper paths in priority order."""
+    candidates: list[Path] = []
+
+    env_wrapper = os.environ.get("CLI_ANYTHING_BLENDER_ZLUDA_WRAPPER", "").strip()
+    if env_wrapper:
+        candidates.append(Path(env_wrapper))
+
+    resolved = Path(__file__).resolve()
+    if len(resolved.parents) > 4:
+        candidates.append(resolved.parents[4] / "zluda-local" / "blender_zluda_headless.bat")
+
+    try:
+        pkg_wrapper = resources.files("cli_anything.blender.utils").joinpath(
+            "blender_zluda_headless.bat"
+        )
+        if pkg_wrapper.is_file():
+            candidates.append(Path(str(pkg_wrapper)))
+    except Exception:
+        pass
+
+    return candidates
 
 
 def _find_zluda_wrapper() -> Optional[str]:
@@ -23,12 +70,20 @@ def _find_zluda_wrapper() -> Optional[str]:
         return None
     if os.environ.get("CLI_ANYTHING_BLENDER_USE_ZLUDA", "1").strip() == "0":
         return None
-    if not (os.path.isfile(_ZLUDA_EXE) and os.path.isfile(_DEFAULT_BLENDER_EXE)):
-        return None
-    # Walk up from utils/blender_backend.py -> .../blender/zluda-local/blender_zluda_headless.bat
-    repo_blender_dir = Path(__file__).resolve().parents[4]
-    wrapper = repo_blender_dir / "zluda-local" / "blender_zluda_headless.bat"
-    return str(wrapper) if wrapper.is_file() else None
+
+    for wrapper in _candidate_zluda_wrappers():
+        if not wrapper.is_file():
+            continue
+        zluda_exe, blender_exe = _parse_wrapper_executables(wrapper)
+        if (
+            zluda_exe
+            and blender_exe
+            and os.path.isfile(zluda_exe)
+            and os.path.isfile(blender_exe)
+        ):
+            return str(wrapper)
+
+    return None
 
 
 def find_blender() -> str:

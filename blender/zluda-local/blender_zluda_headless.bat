@@ -1,7 +1,7 @@
 @echo off
 setlocal
-set "ZLUDA_EXE=C:\Users\USUARIO\Downloads\zluda\zluda.exe"
-set "BLENDER_EXE=C:\Program Files\Blender Foundation\Blender 4.4\blender.exe"
+if not defined ZLUDA_EXE set "ZLUDA_EXE=C:\Users\USUARIO\Downloads\zluda\zluda.exe"
+if not defined BLENDER_EXE set "BLENDER_EXE=C:\Program Files\Blender Foundation\Blender 4.4\blender.exe"
 
 if not exist "%ZLUDA_EXE%" (
     echo [ERROR] ZLUDA no encontrado en: "%ZLUDA_EXE%" 1>&2
