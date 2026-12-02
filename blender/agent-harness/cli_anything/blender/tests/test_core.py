@@ -1059,6 +1059,12 @@ class TestSession:
 
 class TestPreview:
     @staticmethod
+    def _deny_symlink(*args, **kwargs):
+        error = PermissionError("A required privilege is not held by the client")
+        error.winerror = 1314
+        raise error
+
+    @staticmethod
     def _fake_bundle(tmp_path, bundle_id):
         bundle_dir = tmp_path / bundle_id
         artifacts_dir = bundle_dir / "artifacts"
@@ -1167,7 +1173,10 @@ class TestPreview:
         assert trajectory["steps"][0]["bundle_id"] == "bundle-a"
         assert live["trajectory_step_count"] == 1
 
-    def test_live_push_updates_history(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("deny_symlink", [False, True], ids=["native", "winerror-1314"])
+    def test_live_push_updates_history(self, tmp_path, monkeypatch, deny_symlink):
+        if deny_symlink:
+            monkeypatch.setattr(os, "symlink", self._deny_symlink)
         sess = Session()
         proj = create_scene(name="LivePreviewScene")
         project_path = tmp_path / "live-demo.json"
@@ -1175,6 +1184,8 @@ class TestPreview:
         sess.set_project(proj, str(project_path))
         bundle_a = self._fake_bundle(tmp_path / "bundles", "bundle-a")
         bundle_b = self._fake_bundle(tmp_path / "bundles", "bundle-b")
+        old_artifact = Path(bundle_a["_bundle_dir"]) / "artifacts" / "old.png"
+        old_artifact.write_bytes(b"first bundle only")
         manifests = [dict(bundle_a), dict(bundle_b)]
 
         def fake_capture(*args, **kwargs):
@@ -1183,7 +1194,14 @@ class TestPreview:
         monkeypatch.setattr(preview_mod, "capture", fake_capture)
 
         started = preview_mod.live_start(sess, root_dir=str(tmp_path), live_mode="manual")
+        current = Path(started["_session_dir"]) / started["current_link"]
+        assert (current / "artifacts" / "old.png").read_bytes() == old_artifact.read_bytes()
         pushed = preview_mod.live_push(sess, root_dir=str(tmp_path))
+        assert json.loads((current / "manifest.json").read_text())["bundle_id"] == "bundle-b"
+        latest_hero = Path(bundle_b["_bundle_dir"]) / "artifacts" / "hero.png"
+        assert (current / "artifacts" / "hero.png").read_bytes() == latest_hero.read_bytes()
+        assert not (current / "artifacts" / "old.png").exists()
+        assert old_artifact.is_file()
         assert started["current_bundle_id"] == "bundle-a"
         assert pushed["current_bundle_id"] == "bundle-b"
         assert pushed["history"][0]["bundle_id"] == "bundle-b"
@@ -1192,6 +1210,24 @@ class TestPreview:
         assert trajectory["step_count"] == 2
         assert [step["bundle_id"] for step in trajectory["steps"]] == ["bundle-a", "bundle-b"]
         assert pushed["current_step_id"] == "step-0002"
+
+    def test_failed_copy_keeps_current_bundle(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(os, "symlink", self._deny_symlink)
+        bundle = self._fake_bundle(tmp_path, "bundle-a")
+        current = preview_mod._update_current_bundle(tmp_path, bundle["_bundle_dir"])
+        with pytest.raises(FileNotFoundError):
+            preview_mod._update_current_bundle(tmp_path, str(tmp_path / "missing"))
+        assert json.loads((current / "manifest.json").read_text())["bundle_id"] == "bundle-a"
+
+    def test_current_directory_must_be_managed_by_preview(self, tmp_path):
+        current = tmp_path / "current"
+        current.mkdir()
+        user_file = current / "notes.txt"
+        user_file.write_text("keep")
+        bundle = self._fake_bundle(tmp_path, "bundle-a")
+        with pytest.raises(RuntimeError, match="directory"):
+            preview_mod._update_current_bundle(tmp_path, bundle["_bundle_dir"])
+        assert user_file.read_text() == "keep"
 
     def test_live_status_includes_trajectory_summary(self, tmp_path, monkeypatch):
         sess = Session()

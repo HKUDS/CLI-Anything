@@ -6,7 +6,9 @@ import copy
 import json
 import os
 import re
+import shutil
 import signal
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -31,7 +33,7 @@ from . import scene as scene_mod
 from .lighting import add_camera, add_light
 from .session import Session
 
-HARNESS_VERSION = "1.0.0"
+HARNESS_VERSION = "1.0.1"
 LIVE_PROTOCOL_VERSION = "preview-live/v1"
 DEFAULT_REFRESH_HINT_MS = 1500
 DEFAULT_SOURCE_POLL_MS = 500
@@ -211,15 +213,34 @@ def _write_live_session_updates(session_dir: Path, updates: Dict[str, Any]) -> D
     return _with_live_refs(session_dir, payload)
 
 
-def _update_current_symlink(session_dir: Path, bundle_dir: str) -> Path:
-    current_link = session_dir / "current"
-    if current_link.is_symlink() or current_link.exists():
-        if current_link.is_dir() and not current_link.is_symlink():
-            raise RuntimeError(f"Live preview current path is unexpectedly a directory: {current_link}")
-        current_link.unlink()
-    target = os.path.relpath(Path(bundle_dir).resolve(), session_dir)
-    os.symlink(target, current_link, target_is_directory=True)
-    return current_link
+def _update_current_bundle(session_dir: Path, bundle_dir: str) -> Path:
+    current = session_dir / "current"
+    marker = ".cli-anything-blender-preview-copy"
+    if current.is_dir() and not current.is_symlink() and not (current / marker).is_file():
+        raise RuntimeError(f"Live preview current path is unexpectedly a directory: {current}")
+
+    with tempfile.TemporaryDirectory(dir=session_dir, prefix=".current-") as tmp:
+        staged = Path(tmp) / "next"
+        try:
+            # The relative link will be opened from its final location in session_dir.
+            target = os.path.relpath(Path(bundle_dir).resolve(), session_dir)
+            os.symlink(target, staged, target_is_directory=True)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) != 1314:  # ERROR_PRIVILEGE_NOT_HELD
+                raise
+            shutil.copytree(bundle_dir, staged)
+            (staged / marker).touch()
+
+        previous = Path(tmp) / "previous"
+        if os.path.lexists(current):
+            current.rename(previous)
+        try:
+            staged.rename(current)
+        except OSError:
+            if os.path.lexists(previous) and not os.path.lexists(current):
+                previous.rename(current)
+            raise
+    return current
 
 
 def _history_item(bundle_manifest: Dict[str, Any]) -> Dict[str, Any]:
@@ -469,7 +490,7 @@ def _publish_live_session(
 ) -> Dict[str, Any]:
     session_dir = _live_session_dir(session, recipe, root_dir=root_dir)
     session_dir.mkdir(parents=True, exist_ok=True)
-    _update_current_symlink(session_dir, bundle_manifest["_bundle_dir"])
+    _update_current_bundle(session_dir, bundle_manifest["_bundle_dir"])
 
     existing = _load_existing_live_session(session_dir)
     now = _now_iso()

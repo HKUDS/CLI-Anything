@@ -12,6 +12,8 @@
 
 All unit tests use synthetic/in-memory data only. No Blender installation required.
 
+Live preview tests also exercise Windows error 1314 when creating the current-bundle shortcut. They check successive publications, failed refreshes, and protection of an unrelated directory named `current`.
+
 ### TestScene (16 tests)
 - Create scene with defaults and custom settings (name, render engine, fps)
 - Reject invalid render engine and invalid fps
