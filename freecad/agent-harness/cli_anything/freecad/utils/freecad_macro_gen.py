@@ -57,7 +57,7 @@ def _emit_primitive(lines: List[str], part_type: str, name: str, props: Dict[str
         length = props.get("length", props.get("Length", 10.0))
         width = props.get("width", props.get("Width", 10.0))
         height = props.get("height", props.get("Height", 10.0))
-        lines.append(f"obj_{name} = doc.addObject('Part::Box', '{name}')")
+        lines.append(f"obj_{name} = doc.addObject('Part::Box', {name!r})")
         lines.append(f"obj_{name}.Length = {length}")
         lines.append(f"obj_{name}.Width = {width}")
         lines.append(f"obj_{name}.Height = {height}")
@@ -66,14 +66,14 @@ def _emit_primitive(lines: List[str], part_type: str, name: str, props: Dict[str
     if part_type == "cylinder":
         radius = props.get("radius", props.get("Radius", 5.0))
         height = props.get("height", props.get("Height", 10.0))
-        lines.append(f"obj_{name} = doc.addObject('Part::Cylinder', '{name}')")
+        lines.append(f"obj_{name} = doc.addObject('Part::Cylinder', {name!r})")
         lines.append(f"obj_{name}.Radius = {radius}")
         lines.append(f"obj_{name}.Height = {height}")
         return True
 
     if part_type == "sphere":
         radius = props.get("radius", props.get("Radius", 5.0))
-        lines.append(f"obj_{name} = doc.addObject('Part::Sphere', '{name}')")
+        lines.append(f"obj_{name} = doc.addObject('Part::Sphere', {name!r})")
         lines.append(f"obj_{name}.Radius = {radius}")
         return True
 
@@ -81,7 +81,7 @@ def _emit_primitive(lines: List[str], part_type: str, name: str, props: Dict[str
         radius1 = props.get("radius1", props.get("Radius1", 5.0))
         radius2 = props.get("radius2", props.get("Radius2", 0.0))
         height = props.get("height", props.get("Height", 10.0))
-        lines.append(f"obj_{name} = doc.addObject('Part::Cone', '{name}')")
+        lines.append(f"obj_{name} = doc.addObject('Part::Cone', {name!r})")
         lines.append(f"obj_{name}.Radius1 = {radius1}")
         lines.append(f"obj_{name}.Radius2 = {radius2}")
         lines.append(f"obj_{name}.Height = {height}")
@@ -90,7 +90,7 @@ def _emit_primitive(lines: List[str], part_type: str, name: str, props: Dict[str
     if part_type == "torus":
         radius1 = props.get("radius1", props.get("Radius1", 10.0))
         radius2 = props.get("radius2", props.get("Radius2", 2.0))
-        lines.append(f"obj_{name} = doc.addObject('Part::Torus', '{name}')")
+        lines.append(f"obj_{name} = doc.addObject('Part::Torus', {name!r})")
         lines.append(f"obj_{name}.Radius1 = {radius1}")
         lines.append(f"obj_{name}.Radius2 = {radius2}")
         return True
@@ -172,7 +172,7 @@ def _gen_parts(project: dict) -> List[str]:
         if render_spec and _emit_primitive(lines, render_spec["type"], name, props):
             pass
         else:
-            lines.append(f"# WARNING: Unknown part type '{part_type}' for '{name}'")
+            lines.append(f"# WARNING: Unknown part type {part_type!r} for {name!r}")
 
         lines.append("")
 
@@ -202,9 +202,9 @@ def _gen_boolean_ops(project: dict) -> List[str]:
         tool_name = _safe_name(op.get("tool", ""))
         fc_type = op_type_map.get(op_type, "Part::Fuse")
 
-        lines.append(f"obj_{name} = doc.addObject('{fc_type}', '{name}')")
-        lines.append(f"obj_{name}.Base = doc.getObject('{base_name}')")
-        lines.append(f"obj_{name}.Tool = doc.getObject('{tool_name}')")
+        lines.append(f"obj_{name} = doc.addObject({fc_type!r}, {name!r})")
+        lines.append(f"obj_{name}.Base = doc.getObject({base_name!r})")
+        lines.append(f"obj_{name}.Tool = doc.getObject({tool_name!r})")
         lines.append("")
 
     return lines
@@ -265,7 +265,7 @@ def _gen_bodies(project: dict) -> List[str]:
     for body in bodies:
         body_name = _safe_name(body.get("name", "Body"))
         body_var = f"body_{body_name}"
-        lines.append(f"{body_var} = doc.addObject('PartDesign::Body', '{body_name}')")
+        lines.append(f"{body_var} = doc.addObject('PartDesign::Body', {body_name!r})")
 
         features = body.get("features", [])
         previous_var: Optional[str] = None
@@ -279,7 +279,7 @@ def _gen_bodies(project: dict) -> List[str]:
         ) -> Optional[str]:
             nonlocal feature_counter
             if source_var is None:
-                lines.append(f"# WARNING: Cannot add {pattern_type} without a previous body feature")
+                lines.append(f"# WARNING: Cannot add {pattern_type!r} without a previous body feature")
                 return None
             feature_counter += 1
             pattern_var = f"feat_{body_name}_{feature_counter}_{pattern_type}"
@@ -287,11 +287,11 @@ def _gen_bodies(project: dict) -> List[str]:
             if pattern_type == "linear_pattern":
                 axis, reversed_axis, off_axis = _dominant_axis(pattern_payload.get("direction"))
                 lines.append(
-                    f"{pattern_var} = {body_var}.newObject('PartDesign::LinearPattern', '{label}')"
+                    f"{pattern_var} = {body_var}.newObject('PartDesign::LinearPattern', {label!r})"
                 )
                 lines.append(f"{pattern_var}.Originals = [{source_var}]")
                 lines.append(
-                    f"{pattern_var}.Direction = (_body_origin_ref({body_var}, '{axis}_Axis'), [''])"
+                    f"{pattern_var}.Direction = (_body_origin_ref({body_var}, {(axis + '_Axis')!r}), [''])"
                 )
                 lines.append(f"{pattern_var}.Length = {float(pattern_payload.get('length', 50.0))}")
                 lines.append(
@@ -307,11 +307,11 @@ def _gen_bodies(project: dict) -> List[str]:
             elif pattern_type == "polar_pattern":
                 axis = str(pattern_payload.get("axis", "Z")).upper()
                 lines.append(
-                    f"{pattern_var} = {body_var}.newObject('PartDesign::PolarPattern', '{label}')"
+                    f"{pattern_var} = {body_var}.newObject('PartDesign::PolarPattern', {label!r})"
                 )
                 lines.append(f"{pattern_var}.Originals = [{source_var}]")
                 lines.append(
-                    f"{pattern_var}.Axis = (_body_origin_ref({body_var}, '{axis}_Axis'), [''])"
+                    f"{pattern_var}.Axis = (_body_origin_ref({body_var}, {(axis + '_Axis')!r}), [''])"
                 )
                 lines.append(f"{pattern_var}.Angle = {float(pattern_payload.get('angle', 360.0))}")
                 lines.append(
@@ -320,14 +320,14 @@ def _gen_bodies(project: dict) -> List[str]:
             elif pattern_type == "mirrored":
                 plane = str(pattern_payload.get("plane", "XY")).upper()
                 lines.append(
-                    f"{pattern_var} = {body_var}.newObject('PartDesign::Mirrored', '{label}')"
+                    f"{pattern_var} = {body_var}.newObject('PartDesign::Mirrored', {label!r})"
                 )
                 lines.append(f"{pattern_var}.Originals = [{source_var}]")
                 lines.append(
-                    f"{pattern_var}.MirrorPlane = (_body_origin_ref({body_var}, '{plane}_Plane'), [''])"
+                    f"{pattern_var}.MirrorPlane = (_body_origin_ref({body_var}, {(plane + '_Plane')!r}), [''])"
                 )
             else:
-                lines.append(f"# WARNING: Unknown pattern type '{pattern_type}' in {suffix or 'feature'}")
+                lines.append(f"# WARNING: Unknown pattern type {pattern_type!r} in {suffix or 'feature'}")
                 return source_var
             lines.append("")
             return pattern_var
@@ -356,7 +356,7 @@ def _gen_bodies(project: dict) -> List[str]:
 
             if feat_type in primitive_map:
                 class_name, *prop_pairs = primitive_map[feat_type]
-                lines.append(f"{feat_var} = {body_var}.newObject('{class_name}', '{feat_name}')")
+                lines.append(f"{feat_var} = {body_var}.newObject({class_name!r}, {feat_name!r})")
                 for prop_name, key in prop_pairs:
                     value = feat.get(key, feat_props.get(key))
                     if value is not None:
@@ -378,7 +378,7 @@ def _gen_bodies(project: dict) -> List[str]:
             elif feat_type == "multi_transform":
                 transforms = feat.get("transformations", [])
                 if not transforms:
-                    lines.append(f"# WARNING: multi_transform '{feat_name}' has no transformations")
+                    lines.append(f"# WARNING: multi_transform {feat_name!r} has no transformations")
                 for transform_index, transform in enumerate(transforms):
                     previous_var = emit_pattern(
                         str(transform.get("type", "")).lower(),
@@ -390,7 +390,7 @@ def _gen_bodies(project: dict) -> List[str]:
             elif feat_type == "pad":
                 length = feat_props.get("length", feat_props.get("Length", 10.0))
                 lines.append(
-                    f"{feat_var} = {body_var}.newObject('PartDesign::Pad', '{feat_name}')"
+                    f"{feat_var} = {body_var}.newObject('PartDesign::Pad', {feat_name!r})"
                 )
                 lines.append(f"{feat_var}.Length = {length}")
                 previous_var = feat_var
@@ -398,7 +398,7 @@ def _gen_bodies(project: dict) -> List[str]:
             elif feat_type == "pocket":
                 length = feat_props.get("length", feat_props.get("Length", 5.0))
                 lines.append(
-                    f"{feat_var} = {body_var}.newObject('PartDesign::Pocket', '{feat_name}')"
+                    f"{feat_var} = {body_var}.newObject('PartDesign::Pocket', {feat_name!r})"
                 )
                 lines.append(f"{feat_var}.Length = {length}")
                 previous_var = feat_var
@@ -406,7 +406,7 @@ def _gen_bodies(project: dict) -> List[str]:
             elif feat_type == "revolution":
                 angle = feat_props.get("angle", feat_props.get("Angle", 360.0))
                 lines.append(
-                    f"{feat_var} = {body_var}.newObject('PartDesign::Revolution', '{feat_name}')"
+                    f"{feat_var} = {body_var}.newObject('PartDesign::Revolution', {feat_name!r})"
                 )
                 lines.append(f"{feat_var}.Angle = {angle}")
                 previous_var = feat_var
@@ -414,7 +414,7 @@ def _gen_bodies(project: dict) -> List[str]:
             elif feat_type == "chamfer":
                 size = feat_props.get("size", feat_props.get("Size", 1.0))
                 lines.append(
-                    f"{feat_var} = {body_var}.newObject('PartDesign::Chamfer', '{feat_name}')"
+                    f"{feat_var} = {body_var}.newObject('PartDesign::Chamfer', {feat_name!r})"
                 )
                 lines.append(f"{feat_var}.Size = {size}")
                 previous_var = feat_var
@@ -422,15 +422,15 @@ def _gen_bodies(project: dict) -> List[str]:
             elif feat_type == "fillet":
                 radius = feat_props.get("radius", feat_props.get("Radius", 1.0))
                 lines.append(
-                    f"{feat_var} = {body_var}.newObject('PartDesign::Fillet', '{feat_name}')"
+                    f"{feat_var} = {body_var}.newObject('PartDesign::Fillet', {feat_name!r})"
                 )
                 lines.append(f"{feat_var}.Radius = {radius}")
                 previous_var = feat_var
 
             else:
                 lines.append(
-                    f"# WARNING: Unknown feature type '{feat_type}' "
-                    f"for '{feat_name}'"
+                    f"# WARNING: Unknown feature type {feat_type!r} "
+                    f"for {feat_name!r}"
                 )
 
             lines.append("")
@@ -447,7 +447,7 @@ def _gen_placements(project: dict) -> List[str]:
         name = _safe_name(part.get("name", ""))
         render_spec = _render_spec_for_part(project, part)
         if render_spec is None:
-            lines.append(f"# WARNING: Skipping placement for unsupported part '{name}'")
+            lines.append(f"# WARNING: Skipping placement for unsupported part {name!r}")
             lines.append("")
             continue
         placement = render_spec.get("placement", {})
@@ -530,8 +530,9 @@ def _gen_export(
     """
     lines: List[str] = []
 
-    # Escape backslashes for Windows paths in the generated Python script
+    # Normalize Windows separators before forming a Python string literal.
     safe_path = output_path.replace("\\", "/")
+    path_literal = repr(safe_path)
 
     # Recompute the document before exporting
     lines.append("doc.recompute()")
@@ -548,22 +549,22 @@ def _gen_export(
     fmt = export_format.lower()
 
     if fmt in ("step", "iges", "brep"):
-        lines.append(f"Part.export(export_objects, '{safe_path}')")
+        lines.append(f"Part.export(export_objects, {path_literal})")
 
     elif fmt in ("stl", "obj"):
         lines.append("import Mesh")
-        lines.append(f"Mesh.export(export_objects, '{safe_path}')")
+        lines.append(f"Mesh.export(export_objects, {path_literal})")
 
     elif fmt == "fcstd":
-        lines.append(f"doc.saveAs('{safe_path}')")
+        lines.append(f"doc.saveAs({path_literal})")
 
     else:
         # Fallback to Part.export for unknown formats
-        lines.append(f"# Unknown format '{fmt}', attempting Part.export")
-        lines.append(f"Part.export(export_objects, '{safe_path}')")
+        lines.append(f"# Unknown format {fmt!r}, attempting Part.export")
+        lines.append(f"Part.export(export_objects, {path_literal})")
 
     lines.append("")
-    lines.append("print('Export complete:', os.path.abspath('{safe_path}'))")
+    lines.append(f"print('Export complete:', os.path.abspath({path_literal}))")
     lines.append("")
 
     return lines
