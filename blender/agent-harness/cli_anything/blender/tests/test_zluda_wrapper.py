@@ -1,8 +1,10 @@
 """Tests for ZLUDA wrapper discovery, packaging, and Cycles CPU fallback."""
 
 import os
+import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 from importlib import resources
@@ -145,6 +147,63 @@ class TestCyclesDeviceFallback(unittest.TestCase):
         self.assertFalse(cpu_dev.use)
         self.assertTrue(gpu_dev.use)
         self.assertEqual(scene.cycles.device, "GPU")
+
+
+class TestDirectZludaAndTimeoutCleanup(unittest.TestCase):
+    """Verify ZLUDA runs without cmd.exe and kills its process tree on timeout."""
+
+    def test_build_blender_cmd_invokes_zluda_directly_with_metachar_path(self) -> None:
+        """Paths containing '&' must be passed directly to zluda.exe without a .bat."""
+        script_path = r"C:\renders&draft\job.py"
+        with (
+            mock.patch.dict(os.environ, {"BLENDER_EXECUTABLE": ""}, clear=False),
+            mock.patch.object(
+                blender_backend,
+                "_find_zluda_executables",
+                return_value=(r"C:\zluda\zluda.exe", r"C:\Blender\blender.exe"),
+            ),
+        ):
+            cmd = blender_backend._build_blender_cmd("--background", "--python", script_path)
+
+        self.assertEqual(
+            cmd,
+            [
+                r"C:\zluda\zluda.exe",
+                "--",
+                r"C:\Blender\blender.exe",
+                "--background",
+                "--python",
+                script_path,
+            ],
+        )
+
+    def test_run_subprocess_terminates_child_tree_on_timeout(self) -> None:
+        """Timeout must kill descendant processes so pipe EOF does not hang."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            pid_file = Path(tmpdir) / "child.pid"
+            parent_code = (
+                "import subprocess, sys, time; "
+                "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+                f"open({str(pid_file)!r}, 'w').write(str(p.pid)); "
+                "p.wait()"
+            )
+            start = time.monotonic()
+            with self.assertRaises(subprocess.TimeoutExpired):
+                blender_backend._run_subprocess(
+                    [sys.executable, "-c", parent_code],
+                    timeout=1,
+                )
+            elapsed = time.monotonic() - start
+            self.assertLess(elapsed, 5.0)
+
+            child_pid = int(pid_file.read_text(encoding="utf-8").strip())
+            if sys.platform == "win32":
+                check = subprocess.run(
+                    ["tasklist", "/FI", f"PID eq {child_pid}", "/NH"],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertNotIn(str(child_pid), check.stdout)
 
 
 if __name__ == "__main__":

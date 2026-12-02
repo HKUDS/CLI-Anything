@@ -64,8 +64,8 @@ def _candidate_zluda_wrappers() -> list[Path]:
     return candidates
 
 
-def _find_zluda_wrapper() -> Optional[str]:
-    """Return the local ZLUDA headless wrapper path on Windows when available."""
+def _find_zluda_config() -> Optional[tuple[str, str, str]]:
+    """Return (wrapper_path, zluda_exe, blender_exe) on Windows when available."""
     if sys.platform != "win32":
         return None
     if os.environ.get("CLI_ANYTHING_BLENDER_USE_ZLUDA", "1").strip() == "0":
@@ -81,9 +81,126 @@ def _find_zluda_wrapper() -> Optional[str]:
             and os.path.isfile(zluda_exe)
             and os.path.isfile(blender_exe)
         ):
-            return str(wrapper)
+            return str(wrapper), zluda_exe, blender_exe
 
     return None
+
+
+def _find_zluda_executables() -> Optional[tuple[str, str]]:
+    """Return (zluda_exe, blender_exe) on Windows when ZLUDA is enabled and configured."""
+    cfg = _find_zluda_config()
+    return (cfg[1], cfg[2]) if cfg else None
+
+
+def _find_zluda_wrapper() -> Optional[str]:
+    """Return the local ZLUDA headless wrapper path on Windows when available."""
+    cfg = _find_zluda_config()
+    return cfg[0] if cfg else None
+
+
+def _build_blender_cmd(*args: str) -> list[str]:
+    """Build the argv list to invoke Blender without a cmd.exe batch intermediary.
+
+    When ZLUDA is configured, invokes ``zluda.exe -- blender.exe <args>``
+    directly via CreateProcess so paths with CMD metacharacters (e.g. ``&``)
+    are never reparsed by ``cmd.exe``.
+    """
+    env_exec = os.environ.get("BLENDER_EXECUTABLE", "").strip()
+    if env_exec and os.path.isfile(env_exec):
+        return [env_exec, *args]
+
+    zluda_pair = _find_zluda_executables()
+    if zluda_pair:
+        zluda_exe, blender_exe = zluda_pair
+        return [zluda_exe, "--", blender_exe, *args]
+
+    return [find_blender(), *args]
+
+
+def _terminate_process_tree(proc: subprocess.Popen, job_handle: Optional[int]) -> None:
+    """Terminate a subprocess and all of its descendants."""
+    if sys.platform == "win32":
+        import ctypes
+
+        if job_handle:
+            try:
+                ctypes.windll.kernel32.TerminateJobObject(job_handle, 1)
+            except Exception:
+                pass
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True,
+                timeout=5,
+            )
+        except Exception:
+            pass
+    try:
+        proc.kill()
+    except Exception:
+        pass
+
+
+def _run_subprocess(cmd: list[str], timeout: int) -> subprocess.CompletedProcess:
+    """Run a command with timeout, killing the entire process tree on timeout."""
+    job_handle: Optional[int] = None
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            kernel32 = ctypes.windll.kernel32
+            job = kernel32.CreateJobObjectW(None, None)
+            if job:
+                if kernel32.AssignProcessToJobObject(job, int(proc._handle)):
+                    job_handle = job
+                else:
+                    kernel32.CloseHandle(job)
+        except Exception:
+            job_handle = None
+
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        _terminate_process_tree(proc, job_handle)
+        try:
+            stdout, stderr = proc.communicate(timeout=5)
+        except Exception:
+            stdout, stderr = exc.stdout, exc.stderr
+            if proc.stdout:
+                proc.stdout.close()
+            if proc.stderr:
+                proc.stderr.close()
+            try:
+                proc.wait(timeout=2)
+            except Exception:
+                pass
+        raise subprocess.TimeoutExpired(
+            cmd=cmd,
+            timeout=timeout,
+            output=stdout,
+            stderr=stderr,
+        ) from exc
+    finally:
+        if job_handle and sys.platform == "win32":
+            try:
+                import ctypes
+
+                ctypes.windll.kernel32.CloseHandle(job_handle)
+            except Exception:
+                pass
+
+    return subprocess.CompletedProcess(
+        args=cmd,
+        returncode=proc.returncode,
+        stdout=stdout,
+        stderr=stderr,
+    )
 
 
 def find_blender() -> str:
@@ -126,11 +243,8 @@ def find_blender() -> str:
 
 def get_version() -> str:
     """Get the installed Blender version string."""
-    blender = find_blender()
-    result = subprocess.run(
-        [blender, "--version"],
-        capture_output=True, text=True, timeout=10,
-    )
+    cmd = _build_blender_cmd("--version")
+    result = _run_subprocess(cmd, timeout=10)
     return result.stdout.strip().split("\n")[0]
 
 
@@ -150,14 +264,8 @@ def render_script(
     if not os.path.exists(script_path):
         raise FileNotFoundError(f"Script not found: {script_path}")
 
-    blender = find_blender()
-    cmd = [blender, "--background", "--python", script_path]
-
-    result = subprocess.run(
-        cmd,
-        capture_output=True, text=True,
-        timeout=timeout,
-    )
+    cmd = _build_blender_cmd("--background", "--python", script_path)
+    result = _run_subprocess(cmd, timeout=timeout)
 
     return {
         "command": " ".join(cmd),
