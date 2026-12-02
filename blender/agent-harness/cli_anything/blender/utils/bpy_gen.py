@@ -105,12 +105,22 @@ def _gen_render_settings(project: Dict[str, Any]) -> List[str]:
 
     lines = [
         "# ── Render Settings ─────────────────────────────────────────",
-        f"scene.render.engine = '{_engine_to_bpy(engine)}'",
+    ]
+    if engine == "EEVEE":
+        lines.extend([
+            "try:",
+            "    scene.render.engine = 'BLENDER_EEVEE_NEXT'",
+            "except TypeError:",
+            "    scene.render.engine = 'BLENDER_EEVEE'",
+        ])
+    else:
+        lines.append(f"scene.render.engine = '{_engine_to_bpy(engine)}'")
+    lines.extend([
         f"scene.render.resolution_x = {render.get('resolution_x', 1920)}",
         f"scene.render.resolution_y = {render.get('resolution_y', 1080)}",
         f"scene.render.resolution_percentage = {render.get('resolution_percentage', 100)}",
         f"scene.render.film_transparent = {render.get('film_transparent', False)}",
-    ]
+    ])
 
     if engine == "CYCLES":
         lines.append(f"scene.cycles.samples = {render.get('samples', 128)}")
