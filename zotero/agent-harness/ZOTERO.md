@@ -306,7 +306,7 @@ Backend:
 | `item get <ref>` | Read one item | No | SQLite | Returns fields, creators, tags |
 | `item children <ref>` | Read all child records | No | SQLite | Includes notes, attachments, annotations |
 | `item notes <ref>` | Read child notes only | No | SQLite | Purpose-built note listing |
-| `item attachments <ref>` | Read attachment children | No | SQLite | Resolves `storage:` paths |
+| `item attachments <ref>` | Read attachment children | No | SQLite | Resolves `storage:` paths and uses the active profile's linked attachment base directory for `attachments:` paths |
 | `item file <ref>` | Resolve one attachment file | No | SQLite | Returns first child attachment for regular items |
 | `item export <ref> --format <fmt>` | Translator-backed export | Yes | Local API | Zotero handles the export |
 | `item citation <ref>` | CSL citation render | Yes | Local API | Supports style, locale, linkwrap |

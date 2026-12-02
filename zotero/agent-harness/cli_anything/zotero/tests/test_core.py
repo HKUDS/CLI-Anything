@@ -12,6 +12,14 @@ from cli_anything.zotero.utils import openai_api, zotero_http, zotero_paths, zot
 
 
 class PathDiscoveryTests(unittest.TestCase):
+    def test_reads_escaped_unicode_in_linked_attachment_base_pref(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            profile = Path(tmpdir)
+            base = str(profile / "文献")
+            pref = "extensions.zotero.baseAttachmentPath"
+            (profile / "prefs.js").write_text(f'user_pref("{pref}", {json.dumps(base)});', encoding="utf-8")
+            self.assertEqual(zotero_paths.read_pref(profile, pref), base)
+
     def test_build_environment_uses_active_profile_and_data_dir_pref(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             env = create_sample_environment(Path(tmpdir))

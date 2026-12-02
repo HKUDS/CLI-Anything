@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import configparser
+import json
 import os
 import re
 import shutil
@@ -10,6 +11,7 @@ from typing import Mapping, Optional
 
 
 DATA_DIR_PREF = "extensions.zotero.dataDir"
+BASE_ATTACHMENT_PATH_PREF = "extensions.zotero.baseAttachmentPath"
 USE_DATA_DIR_PREF = "extensions.zotero.useDataDir"
 LOCAL_API_PREF = "extensions.zotero.httpServer.localAPI.enabled"
 HTTP_PORT_PREF = "extensions.zotero.httpServer.port"
@@ -35,6 +37,7 @@ class ZoteroEnvironment:
     translators_exists: bool
     port: int
     local_api_enabled_configured: bool
+    base_attachment_path: Optional[Path] = None
 
     def to_dict(self) -> dict:
         data = asdict(self)
@@ -129,7 +132,10 @@ def _read_pref_file(path: Path) -> str:
 
 
 def _decode_pref_string(raw: str) -> str:
-    return raw.replace("\\\\", "\\").replace('\\"', '"')
+    try:
+        return json.loads(f'"{raw}"')
+    except json.JSONDecodeError:
+        return raw.replace("\\\\", "\\").replace('\\"', '"')
 
 
 def read_pref(profile_dir: Path | None, pref_name: str) -> Optional[str]:
@@ -257,6 +263,7 @@ def build_environment(
     executable = find_executable(explicit_executable=explicit_executable, env=env)
     install_dir = find_install_dir(executable)
     data_dir = find_data_dir(profile_dir, explicit_data_dir=explicit_data_dir, env=env)
+    base_attachment_pref = read_pref(profile_dir, BASE_ATTACHMENT_PATH_PREF)
     sqlite_path = data_dir / "zotero.sqlite"
     styles_dir = data_dir / "styles"
     storage_dir = data_dir / "storage"
@@ -280,6 +287,7 @@ def build_environment(
         translators_exists=translators_dir.exists(),
         port=get_http_port(profile_dir, env=env),
         local_api_enabled_configured=is_local_api_enabled(profile_dir),
+        base_attachment_path=Path(base_attachment_pref) if base_attachment_pref else None,
     )
 
 

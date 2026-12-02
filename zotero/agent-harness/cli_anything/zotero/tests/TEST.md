@@ -31,6 +31,7 @@
 - saved searches and conditions
 - tag-linked item lookup
 - attachment real-path resolution
+- base-directory-relative linked PDFs across attachment inventory, file lookup and item context, including profiles with no linked base
 - duplicate key resolution across user and group libraries
 
 ### Context, Notes, and Analysis

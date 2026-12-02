@@ -167,20 +167,28 @@ def item_notes(runtime: RuntimeContext, ref: str | int | None, session: dict[str
 def item_attachments(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     item = get_item(runtime, ref, session=session)
     attachments = zotero_sqlite.fetch_item_attachments(_require_sqlite(runtime), item["itemID"])
+    env = runtime.environment
     for attachment in attachments:
-        attachment["resolvedPath"] = zotero_sqlite.resolve_attachment_real_path(attachment, runtime.environment.data_dir)
+        attachment["resolvedPath"] = zotero_sqlite.resolve_attachment_real_path(
+            attachment, env.data_dir, base_attachment_path=env.base_attachment_path,
+        )
     return attachments
 
 
 def item_file(runtime: RuntimeContext, ref: str | int | None, session: dict[str, Any] | None = None) -> dict[str, Any]:
     item = get_item(runtime, ref, session=session)
-    target = item
-    if item["typeName"] != "attachment":
+    if item["typeName"] == "attachment":
+        target = item
+        env = runtime.environment
+        resolved_path = zotero_sqlite.resolve_attachment_real_path(
+            target, env.data_dir, base_attachment_path=env.base_attachment_path,
+        )
+    else:
         attachments = item_attachments(runtime, item["itemID"])
         if not attachments:
             raise RuntimeError(f"No attachment file found for item: {item['key']}")
         target = attachments[0]
-    resolved_path = zotero_sqlite.resolve_attachment_real_path(target, runtime.environment.data_dir)
+        resolved_path = target["resolvedPath"]
     return {
         "itemID": target["itemID"],
         "key": target["key"],

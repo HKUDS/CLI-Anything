@@ -3,11 +3,13 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import sysconfig
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
@@ -225,6 +227,37 @@ class CliEntrypointTests(unittest.TestCase):
         result = self.run_cli(["--json", "item", "get", "REG12345"])
         self.assertEqual(result.returncode, 0, msg=result.stderr)
         self.assertIn("Sample Title", result.stdout)
+
+    def test_linked_file_uses_profile_attachment_base(self):
+        base = Path(self.tmpdir.name) / "Linked papers"
+        pdf = base / "reading" / "draft #1%20.pdf"
+        pdf.parent.mkdir(parents=True)
+        pdf.write_bytes(sample_pdf_bytes("linked"))
+        stored = r"attachments:reading\draft #1%20.pdf"
+        with closing(sqlite3.connect(self.env_paths["sqlite_path"])) as conn:
+            conn.execute("UPDATE itemAttachments SET path = ? WHERE itemID = 8", (stored,))
+            conn.commit()
+
+        def item_json(command, ref):
+            result = self.run_cli(["--json", "item", command, ref])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        unresolved = item_json("file", "LINKATT1")
+        self.assertEqual(unresolved["path"], stored)
+        self.assertIsNone(unresolved["resolvedPath"])
+        self.assertFalse(unresolved["exists"])
+
+        (self.env_paths["profile_dir"] / "user.js").write_text(
+            f'user_pref("extensions.zotero.baseAttachmentPath", {json.dumps(str(base))});\n', encoding="utf-8"
+        )
+        for ref in ("LINKATT1", "REG67890"):
+            with self.subTest(ref=ref):
+                item_file = item_json("file", ref)
+                self.assertEqual(item_file["resolvedPath"], str(pdf))
+                self.assertTrue(item_file["exists"])
+        self.assertEqual(item_json("attachments", "REG67890")[0]["resolvedPath"], str(pdf))
+        self.assertEqual(item_json("context", "REG67890")["attachments"][0]["resolvedPath"], str(pdf))
 
     def test_item_find_and_notes_json(self):
         with fake_zotero_http_server() as server:
