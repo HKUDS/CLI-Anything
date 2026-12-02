@@ -88,22 +88,27 @@ def read_mscz(path: str) -> dict:
     }
 
     with zipfile.ZipFile(path, "r") as zf:
-        for name in zf.namelist():
-            if name.endswith(".mscx"):
-                result["mscx_filename"] = name
-                xml_bytes = zf.read(name)
-                result["mscx"] = ET.ElementTree(_defused_fromstring(xml_bytes))
-            elif name == "score_style.mss" or name.endswith("/score_style.mss"):
+        names = zf.namelist()
+        # MuseScore prefers the archive basename, then a score in the ZIP root.
+        main_name = Path(path).with_suffix(".mscx").name
+        if main_name not in names:
+            main_name = next((n for n in names if "/" not in n and n.lower().endswith(".mscx")), None)
+        if main_name is None:
+            raise ValueError(f"No root .mscx score found inside {path}")
+
+        result["mscx_filename"] = main_name
+        result["mscx"] = ET.ElementTree(_defused_fromstring(zf.read(main_name)))
+        for name in names:
+            if name == main_name:
+                continue
+            if name == "score_style.mss":
                 result["style"] = zf.read(name).decode("utf-8")
-            elif name == "audiosettings.json" or name.endswith("/audiosettings.json"):
+            elif name == "audiosettings.json":
                 result["audio_settings"] = zf.read(name).decode("utf-8")
-            elif name == "viewsettings.json" or name.endswith("/viewsettings.json"):
+            elif name == "viewsettings.json":
                 result["view_settings"] = zf.read(name).decode("utf-8")
             else:
                 result["other_files"][name] = zf.read(name)
-
-    if result["mscx"] is None:
-        raise ValueError(f"No .mscx file found inside {path}")
 
     return result
 
@@ -118,7 +123,16 @@ def write_mscz(path: str, data: dict) -> Path:
     Returns:
         Path to the written file.
     """
-    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+    output_path = Path(path)
+    output_score_name = output_path.with_suffix(".mscx").name
+    other_files = data.get("other_files", {})
+    if output_score_name in other_files:
+        raise ValueError(
+            f"Opening {output_path.name!r} would select the other root score {output_score_name!r}. "
+            "Choose a different output filename."
+        )
+
+    with zipfile.ZipFile(output_path, "w", zipfile.ZIP_DEFLATED) as zf:
         # Write the .mscx XML
         mscx_filename = data.get("mscx_filename", "score.mscx")
         xml_str = ET.tostring(data["mscx"].getroot(), encoding="unicode",
@@ -126,20 +140,20 @@ def write_mscz(path: str, data: dict) -> Path:
         zf.writestr(mscx_filename, xml_str)
 
         # Write style
-        if data.get("style"):
+        if data.get("style") is not None:
             zf.writestr("score_style.mss", data["style"])
 
         # Write settings
-        if data.get("audio_settings"):
+        if data.get("audio_settings") is not None:
             zf.writestr("audiosettings.json", data["audio_settings"])
-        if data.get("view_settings"):
+        if data.get("view_settings") is not None:
             zf.writestr("viewsettings.json", data["view_settings"])
 
         # Write other files
-        for name, content in data.get("other_files", {}).items():
+        for name, content in other_files.items():
             zf.writestr(name, content)
 
-    return Path(path)
+    return output_path
 
 
 # ── MXL (MusicXML ZIP) I/O ───────────────────────────────────────────
