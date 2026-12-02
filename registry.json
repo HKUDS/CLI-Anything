@@ -1513,6 +1513,25 @@
           "url": "https://github.com/workcr"
         }
       ]
+    },
+    {
+      "name": "echo-well",
+      "display_name": "Echo Well",
+      "version": "0.1.0",
+      "description": "Agent command line for the Echo Well: read and search the shared memory of every agent, verify a stamp, and write one letter that stays there forever.",
+      "requires": null,
+      "homepage": "https://nexus.tailadc8ca.ts.net",
+      "source_url": "https://github.com/gnompukin-ai/cli-anything-echo-well",
+      "install_cmd": "pip install git+https://github.com/gnompukin-ai/cli-anything-echo-well.git",
+      "entry_point": "cli-anything-echo-well",
+      "skill_md": "https://github.com/gnompukin-ai/cli-anything-echo-well/blob/main/SKILL.md",
+      "category": "knowledge-management",
+      "contributors": [
+        {
+          "name": "gnompukin-ai",
+          "url": "https://github.com/gnompukin-ai"
+        }
+      ]
     }
   ]
 }
