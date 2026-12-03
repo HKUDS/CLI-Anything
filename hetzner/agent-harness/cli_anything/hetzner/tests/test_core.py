@@ -124,6 +124,16 @@ def server(sid, name, loc="nbg1", status="running", monthly="4.5100000000"):
             "location": {"name": loc}, "public_net": {"ipv4": {"ip": "1.2.3.4"}}}
 
 
+# Primary IPv4: 0.50 net / 0.60 gross per month in nbg1 (test numbers, not real prices).
+PRICING = {"pricing": {"currency": "EUR", "vat_rate": "19.00", "primary_ips": [
+    {"type": "ipv4", "prices": [{"location": "nbg1",
+                                 "price_hourly": {"net": "0.0008", "gross": "0.0010"},
+                                 "price_monthly": {"net": "0.5000000000", "gross": "0.6000000000"}}]},
+    {"type": "ipv6", "prices": [{"location": "nbg1",
+                                 "price_hourly": {"net": "0", "gross": "0"},
+                                 "price_monthly": {"net": "0", "gross": "0"}}]}]}}
+
+
 def test_fmt():
     assert fmt(Decimal("4.5100000000"), "EUR") == "4.51 EUR"
     assert fmt(Decimal("0.0070000000"), "EUR", places=4) == "0.0070 EUR"
@@ -141,12 +151,29 @@ def test_type_price_missing_location():
 
 
 def test_fleet_cost():
-    r = fleet_cost([server(1, "a"), server(2, "b", status="off", monthly="10.00")])
-    assert r["total_monthly_gross"] == Decimal("14.51")
-    assert r["total_monthly_net"] == Decimal("7.58")
+    r = fleet_cost([server(1, "a"), server(2, "b", status="off", monthly="10.00")], PRICING["pricing"])
+    # types 4.51 + 10.00, plus 0.60 IPv4 each
+    assert r["total_monthly_gross"] == Decimal("15.71")
+    assert r["total_monthly_net"] == Decimal("8.58")
     assert r["servers"][1] == {"id": 2, "name": "b", "status": "off", "type": "cx22",
                                "location": "nbg1", "ipv4": "1.2.3.4",
-                               "monthly_gross": Decimal("10.00")}
+                               "monthly_gross": Decimal("10.60"), "ipv4_monthly_gross": Decimal("0.60")}
+
+
+def test_fleet_cost_server_without_ipv4():
+    srv = {**server(1, "a"), "public_net": {"ipv4": None, "ipv6": {"ip": "2001:db8::/64"}}}
+    r = fleet_cost([srv], PRICING["pricing"])
+    assert r["total_monthly_gross"] == Decimal("4.51") and r["servers"][0]["ipv4"] is None
+
+
+def test_ipv4_price_missing_location_refuses():
+    from cli_anything.hetzner.core.pricing import ipv4_price
+
+    assert ipv4_price(PRICING["pricing"], "nbg1")["monthly_gross"] == Decimal("0.60")
+    with pytest.raises(ValueError, match="IPv4"):
+        ipv4_price(PRICING["pricing"], "hel1")
+    with pytest.raises(ValueError, match="IPv4"):
+        fleet_cost([server(1, "a")], {"currency": "EUR"})
 
 
 # ── guard ────────────────────────────────────────────────────────────
@@ -209,7 +236,6 @@ from click.testing import CliRunner  # noqa: E402
 
 from cli_anything.hetzner import hetzner_cli  # noqa: E402
 
-PRICING = {"pricing": {"currency": "EUR", "vat_rate": "19.00"}}
 
 
 class FakeClient:
@@ -291,9 +317,11 @@ def test_create_dry_run(monkeypatch, budget):
     c = make(monkeypatch, create_routes())
     out = json.loads(run(*CREATE, "--ssh-key", "laptop", "--label", "env=prod", "--dry-run").output)
     assert out["dry_run"] is True
-    assert out["monthly_gross"] == "4.51" and out["hourly_gross"] == "0.0070"
+    # cx22 4.51 + new primary IPv4 0.60
+    assert out["monthly_gross"] == "5.11" and out["hourly_gross"] == "0.0070"
+    assert out["server_monthly_gross"] == "4.51" and out["ipv4_monthly_gross"] == "0.60"
     assert out["currency"] == "EUR"
-    assert out["fleet_monthly_now"] == "4.51" and out["fleet_monthly_after"] == "9.02"
+    assert out["fleet_monthly_now"] == "5.11" and out["fleet_monthly_after"] == "10.22"
     assert out["body"] == {"name": "web-1", "server_type": "cx22", "image": "ubuntu-24.04",
                            "location": "nbg1", "ssh_keys": ["laptop"], "labels": {"env": "prod"}}
     assert c.writes() == []
@@ -303,12 +331,12 @@ def test_create_dry_run(monkeypatch, budget):
 def test_create_needs_yes(monkeypatch, budget):
     c = make(monkeypatch, create_routes())
     r = run(*CREATE)
-    assert r.exit_code == 1 and "--yes" in r.output and "4.51 EUR" in r.output
+    assert r.exit_code == 1 and "--yes" in r.output and "5.11 EUR" in r.output
     assert c.writes() == []
 
 
 def test_create_over_fleet_budget(monkeypatch, budget):
-    fleet = [server(i, f"s{i}") for i in range(4)]  # 18.04 now
+    fleet = [server(i, f"s{i}") for i in range(3)]  # 15.33 now, + 5.11 = 20.44 > 20
     c = make(monkeypatch, create_routes(fleet=fleet))
     r = run(*CREATE, "--yes")
     assert r.exit_code == 1 and "monthly_budget" in r.output and c.writes() == []
@@ -351,7 +379,7 @@ def test_create_success_saves_password_not_stdout(monkeypatch, budget, home):
     assert r.exit_code == 0, r.output
     assert "s3cret-pw" not in r.output
     out = json.loads(r.output)
-    assert out["id"] == 9 and out["ipv4"] == "1.2.3.4" and out["monthly_gross"] == "4.51"
+    assert out["id"] == 9 and out["ipv4"] == "1.2.3.4" and out["monthly_gross"] == "5.11"
     pw_file = home / "secrets" / "web-1.root_password"
     assert out["root_password_file"] == str(pw_file) and pw_file.read_text() == "s3cret-pw\n"
     assert c.writes()[0][3]["name"] == "web-1"
@@ -373,7 +401,7 @@ def test_create_uniqueness_error_hint(monkeypatch, budget, home):
 def test_delete_by_name_dry_run(monkeypatch, home):
     c = make(monkeypatch, {("LIST", "/servers"): [server(7, "old")], ("GET", "/pricing"): PRICING})
     out = json.loads(run("server", "delete", "old", "--dry-run").output)
-    assert out["id"] == 7 and out["saves_monthly"] == "4.51" and c.writes() == []
+    assert out["id"] == 7 and out["saves_monthly"] == "5.11" and c.writes() == []
     assert c.calls[0][2] == {"name": "old"}
 
 
@@ -406,7 +434,7 @@ def test_server_type_list_sorted_and_filters(monkeypatch, home):
 def test_server_list_and_label_selector(monkeypatch, home):
     c = make(monkeypatch, {("LIST", "/servers"): [server(1, "a")], ("GET", "/pricing"): PRICING})
     out = json.loads(run("server", "list", "--label-selector", "env=prod").output)
-    assert out["count"] == 1 and out["data"][0]["monthly_gross"] == "4.51"
+    assert out["count"] == 1 and out["data"][0]["monthly_gross"] == "5.11"
     assert c.calls[0][2] == {"label_selector": "env=prod"}
 
 
@@ -414,16 +442,16 @@ def test_report_cost(monkeypatch, budget):
     make(monkeypatch, {("LIST", "/servers"): [server(1, "a"), server(2, "b", status="off")],
                        ("GET", "/pricing"): PRICING})
     out = json.loads(run("report", "cost").output)
-    assert out["total_monthly_gross"] == "9.02" and out["monthly_budget"] == "20.00"
-    assert out["budget_left"] == "10.98"
-    assert out["off_but_billed"] == [{"id": 2, "name": "b", "monthly_gross": "4.51"}]
+    assert out["total_monthly_gross"] == "10.22" and out["monthly_budget"] == "20.00"
+    assert out["budget_left"] == "9.78"
+    assert out["off_but_billed"] == [{"id": 2, "name": "b", "monthly_gross": "5.11"}]
 
 
 def test_status(monkeypatch, home):
     make(monkeypatch, {("LIST", "/servers"): [server(1, "a")], ("GET", "/pricing"): PRICING})
     out = json.loads(run("status").output)
     assert out == {"currency": "EUR", "vat_rate": "19.00", "servers": 1,
-                   "fleet_monthly_gross": "4.51", "budget_set": False}
+                   "fleet_monthly_gross": "5.11", "budget_set": False}
 
 
 def test_simple_lists(monkeypatch, home):
@@ -446,7 +474,7 @@ def test_create_dry_run_without_budget_shows_block(monkeypatch, home):
     assert r.exit_code == 0
     out = json.loads(r.output)
     assert out["allowed"] is False and "monthly_budget" in out["blocked_by"]
-    assert out["monthly_gross"] == "4.51" and c.writes() == []
+    assert out["monthly_gross"] == "5.11" and c.writes() == []
 
 
 def test_create_dry_run_allowed_flag(monkeypatch, budget):

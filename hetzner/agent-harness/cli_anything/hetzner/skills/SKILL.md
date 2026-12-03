@@ -42,7 +42,7 @@ cli-anything-hetzner --json report cost
 cli-anything-hetzner --json audit list [--limit 50]
 ```
 
-Money out: decimal strings (`"4.51"`) + `currency`. Monthly = upper bound (Hetzner bills the lower of hourly vs monthly).
+Money out: decimal strings (`"4.51"`) + `currency`. Monthly = upper bound (Hetzner bills the lower of hourly vs monthly). Server `monthly_gross` includes its public IPv4. `server-type list` shows the type price only, so a new server costs that plus `ipv4_monthly_gross` (see `server create --dry-run`).
 
 ## Workflows
 

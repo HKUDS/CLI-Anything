@@ -1389,7 +1389,7 @@ Each application received complete, production-ready CLI interfaces — not demo
 <td>Servers: compare prices, create, list, delete, fleet cost vs budget. Budget required before create, root passwords to 0600 files, audit log</td>
 <td><code>cli-anything-hetzner</code></td>
 <td>Hetzner Cloud API</td>
-<td align="center">✅ 42</td>
+<td align="center">✅ 44</td>
 </tr>
 <tr>
 <td align="center" colspan="4"><strong>Total</strong></td>

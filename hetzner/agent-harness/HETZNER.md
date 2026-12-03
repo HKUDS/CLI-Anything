@@ -33,7 +33,11 @@ Stripe and Porkbun have test modes. Hetzner doesn't. Every token can spend. So t
 
 ## Money model
 
-Each type has hourly + monthly price per location. Hetzner bills the lower of the two, so monthly = upper bound. `report cost` sums upper bounds. Servers with status `off` are listed in `off_but_billed`: powering off doesn't stop billing, only delete does. Prices are strings like `"4.5100000000"` → `Decimal`, shown 2 dp (hourly 4 dp).
+Each type has hourly + monthly price per location. Hetzner bills the lower of the two, so monthly = upper bound. `report cost` sums upper bounds.
+
+A public IPv4 is a separate Primary IP with its own monthly price (`/pricing` → `primary_ips`, type `ipv4`, per location). `create` sends no `public_net`, so Hetzner makes a new IPv4 → its price is added to the new server's cost before the budget check. Fleet totals add the IPv4 price for every server with one attached. No IPv4 price for a location → error, not zero. Unattached primary IPs are not counted yet.
+
+ Servers with status `off` are listed in `off_but_billed`: powering off doesn't stop billing, only delete does. Prices are strings like `"4.5100000000"` → `Decimal`, shown 2 dp (hourly 4 dp).
 
 ## Not in scope
 

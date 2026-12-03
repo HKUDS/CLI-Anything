@@ -23,7 +23,7 @@ import click
 from cli_anything.hetzner import __version__
 from cli_anything.hetzner.core.client import HetznerClient, HetznerError, get_token
 from cli_anything.hetzner.core.guard import AuditLog, Budget, GuardError, check_create, save_secret
-from cli_anything.hetzner.core.pricing import fleet_cost, fmt, type_price
+from cli_anything.hetzner.core.pricing import fleet_cost, fmt, ipv4_price, type_price
 
 _repl_mode = False
 _client_factory = HetznerClient  # tests swap this for a fake
@@ -152,8 +152,9 @@ def cli(ctx, use_json):
 def status(st):
     """Currency, VAT, server count, fleet monthly cost."""
     client = _client()
-    fleet = fleet_cost(client.list_all("/servers", "servers"))
+    servers = client.list_all("/servers", "servers")
     pricing = _currency(client)
+    fleet = fleet_cost(servers, pricing)
     b = _budget()
     _out(st, {"currency": pricing.get("currency"), "vat_rate": pricing.get("vat_rate"),
               "servers": len(fleet["servers"]),
@@ -271,8 +272,8 @@ def server_list(st, label_selector):
     client = _client()
     servers = client.list_all("/servers", "servers",
                               {"label_selector": label_selector} if label_selector else None)
-    currency = _currency(client).get("currency")
-    rows = [_server_row(r, currency) for r in fleet_cost(servers)["servers"]]
+    pricing = _currency(client)
+    rows = [_server_row(r, pricing.get("currency")) for r in fleet_cost(servers, pricing)["servers"]]
     _out(st, _rows(rows), columns=["id", "name", "status", "type", "location", "ipv4", "monthly_gross"])
 
 
@@ -302,9 +303,13 @@ def server_create(st, name, type_name, image_name, location_name, ssh_keys, labe
     if stype.get("deprecation"):
         raise ValueError(f"Server type {type_name} is deprecated. Pick another from `server-type list`.")
     price = type_price(stype, location_name)
-    fleet = fleet_cost(client.list_all("/servers", "servers"))
-    currency = _currency(client).get("currency") or ""
-    now, new = fleet["total_monthly_gross"], price["monthly_gross"]
+    servers = client.list_all("/servers", "servers")
+    pricing = _currency(client)
+    currency = pricing.get("currency") or ""
+    fleet = fleet_cost(servers, pricing)
+    # No public_net in the body -> Hetzner creates and bills a new primary IPv4.
+    ipv4 = ipv4_price(pricing, location_name)["monthly_gross"]
+    now, new = fleet["total_monthly_gross"], price["monthly_gross"] + ipv4
 
     body = {"name": name, "server_type": type_name, "image": image_name, "location": location_name}
     if ssh_keys:
@@ -313,7 +318,8 @@ def server_create(st, name, type_name, image_name, location_name, ssh_keys, labe
         body["labels"] = label_map
     budget = _budget()
     summary = {"action": "server.create", "name": name, "currency": currency,
-               "monthly_gross": _d2(new), "hourly_gross": _d4(price["hourly_gross"]),
+               "monthly_gross": _d2(new), "server_monthly_gross": _d2(price["monthly_gross"]),
+               "ipv4_monthly_gross": _d2(ipv4), "hourly_gross": _d4(price["hourly_gross"]),
                "fleet_monthly_now": _d2(now), "fleet_monthly_after": _d2(now + new),
                "monthly_budget": _d2(budget.monthly_budget), "body": body}
 
@@ -372,8 +378,9 @@ def server_delete(st, ref, dry_run, yes):
     """Delete a server by id or name. Disk data is gone after this."""
     client = _client()
     srv = _resolve_server(client, ref)
-    row = fleet_cost([srv])["servers"][0]
-    currency = _currency(client).get("currency") or ""
+    pricing = _currency(client)
+    row = fleet_cost([srv], pricing)["servers"][0]
+    currency = pricing.get("currency") or ""
     summary = {"action": "server.delete", "id": srv["id"], "name": srv["name"],
                "saves_monthly": _d2(row["monthly_gross"]), "currency": currency}
     if dry_run:
@@ -407,8 +414,9 @@ def report():
 def report_cost(st):
     """Fleet monthly cost (upper bound), budget left, servers off but still billed."""
     client = _client()
-    fleet = fleet_cost(client.list_all("/servers", "servers"))
+    servers = client.list_all("/servers", "servers")
     pricing = _currency(client)
+    fleet = fleet_cost(servers, pricing)
     budget = _budget()
     left = None if budget.monthly_budget is None else budget.monthly_budget - fleet["total_monthly_gross"]
     _out(st, {

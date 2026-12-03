@@ -103,7 +103,7 @@ class TestSpend:
         cheapest = _json(["server-type", "list", "--arch", "x86"], tmp_path)["data"][0]
         ubuntu = sorted(i["name"] for i in _json(["image", "list", "--arch", "x86"], tmp_path)["data"]
                         if i["name"].startswith("ubuntu"))[-1]
-        cap = str(float(cheapest["monthly_gross"]) + 1)
+        cap = str(float(cheapest["monthly_gross"]) + 5)  # type price + primary IPv4 headroom
         fleet = float(_json(["report", "cost"], tmp_path)["total_monthly_gross"])
         (tmp_path / "config.json").write_text(json.dumps(
             {"max_server_monthly": cap, "monthly_budget": str(fleet + float(cap))}))
