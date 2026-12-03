@@ -4,7 +4,7 @@
 
 | File | Count | Needs |
 |---|---|---|
-| `test_core.py` | 50 | nothing. Fake HTTP session, fake client, Click `CliRunner` |
+| `test_core.py` | 57 | nothing. Fake HTTP session, fake client, Click `CliRunner` |
 | `test_full_e2e.py` `TestCLISubprocess` | 5 | installed `cli-anything-stripe` (falls back to `python -m`) |
 | `test_full_e2e.py` `TestStripeTestMode` | 4 | `STRIPE_API_KEY=sk_test_...`. Skipped without it. Live keys never used |
 
@@ -78,6 +78,13 @@ cli_anything/stripe/tests/test_core.py::test_refund_custom_idempotency_key PASSE
 cli_anything/stripe/tests/test_core.py::test_isk_ugx_whole_units_times_100 PASSED
 cli_anything/stripe/tests/test_core.py::test_spend_lock_is_exclusive PASSED
 cli_anything/stripe/tests/test_core.py::test_refund_cap_check_and_post_inside_lock PASSED
+cli_anything/stripe/tests/test_core.py::test_mrr_uses_unit_amount_decimal PASSED
+cli_anything/stripe/tests/test_core.py::test_mrr_skips_metered_and_tiered_and_counts_them PASSED
+cli_anything/stripe/tests/test_core.py::test_refunded_today_dedups_replayed_refund_id PASSED
+cli_anything/stripe/tests/test_core.py::test_refunded_today_counts_unknown_until_settled PASSED
+cli_anything/stripe/tests/test_core.py::test_refund_network_error_audited_as_unknown PASSED
+cli_anything/stripe/tests/test_core.py::test_refund_4xx_audited_as_failed PASSED
+cli_anything/stripe/tests/test_core.py::test_refund_payment_intent_uses_charge_balance PASSED
 cli_anything/stripe/tests/test_full_e2e.py::TestCLISubprocess::test_help PASSED
 cli_anything/stripe/tests/test_full_e2e.py::TestCLISubprocess::test_dry_run_without_key PASSED
 cli_anything/stripe/tests/test_full_e2e.py::TestCLISubprocess::test_missing_key_error_is_json PASSED
@@ -87,7 +94,7 @@ cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_status SKIP
 cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_sell_flow SKIPPED
 cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_report_mrr SKIPPED
 cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_refund_unknown_payment_intent_fails_cleanly SKIPPED
-======================== 55 passed, 4 skipped in 0.24s =========================
+======================== 62 passed, 4 skipped in 0.27s =========================
 ```
 
 Test-mode run: `STRIPE_API_KEY=sk_test_... python3 -m pytest cli_anything/stripe/tests/test_full_e2e.py -v -s`. Results go here once run with a test key.

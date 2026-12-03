@@ -289,7 +289,10 @@ class FakeClient:
 
     def request(self, method, path, params=None, idempotency_key=None):
         self.calls.append((method, path, params or {}, idempotency_key))
-        return self.responses.pop(0)
+        r = self.responses.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
 
     def list_all(self, path, params=None, limit=None):
         self.calls.append(("LIST", path, params or {}, None))
@@ -551,3 +554,72 @@ def test_refund_cap_check_and_post_inside_lock(fake, home, monkeypatch):
     r = run("refund", "create", "--payment-intent", "pi_1", "--yes")
     assert r.exit_code == 0, r.output
     assert events == ["GET", "lock", "cap", "POST", "unlock"]
+
+
+# ── codex review round 2 ─────────────────────────────────────────────
+
+from cli_anything.stripe.core.client import StripeError  # noqa: E402
+from cli_anything.stripe.core.reports import skipped_items  # noqa: E402
+
+
+def test_mrr_uses_unit_amount_decimal():
+    s = _sub("active", None)
+    s["items"]["data"][0]["price"]["unit_amount_decimal"] = "1000.4"
+    assert mrr([s]) == {"usd": 1000}
+
+
+def test_mrr_skips_metered_and_tiered_and_counts_them():
+    s = _sub("active", 1000)
+    s["items"]["data"].append({"price": {"unit_amount": 5, "currency": "usd",
+                                         "recurring": {"interval": "month", "usage_type": "metered"}}})
+    s["items"]["data"].append({"quantity": 1, "price": {"unit_amount": None, "currency": "usd",
+                                                        "billing_scheme": "tiered",
+                                                        "recurring": {"interval": "month"}}})
+    assert mrr([s]) == {"usd": 1000}
+    assert skipped_items([s, _sub("canceled", 1)]) == {"metered": 1, "no_unit_amount": 1}
+
+
+def test_refunded_today_dedups_replayed_refund_id(tmp_path):
+    log = AuditLog(tmp_path / "a.jsonl")
+    for _ in range(2):  # idempotent replay returns the same refund
+        log.append({"action": "refund.create", "mode": "live", "amount": 300, "currency": "usd",
+                    "ok": True, "id": "re_1", "idempotency_key": "k1"})
+    assert log.refunded_today("usd", "live") == 300
+
+
+def test_refunded_today_counts_unknown_until_settled(tmp_path):
+    log = AuditLog(tmp_path / "a.jsonl")
+    base = {"action": "refund.create", "mode": "live", "currency": "usd"}
+    log.append({**base, "amount": 400, "ok": False, "outcome": "unknown", "idempotency_key": "k1"})
+    log.append({**base, "amount": 50, "ok": False, "outcome": "failed", "idempotency_key": "k2"})
+    assert log.refunded_today("usd", "live") == 400          # timeout reserved, 4xx not
+    log.append({**base, "amount": 400, "ok": True, "id": "re_9", "idempotency_key": "k1"})
+    assert log.refunded_today("usd", "live") == 400          # retry confirmed it, counted once
+
+
+def test_refund_network_error_audited_as_unknown(fake, home):
+    fake.queue({"id": "ch_1", "amount": 1000, "amount_refunded": 0, "currency": "usd"},
+               StripeError("timed out", status=0))
+    r = run("refund", "create", "--charge", "ch_1", "--yes")
+    assert r.exit_code == 1
+    e = stripe_cli.AuditLog(home / "audit.jsonl").read()[-1]
+    assert e["outcome"] == "unknown" and e["idempotency_key"].startswith("cli-")
+    assert stripe_cli.AuditLog(home / "audit.jsonl").refunded_today("usd", "test") == 1000
+
+
+def test_refund_4xx_audited_as_failed(fake, home):
+    fake.queue({"id": "ch_1", "amount": 1000, "amount_refunded": 0, "currency": "usd"},
+               StripeError("charge_already_refunded", status=400))
+    run("refund", "create", "--charge", "ch_1", "--yes")
+    e = stripe_cli.AuditLog(home / "audit.jsonl").read()[-1]
+    assert e["outcome"] == "failed"
+    assert stripe_cli.AuditLog(home / "audit.jsonl").refunded_today("usd", "test") == 0
+
+
+def test_refund_payment_intent_uses_charge_balance(fake, home):
+    fake.queue({"id": "pi_1", "amount": 1000, "amount_received": 1000, "currency": "usd",
+                "latest_charge": {"id": "ch_1", "amount": 1000, "amount_refunded": 600}})
+    r = run("refund", "create", "--payment-intent", "pi_1", "--dry-run")
+    out = json.loads(r.output)
+    assert out["amount"] == 400 and out["amount_display"] == "4.00 USD"
+    assert fake.calls[0][2] == {"expand": ["latest_charge"]}

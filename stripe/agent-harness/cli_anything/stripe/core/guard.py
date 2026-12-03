@@ -123,16 +123,32 @@ class AuditLog:
         return rows[-limit:] if limit else rows
 
     def refunded_today(self, currency: str, mode: str) -> int:
+        """Sum of today's refunds for the cap.
+
+        - Confirmed refunds count once per refund id (an idempotent replay
+          returns the same id and must not count twice).
+        - Unknown outcomes (network error, 5xx) count too: Stripe may have
+          refunded. They stop counting once a row with the same idempotency
+          key is confirmed or definitely failed.
+        """
         today = _today()
-        return sum(
-            int(r.get("amount") or 0)
-            for r in self.read()
-            if r.get("action") == "refund.create"
-            and r.get("ok")
-            and r.get("mode") == mode
-            and str(r.get("currency", "")).lower() == currency.lower()
-            and str(r.get("ts", "")).startswith(today)
-        )
+        rows = [r for r in self.read()
+                if r.get("action") == "refund.create"
+                and r.get("mode") == mode
+                and str(r.get("currency", "")).lower() == currency.lower()
+                and str(r.get("ts", "")).startswith(today)]
+        settled_keys = {r.get("idempotency_key") for r in rows
+                        if r.get("ok") or r.get("outcome") == "failed"}
+        total, seen_ids = 0, set()
+        for r in rows:
+            if r.get("ok"):
+                if r.get("id") in seen_ids:
+                    continue
+                seen_ids.add(r.get("id"))
+                total += int(r.get("amount") or 0)
+            elif r.get("outcome") == "unknown" and r.get("idempotency_key") not in settled_keys:
+                total += int(r.get("amount") or 0)
+        return total
 
 
 @contextlib.contextmanager

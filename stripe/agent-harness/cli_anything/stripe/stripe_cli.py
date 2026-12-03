@@ -32,7 +32,7 @@ from cli_anything.stripe.core.guard import (
     spend_lock,
 )
 from cli_anything.stripe.core.money import format_minor, to_minor
-from cli_anything.stripe.core.reports import PAYING, churn, mrr
+from cli_anything.stripe.core.reports import PAYING, churn, mrr, skipped_items
 
 _repl_mode = False
 _client_factory = StripeClient  # tests swap this for a fake
@@ -122,11 +122,16 @@ def _write(st: dict, action: str, method: str, path: str, params: dict, *,
             "then re-run with --yes."
         )
     key = (idem_key or idempotency_key(method, path, params)) if method == "POST" else None
-    entry = {"action": action, "mode": mode, "method": method, "path": path, **extra}
+    entry = {"action": action, "mode": mode, "method": method, "path": path,
+             "idempotency_key": key, **extra}
     try:
         result = client.request(method, path, params, idempotency_key=key)
     except Exception as e:
-        _audit().append({**entry, "ok": False, "error": str(e)})
+        # Network error or 5xx: Stripe may have done it. Keep it as "unknown"
+        # so money caps still count it. 4xx = Stripe refused = "failed".
+        status = getattr(e, "status", 0)
+        outcome = "failed" if 400 <= status < 500 else "unknown"
+        _audit().append({**entry, "ok": False, "outcome": outcome, "error": str(e)})
         raise
     _audit().append({**entry, "ok": True, "id": result.get("id")})
     return result
@@ -426,8 +431,14 @@ def refund_create(st, payment_intent, charge, amount, reason, idem_key, dry_run,
         raise ValueError("Pass exactly one of --payment-intent or --charge.")
     client, mode = _connect(st)
     if payment_intent:
-        src = client.request("GET", f"/v1/payment_intents/{payment_intent}")
-        refundable = src.get("amount_received") or src.get("amount") or 0
+        src = client.request("GET", f"/v1/payment_intents/{payment_intent}",
+                             {"expand": ["latest_charge"]})
+        charge_obj = src.get("latest_charge")
+        if isinstance(charge_obj, dict):
+            # amount_received is the original capture. Refunds live on the charge.
+            refundable = (charge_obj.get("amount") or 0) - (charge_obj.get("amount_refunded") or 0)
+        else:
+            refundable = src.get("amount_received") or src.get("amount") or 0
         params = {"payment_intent": payment_intent}
     else:
         src = client.request("GET", f"/v1/charges/{charge}")
@@ -482,7 +493,8 @@ def report_mrr(st):
     subs = _list(st, "/v1/subscriptions", {}, None)
     totals = mrr(subs)
     counted = sum(1 for s in subs if s.get("status") in PAYING)
-    _out(st, {"mrr": totals, "display": _display(totals), "subscriptions_counted": counted})
+    _out(st, {"mrr": totals, "display": _display(totals), "subscriptions_counted": counted,
+              "skipped_items": skipped_items(subs)})
 
 
 @report.command("churn")

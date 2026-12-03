@@ -19,6 +19,7 @@ export STRIPE_API_KEY=sk_test_...   # or rk_test_... restricted key
 
 - Always put `--json` right after the command name: `cli-anything-stripe --json <group> <cmd>`.
 - Run any write with `--dry-run` first. Show the user the output. Then run it for real.
+- `report mrr` `skipped_items` non-empty → tell the user MRR leaves out metered / tiered prices.
 - `refund create` and `subscription cancel` need `--yes`. Only add `--yes` after the user agreed to that exact amount or subscription.
 - Live key → command fails unless `--live`. Don't add `--live` on your own. Ask the user.
 - Amounts are human (`--amount 9.99`), not cents. Zero-decimal currencies (JPY, VND, KRW...) take whole numbers.
@@ -55,7 +56,7 @@ cli-anything-stripe --json refund create --payment-intent pi_123 [--amount 5.00]
 cli-anything-stripe --json refund create --charge ch_123 --yes
 cli-anything-stripe --json refund list
 
-cli-anything-stripe --json report mrr                 # {"mrr": {"usd": 150000}, "display": {"usd": "1500.00 USD"}, ...}
+cli-anything-stripe --json report mrr                 # {"mrr": {"usd": 150000}, "display": {...}, "skipped_items": {"metered": 2}}
 cli-anything-stripe --json report churn --days 30     # {"canceled", "active", "rate", "lost_mrr", ...}
 
 cli-anything-stripe --json audit list [--limit 50]

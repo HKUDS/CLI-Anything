@@ -10,7 +10,7 @@ Proposal + roadmap: [HKUDS/CLI-Anything#791](https://github.com/HKUDS/CLI-Anythi
 
 Other harnesses edit files. Undo exists. This one moves money. A wrong refund can't be undone from the CLI. So every write goes through `_write()` in `stripe_cli.py`:
 
-1. `--dry-run` → print method, path, params, mode. Send nothing. Works without a key.
+1. `--dry-run` → print method, path, params, mode. Send nothing. Works without a key, except `refund create`: it reads the payment first (GET) to know currency and refundable amount, so it needs a key.
 2. Live key without `--live` → refuse before any network call.
 3. `refund create`, `subscription cancel` → need `--yes`. In live mode every write needs `--yes`.
 4. POST → `Idempotency-Key` = hash(method, path, params, UTC day). Agent retries same command same day → Stripe returns first result, no duplicate. `refund create --idempotency-key` overrides it for an intended 2nd identical partial refund.
@@ -53,15 +53,16 @@ stripe/agent-harness/
 
 Input human amounts (`--amount 9.99`). `money.to_minor` converts per currency exponent:
 
-- 0 decimals: BIF CLP DJF GNF JPY KMF KRW MGA PYG RWF UGX VND VUV XAF XOF XPF
+- 0 decimals: BIF CLP DJF GNF JPY KMF KRW MGA PYG RWF VND VUV XAF XOF XPF
 - 3 decimals: BHD JOD KWD OMR TND
+- ISK, UGX: whole units only, but the API wants them x100 (5 UGX → `500`). Caps in config use that API number, so a 50,000 UGX cap = `5000000`.
 - rest: 2
 
 Too many decimals → error, never rounds. Source: https://docs.stripe.com/currencies
 
 ## Reports
 
-- `report mrr`: active + past_due subs. Each recurring item normalized to month (year /12, week x52/12, day x365/12, then / interval_count). Trialing skipped. Discounts and tax ignored → list-price MRR.
+- `report mrr`: active + past_due subs. Stripe's list without `status` already returns every non-canceled sub. Metered items and items with no per-unit price (tiered) are left out and counted in `skipped_items`. `unit_amount_decimal` used when `unit_amount` is null. Each recurring item normalized to month (year /12, week x52/12, day x365/12, then / interval_count). Trialing skipped. Discounts and tax ignored → list-price MRR.
 - `report churn --days N`: canceled with `canceled_at` in window / (current paying + canceled). Uses today's paying count, not count at window start. Approximation.
 
 ## Adding a command
