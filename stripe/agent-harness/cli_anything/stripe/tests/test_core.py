@@ -268,3 +268,210 @@ def test_churn():
 
 def test_churn_empty():
     assert churn([], active_count=0, since_ts=0)["rate"] == 0
+
+
+# ── CLI (Click runner, fake Stripe client) ───────────────────────────
+
+import json  # noqa: E402
+
+from click.testing import CliRunner  # noqa: E402
+
+from cli_anything.stripe import stripe_cli  # noqa: E402
+
+
+class FakeClient:
+    def __init__(self):
+        self.responses = []
+        self.calls = []
+
+    def queue(self, *bodies):
+        self.responses.extend(bodies)
+
+    def request(self, method, path, params=None, idempotency_key=None):
+        self.calls.append((method, path, params or {}, idempotency_key))
+        return self.responses.pop(0)
+
+    def list_all(self, path, params=None, limit=None):
+        self.calls.append(("LIST", path, params or {}, None))
+        return self.responses.pop(0)
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLI_ANYTHING_STRIPE_HOME", str(tmp_path))
+    return tmp_path
+
+
+@pytest.fixture
+def fake(monkeypatch, home):
+    client = FakeClient()
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_fake")
+    monkeypatch.setattr(stripe_cli, "_client_factory", lambda key: client)
+    return client
+
+
+def run(*args):
+    return CliRunner().invoke(stripe_cli.cli, ["--json", *args])
+
+
+def test_missing_key_is_json_error(monkeypatch, home):
+    monkeypatch.delenv("STRIPE_API_KEY", raising=False)
+    r = run("product", "list")
+    assert r.exit_code == 1
+    assert "STRIPE_API_KEY" in json.loads(r.output)["error"]
+
+
+def test_live_key_blocked(monkeypatch, fake):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_live_x")
+    r = run("product", "list")
+    assert r.exit_code == 1 and "--live" in r.output
+    assert fake.calls == []
+
+
+def test_product_create_dry_run_sends_nothing(fake):
+    r = run("product", "create", "--name", "Pro", "--dry-run")
+    out = json.loads(r.output)
+    assert out["dry_run"] is True
+    assert out["params"]["name"] == "Pro"
+    assert out["mode"] == "test"
+    assert fake.calls == []
+
+
+def test_dry_run_works_without_key(monkeypatch, home):
+    monkeypatch.delenv("STRIPE_API_KEY", raising=False)
+    r = run("product", "create", "--name", "Pro", "--dry-run")
+    assert r.exit_code == 0 and json.loads(r.output)["mode"] is None
+
+
+def test_product_create_sends_idempotency_and_audits(fake, home):
+    fake.queue({"id": "prod_1", "name": "Pro"})
+    r = run("product", "create", "--name", "Pro")
+    assert json.loads(r.output)["id"] == "prod_1"
+    method, path, params, key = fake.calls[0]
+    assert (method, path, params) == ("POST", "/v1/products", {"name": "Pro"})
+    assert key.startswith("cli-")
+    entry = stripe_cli.AuditLog(home / "audit.jsonl").read()[-1]
+    assert entry["action"] == "product.create" and entry["ok"] is True
+
+
+def test_live_write_needs_yes(monkeypatch, fake):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_live_x")
+    r = CliRunner().invoke(stripe_cli.cli, ["--json", "--live", "product", "create", "--name", "Pro"])
+    assert r.exit_code == 1 and "--yes" in r.output
+    assert fake.calls == []
+
+
+def test_price_create_converts_amount(fake):
+    fake.queue({"id": "price_1", "unit_amount": 999, "currency": "usd"})
+    r = run("price", "create", "--product", "prod_1", "--amount", "9.99",
+            "--currency", "usd", "--interval", "month")
+    assert r.exit_code == 0, r.output
+    params = fake.calls[0][2]
+    assert params["unit_amount"] == 999
+    assert params["recurring"] == {"interval": "month", "interval_count": 1}
+
+
+def test_price_create_bad_amount(fake):
+    r = run("price", "create", "--product", "prod_1", "--amount", "9.999", "--currency", "usd")
+    assert r.exit_code == 1 and "decimal" in json.loads(r.output)["error"]
+
+
+def test_payment_link_create(fake):
+    fake.queue({"id": "plink_1", "url": "https://buy.stripe.com/test_x"})
+    r = run("payment-link", "create", "--price", "price_1", "--quantity", "2")
+    assert json.loads(r.output)["url"].startswith("https://buy.stripe.com/")
+    assert fake.calls[0][2] == {"line_items": [{"price": "price_1", "quantity": 2}]}
+
+
+def test_refund_needs_yes(fake):
+    fake.queue({"id": "pi_1", "amount": 1000, "amount_received": 1000, "currency": "usd"})
+    r = run("refund", "create", "--payment-intent", "pi_1")
+    assert r.exit_code == 1 and "--yes" in r.output
+    assert [c[0] for c in fake.calls] == ["GET"]
+
+
+def test_refund_dry_run_shows_amount(fake):
+    fake.queue({"id": "pi_1", "amount": 1000, "amount_received": 1000, "currency": "usd"})
+    r = run("refund", "create", "--payment-intent", "pi_1", "--amount", "2.50", "--dry-run")
+    out = json.loads(r.output)
+    assert out["amount_display"] == "2.50 USD"
+    assert out["params"] == {"payment_intent": "pi_1", "amount": 250}
+
+
+def test_refund_with_yes_writes_audit(fake, home):
+    fake.queue(
+        {"id": "pi_1", "amount": 1000, "amount_received": 1000, "currency": "usd"},
+        {"id": "re_1", "amount": 1000, "currency": "usd", "status": "succeeded"},
+    )
+    r = run("refund", "create", "--payment-intent", "pi_1", "--yes")
+    assert json.loads(r.output)["id"] == "re_1"
+    entry = stripe_cli.AuditLog(home / "audit.jsonl").read()[-1]
+    assert entry["action"] == "refund.create"
+    assert entry["amount"] == 1000 and entry["currency"] == "usd"
+
+
+def test_refund_over_cap_blocked(fake, home):
+    (home / "config.json").write_text('{"max_refund": {"usd": 500}, "daily_refund_cap": {"usd": 900}}')
+    fake.queue({"id": "ch_1", "amount": 1000, "amount_refunded": 0, "currency": "usd"})
+    r = run("refund", "create", "--charge", "ch_1", "--yes")
+    assert r.exit_code == 1 and "max_refund" in r.output
+    assert len(fake.calls) == 1
+
+
+def test_refund_requires_exactly_one_source(fake):
+    r = run("refund", "create", "--yes")
+    assert r.exit_code == 1
+
+
+def test_subscription_cancel_at_period_end(fake):
+    fake.queue({"id": "sub_1", "cancel_at_period_end": True})
+    r = run("subscription", "cancel", "sub_1", "--at-period-end", "--yes")
+    assert r.exit_code == 0
+    assert fake.calls[0][:3] == ("POST", "/v1/subscriptions/sub_1", {"cancel_at_period_end": True})
+
+
+def test_subscription_cancel_now_uses_delete_without_idem_key(fake):
+    fake.queue({"id": "sub_1", "status": "canceled"})
+    run("subscription", "cancel", "sub_1", "--yes")
+    method, path, _, key = fake.calls[0]
+    assert (method, path, key) == ("DELETE", "/v1/subscriptions/sub_1", None)
+
+
+def test_product_list(fake):
+    fake.queue([{"id": "prod_1", "name": "A", "active": True}])
+    out = json.loads(run("product", "list", "--limit", "5").output)
+    assert out["count"] == 1 and out["data"][0]["id"] == "prod_1"
+    assert fake.calls[0][:2] == ("LIST", "/v1/products")
+
+
+def test_report_mrr(fake):
+    fake.queue([_sub("active", 1000), _sub("trialing", 5000)])
+    out = json.loads(run("report", "mrr").output)
+    assert out["mrr"] == {"usd": 1000}
+    assert out["display"] == {"usd": "10.00 USD"}
+    assert out["subscriptions_counted"] == 1
+
+
+def test_report_churn(fake):
+    import time
+    now = int(time.time())
+    fake.queue(
+        [_sub("canceled", 1000, canceled_at=now - 100), _sub("canceled", 1000, canceled_at=now - 90 * 86400)],
+        [_sub("active", 1000)] * 3,
+    )
+    out = json.loads(run("report", "churn", "--days", "30").output)
+    assert out["canceled"] == 1 and out["active"] == 3
+    assert out["rate"] == pytest.approx(0.25)
+
+
+def test_status(fake):
+    fake.queue({"available": [{"amount": 1234, "currency": "usd"}], "pending": []})
+    out = json.loads(run("status").output)
+    assert out["mode"] == "test"
+    assert out["available"] == {"usd": "12.34 USD"}
+
+
+def test_audit_list(fake, home):
+    stripe_cli.AuditLog(home / "audit.jsonl").append({"action": "x", "ok": True})
+    out = json.loads(run("audit", "list").output)
+    assert out["count"] == 1
