@@ -60,7 +60,7 @@ setup(
         ],
     },
     package_data={
-        "cli_anything.blender": ["skills/*.md"],
+        "cli_anything.blender": ["skills/*.md", "utils/*.bat"],
     },
     include_package_data=True,
     zip_safe=False,

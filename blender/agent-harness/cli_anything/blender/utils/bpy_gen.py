@@ -6,6 +6,7 @@ run with: blender --background --python script.py
 
 import json
 import math
+import os
 from typing import Dict, Any, Optional, List
 
 
@@ -104,16 +105,50 @@ def _gen_render_settings(project: Dict[str, Any]) -> List[str]:
 
     lines = [
         "# ── Render Settings ─────────────────────────────────────────",
-        f"scene.render.engine = '{_engine_to_bpy(engine)}'",
+    ]
+    if engine == "EEVEE":
+        lines.extend([
+            "try:",
+            "    scene.render.engine = 'BLENDER_EEVEE_NEXT'",
+            "except TypeError:",
+            "    scene.render.engine = 'BLENDER_EEVEE'",
+        ])
+    else:
+        lines.append(f"scene.render.engine = '{_engine_to_bpy(engine)}'")
+    lines.extend([
         f"scene.render.resolution_x = {render.get('resolution_x', 1920)}",
         f"scene.render.resolution_y = {render.get('resolution_y', 1080)}",
         f"scene.render.resolution_percentage = {render.get('resolution_percentage', 100)}",
         f"scene.render.film_transparent = {render.get('film_transparent', False)}",
-    ]
+    ])
 
     if engine == "CYCLES":
         lines.append(f"scene.cycles.samples = {render.get('samples', 128)}")
         lines.append(f"scene.cycles.use_denoising = {render.get('use_denoising', True)}")
+        requested_device = str(
+            render.get("device")
+            or os.environ.get("CLI_ANYTHING_BLENDER_CYCLES_DEVICE", "GPU")
+        ).upper()
+        if requested_device == "GPU":
+            lines.extend([
+                "try:",
+                "    _prefs = bpy.context.preferences.addons['cycles'].preferences",
+                "    _prefs.compute_device_type = 'CUDA'",
+                "    _prefs.get_devices()",
+                "    _has_gpu = any(_dev.type != 'CPU' for _dev in _prefs.devices)",
+                "    if _has_gpu:",
+                "        for _dev in _prefs.devices:",
+                "            _dev.use = (_dev.type != 'CPU')",
+                "        scene.cycles.device = 'GPU'",
+                "    else:",
+                "        for _dev in _prefs.devices:",
+                "            _dev.use = (_dev.type == 'CPU')",
+                "        scene.cycles.device = 'CPU'",
+                "except Exception:",
+                "    scene.cycles.device = 'CPU'",
+            ])
+        else:
+            lines.append("scene.cycles.device = 'CPU'")
     elif engine == "EEVEE":
         lines.append(f"scene.eevee.taa_render_samples = {render.get('samples', 64)}")
 
