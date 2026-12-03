@@ -82,3 +82,70 @@ def test_run_cli_timeout():
 
     with pytest.raises(SourceError, match="timed out"):
         run_cli("x", [], run=slow, which=lambda e: "/bin/x")
+
+
+# ── sources ──────────────────────────────────────────────────────────
+
+from cli_anything.devfinance.sources import SOURCES, hetzner, porkbun, stripe  # noqa: E402
+
+
+def fake_run(outputs):
+    calls = []
+
+    def run(exe, args):
+        calls.append((exe, list(args)))
+        r = outputs[(exe, tuple(args))]
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+    run.calls = calls
+    return run
+
+
+def test_registry():
+    assert set(SOURCES) == {"stripe", "hetzner", "porkbun"}
+    assert SOURCES["stripe"].EXE == "cli-anything-stripe"
+
+
+def test_stripe_fetch():
+    run = fake_run({("cli-anything-stripe", ("report", "mrr")): {"mrr": {"usd": 150000, "eur": 9900}}})
+    lines = stripe.fetch(run, "2026-12")
+    assert {(x.currency, x.amount) for x in lines} == {("USD", Decimal("1500")), ("EUR", Decimal("99"))}
+    assert all(x.kind == "revenue" and x.estimate and x.item == "MRR" for x in lines)
+
+
+def test_hetzner_fetch_and_unused():
+    out = {"currency": "EUR",
+           "servers": [{"id": 1, "name": "web", "status": "running", "monthly_gross": "4.51"},
+                       {"id": 2, "name": "old", "status": "off", "monthly_gross": "4.51"}],
+           "off_but_billed": [{"id": 2, "name": "old", "monthly_gross": "4.51"}]}
+    run = fake_run({("cli-anything-hetzner", ("report", "cost")): out})
+    lines = hetzner.fetch(run, "2026-12")
+    assert [x.item for x in lines] == ["server:web", "server:old"]
+    assert lines[0].currency == "EUR" and lines[0].amount == Decimal("4.51") and lines[0].kind == "spend"
+    assert hetzner.unused(run, today=date(2026, 12, 3)) == [
+        {"source": "hetzner", "item": "server:old", "reason": "powered off, still billed",
+         "monthly": "4.51", "currency": "EUR"}]
+
+
+def test_porkbun_fetch_amortizes_and_skips_unknown_price():
+    out = {"domains": [
+        {"domain": "a.com", "expireDate": "2027-01-10", "auto_renew": True, "renewal_cents": 1200},
+        {"domain": "b.zz", "expireDate": "2027-02-01", "auto_renew": True, "renewal_cents": None}]}
+    run = fake_run({("cli-anything-porkbun", ("report", "renewals", "--days", "365")): out})
+    lines = porkbun.fetch(run, "2026-12")
+    assert len(lines) == 1
+    assert lines[0].amount == Decimal("1.00") and lines[0].currency == "USD" and lines[0].item == "domain:a.com"
+
+
+def test_porkbun_unused_window():
+    out = {"domains": [
+        {"domain": "soon.com", "expireDate": "2027-01-02", "auto_renew": True, "renewal_cents": 1200},
+        {"domain": "later.com", "expireDate": "2027-03-03", "auto_renew": True, "renewal_cents": 1200},
+        {"domain": "manual.com", "expireDate": "2027-01-02", "auto_renew": False, "renewal_cents": 1200},
+    ]}
+    run = fake_run({("cli-anything-porkbun", ("report", "renewals", "--days", "365")): out})
+    got = porkbun.unused(run, today=date(2026, 12, 3))
+    assert got == [{"source": "porkbun", "item": "domain:soon.com",
+                    "reason": "auto-renews 2027-01-02, still used?", "monthly": "1.00", "currency": "USD"}]
