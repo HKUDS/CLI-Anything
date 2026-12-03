@@ -199,3 +199,257 @@ def test_save_secret(tmp_path):
     assert stat.S_IMODE(os.stat(path.parent).st_mode) == 0o700
     with pytest.raises(ValueError):
         save_secret(tmp_path, "../evil", "x")
+
+
+# ── CLI (Click runner, fake client) ──────────────────────────────────
+
+import json  # noqa: E402
+
+from click.testing import CliRunner  # noqa: E402
+
+from cli_anything.hetzner import hetzner_cli  # noqa: E402
+
+PRICING = {"pricing": {"currency": "EUR", "vat_rate": "19.00"}}
+
+
+class FakeClient:
+    """Routes (method, path) -> response. Lists keyed by ("LIST", path)."""
+
+    def __init__(self, routes):
+        self.routes = routes
+        self.calls = []
+
+    def _hit(self, key):
+        r = self.routes[key]
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+    def request(self, method, path, params=None, body=None):
+        self.calls.append((method, path, params, body))
+        return self._hit((method, path))
+
+    def list_all(self, path, key, params=None):
+        self.calls.append(("LIST", path, params, None))
+        return self._hit(("LIST", path))
+
+    def writes(self):
+        return [c for c in self.calls if c[0] in ("POST", "DELETE")]
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLI_ANYTHING_HETZNER_HOME", str(tmp_path))
+    return tmp_path
+
+
+@pytest.fixture
+def budget(home):
+    (home / "config.json").write_text('{"max_server_monthly": "10", "monthly_budget": "20"}')
+
+
+def make(monkeypatch, routes):
+    client = FakeClient(routes)
+    monkeypatch.setenv("HCLOUD_TOKEN", "tok")
+    monkeypatch.setattr(hetzner_cli, "_client_factory", lambda tok: client)
+    return client
+
+
+def run(*args):
+    return CliRunner().invoke(hetzner_cli.cli, ["--json", *args])
+
+
+def create_routes(fleet=None, created=None):
+    return {
+        ("GET", "/server_types"): {"server_types": [stype()]},
+        ("LIST", "/servers"): fleet if fleet is not None else [server(1, "old")],
+        ("GET", "/pricing"): PRICING,
+        ("POST", "/servers"): created or {
+            "server": {**server(9, "web-1"), "status": "initializing"},
+            "action": {"id": 1, "status": "running"},
+            "root_password": None,
+        },
+    }
+
+
+CREATE = ["server", "create", "web-1", "--type", "cx22", "--image", "ubuntu-24.04", "--location", "nbg1"]
+
+
+def test_missing_token(monkeypatch, home):
+    monkeypatch.delenv("HCLOUD_TOKEN", raising=False)
+    r = run("server", "list")
+    assert r.exit_code == 1 and "HCLOUD_TOKEN" in json.loads(r.output)["error"]
+
+
+def test_create_without_budget_refused(monkeypatch, home):
+    c = make(monkeypatch, create_routes())
+    r = run(*CREATE, "--yes")
+    assert r.exit_code == 1 and "monthly_budget" in r.output and c.writes() == []
+
+
+def test_create_dry_run(monkeypatch, budget):
+    c = make(monkeypatch, create_routes())
+    out = json.loads(run(*CREATE, "--ssh-key", "laptop", "--label", "env=prod", "--dry-run").output)
+    assert out["dry_run"] is True
+    assert out["monthly_gross"] == "4.51" and out["hourly_gross"] == "0.0070"
+    assert out["currency"] == "EUR"
+    assert out["fleet_monthly_now"] == "4.51" and out["fleet_monthly_after"] == "9.02"
+    assert out["body"] == {"name": "web-1", "server_type": "cx22", "image": "ubuntu-24.04",
+                           "location": "nbg1", "ssh_keys": ["laptop"], "labels": {"env": "prod"}}
+    assert c.writes() == []
+    assert c.calls[0][2] == {"name": "cx22"}
+
+
+def test_create_needs_yes(monkeypatch, budget):
+    c = make(monkeypatch, create_routes())
+    r = run(*CREATE)
+    assert r.exit_code == 1 and "--yes" in r.output and "4.51 EUR" in r.output
+    assert c.writes() == []
+
+
+def test_create_over_fleet_budget(monkeypatch, budget):
+    fleet = [server(i, f"s{i}") for i in range(4)]  # 18.04 now
+    c = make(monkeypatch, create_routes(fleet=fleet))
+    r = run(*CREATE, "--yes")
+    assert r.exit_code == 1 and "monthly_budget" in r.output and c.writes() == []
+
+
+def test_create_max_monthly_flag(monkeypatch, budget):
+    make(monkeypatch, create_routes())
+    r = run(*CREATE, "--max-monthly", "4.00", "--yes")
+    assert r.exit_code == 1 and "--max-monthly" in r.output
+
+
+def test_create_unknown_type(monkeypatch, budget):
+    routes = create_routes()
+    routes[("GET", "/server_types")] = {"server_types": []}
+    make(monkeypatch, routes)
+    r = run(*CREATE, "--yes")
+    assert r.exit_code == 1 and "cx22" in r.output
+
+
+def test_create_deprecated_type(monkeypatch, budget):
+    routes = create_routes()
+    routes[("GET", "/server_types")] = {"server_types": [stype(deprecation={"unavailable_after": "2026-01-01"})]}
+    make(monkeypatch, routes)
+    r = run(*CREATE, "--yes")
+    assert r.exit_code == 1 and "deprecated" in r.output
+
+
+def test_create_bad_label(monkeypatch, budget):
+    make(monkeypatch, create_routes())
+    r = run(*CREATE, "--label", "nokey", "--dry-run")
+    assert r.exit_code == 1 and "k=v" in r.output
+
+
+def test_create_success_saves_password_not_stdout(monkeypatch, budget, home):
+    routes = create_routes(created={
+        "server": {**server(9, "web-1"), "status": "initializing"},
+        "action": {"id": 1}, "root_password": "s3cret-pw"})
+    c = make(monkeypatch, routes)
+    r = run(*CREATE, "--yes")
+    assert r.exit_code == 0, r.output
+    assert "s3cret-pw" not in r.output
+    out = json.loads(r.output)
+    assert out["id"] == 9 and out["ipv4"] == "1.2.3.4" and out["monthly_gross"] == "4.51"
+    pw_file = home / "secrets" / "web-1.root_password"
+    assert out["root_password_file"] == str(pw_file) and pw_file.read_text() == "s3cret-pw\n"
+    assert c.writes()[0][3]["name"] == "web-1"
+    log = (home / "audit.jsonl").read_text()
+    assert "s3cret-pw" not in log
+    entry = hetzner_cli.AuditLog(home / "audit.jsonl").read()[-1]
+    assert entry["action"] == "server.create" and entry["ok"] is True and entry["server_id"] == 9
+
+
+def test_create_uniqueness_error_hint(monkeypatch, budget, home):
+    routes = create_routes()
+    routes[("POST", "/servers")] = hetzner_cli.HetznerError("name is already used", code="uniqueness_error", status=409)
+    make(monkeypatch, routes)
+    r = run(*CREATE, "--yes")
+    assert r.exit_code == 1 and "server list" in r.output
+    assert hetzner_cli.AuditLog(home / "audit.jsonl").read()[-1]["ok"] is False
+
+
+def test_delete_by_name_dry_run(monkeypatch, home):
+    c = make(monkeypatch, {("LIST", "/servers"): [server(7, "old")], ("GET", "/pricing"): PRICING})
+    out = json.loads(run("server", "delete", "old", "--dry-run").output)
+    assert out["id"] == 7 and out["saves_monthly"] == "4.51" and c.writes() == []
+    assert c.calls[0][2] == {"name": "old"}
+
+
+def test_delete_needs_yes_then_deletes(monkeypatch, home):
+    routes = {("GET", "/servers/7"): {"server": server(7, "old")}, ("GET", "/pricing"): PRICING,
+              ("DELETE", "/servers/7"): {"action": {"id": 3, "status": "running"}}}
+    c = make(monkeypatch, routes)
+    r = run("server", "delete", "7")
+    assert r.exit_code == 1 and "--yes" in r.output and c.writes() == []
+    r = run("server", "delete", "7", "--yes")
+    assert r.exit_code == 0 and c.writes() == [("DELETE", "/servers/7", None, None)]
+    assert hetzner_cli.AuditLog(home / "audit.jsonl").read()[-1]["action"] == "server.delete"
+
+
+def test_delete_unknown_name(monkeypatch, home):
+    make(monkeypatch, {("LIST", "/servers"): []})
+    r = run("server", "delete", "ghost", "--yes")
+    assert r.exit_code == 1 and "ghost" in r.output
+
+
+def test_server_type_list_sorted_and_filters(monkeypatch, home):
+    types = [stype("big", monthly="20.00"), stype("cx22"), stype("gone", deprecation={"x": 1}),
+             stype("elsewhere", loc="hel1")]
+    make(monkeypatch, {("LIST", "/server_types"): types, ("GET", "/pricing"): PRICING})
+    out = json.loads(run("server-type", "list", "--location", "nbg1").output)
+    assert [r["name"] for r in out["data"]] == ["cx22", "big"]
+    assert out["data"][0]["monthly_gross"] == "4.51" and out["currency"] == "EUR"
+
+
+def test_server_list_and_label_selector(monkeypatch, home):
+    c = make(monkeypatch, {("LIST", "/servers"): [server(1, "a")], ("GET", "/pricing"): PRICING})
+    out = json.loads(run("server", "list", "--label-selector", "env=prod").output)
+    assert out["count"] == 1 and out["data"][0]["monthly_gross"] == "4.51"
+    assert c.calls[0][2] == {"label_selector": "env=prod"}
+
+
+def test_report_cost(monkeypatch, budget):
+    make(monkeypatch, {("LIST", "/servers"): [server(1, "a"), server(2, "b", status="off")],
+                       ("GET", "/pricing"): PRICING})
+    out = json.loads(run("report", "cost").output)
+    assert out["total_monthly_gross"] == "9.02" and out["monthly_budget"] == "20.00"
+    assert out["budget_left"] == "10.98"
+    assert out["off_but_billed"] == [{"id": 2, "name": "b", "monthly_gross": "4.51"}]
+
+
+def test_status(monkeypatch, home):
+    make(monkeypatch, {("LIST", "/servers"): [server(1, "a")], ("GET", "/pricing"): PRICING})
+    out = json.loads(run("status").output)
+    assert out == {"currency": "EUR", "vat_rate": "19.00", "servers": 1,
+                   "fleet_monthly_gross": "4.51", "budget_set": False}
+
+
+def test_simple_lists(monkeypatch, home):
+    make(monkeypatch, {("LIST", "/locations"): [{"name": "nbg1", "city": "Nuremberg", "country": "DE"}],
+                       ("LIST", "/images"): [{"id": 1, "name": "ubuntu-24.04", "architecture": "x86"}],
+                       ("LIST", "/ssh_keys"): [{"id": 1, "name": "laptop", "fingerprint": "aa"}]})
+    assert json.loads(run("location", "list").output)["data"][0]["name"] == "nbg1"
+    assert json.loads(run("image", "list").output)["data"][0]["name"] == "ubuntu-24.04"
+    assert json.loads(run("ssh-key", "list").output)["data"][0]["name"] == "laptop"
+
+
+def test_audit_list(monkeypatch, home):
+    hetzner_cli.AuditLog(home / "audit.jsonl").append({"action": "x", "ok": True})
+    assert json.loads(run("audit", "list").output)["count"] == 1
+
+
+def test_create_dry_run_without_budget_shows_block(monkeypatch, home):
+    c = make(monkeypatch, create_routes())
+    r = run(*CREATE, "--dry-run")
+    assert r.exit_code == 0
+    out = json.loads(r.output)
+    assert out["allowed"] is False and "monthly_budget" in out["blocked_by"]
+    assert out["monthly_gross"] == "4.51" and c.writes() == []
+
+
+def test_create_dry_run_allowed_flag(monkeypatch, budget):
+    make(monkeypatch, create_routes())
+    out = json.loads(run(*CREATE, "--dry-run").output)
+    assert out["allowed"] is True and out["blocked_by"] is None
