@@ -227,6 +227,24 @@ class TestDirectZludaAndTimeoutCleanup(unittest.TestCase):
         self.assertTrue(popen_mock.call_args.kwargs.get("start_new_session"))
         killpg_mock.assert_called_once_with(42424, 9)
 
+    def test_posix_kills_and_waits_for_process_group_on_keyboard_interrupt(self) -> None:
+        """On POSIX, KeyboardInterrupt must killpg and wait for the process before re-raising."""
+        fake_proc = mock.MagicMock()
+        fake_proc.pid = 51515
+        fake_proc.communicate.side_effect = KeyboardInterrupt()
+
+        with (
+            mock.patch.object(sys, "platform", "linux"),
+            mock.patch.object(subprocess, "Popen", return_value=fake_proc),
+            mock.patch.object(os, "killpg", create=True) as killpg_mock,
+            mock.patch.object(signal, "SIGKILL", 9, create=True),
+        ):
+            with self.assertRaises(KeyboardInterrupt):
+                blender_backend._run_subprocess(["blender", "--background"], timeout=30)
+
+        killpg_mock.assert_called_once_with(51515, 9)
+        fake_proc.wait.assert_called_once_with(timeout=5)
+
 
 if __name__ == "__main__":
     unittest.main()

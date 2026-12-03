@@ -147,8 +147,22 @@ def _terminate_process_tree(proc: subprocess.Popen, job_handle: Optional[int]) -
         pass
 
 
+def _close_pipes_and_wait(proc: subprocess.Popen) -> None:
+    """Close subprocess pipes and wait briefly for process exit."""
+    for pipe in (proc.stdout, proc.stderr):
+        if pipe:
+            try:
+                pipe.close()
+            except Exception:
+                pass
+    try:
+        proc.wait(timeout=5)
+    except Exception:
+        pass
+
+
 def _run_subprocess(cmd: list[str], timeout: int) -> subprocess.CompletedProcess:
-    """Run a command with timeout, killing the entire process tree on timeout."""
+    """Run a command with timeout, killing the entire process tree on timeout or interrupt."""
     job_handle: Optional[int] = None
     popen_kwargs: dict = {
         "stdout": subprocess.PIPE,
@@ -180,20 +194,17 @@ def _run_subprocess(cmd: list[str], timeout: int) -> subprocess.CompletedProcess
             stdout, stderr = proc.communicate(timeout=5)
         except Exception:
             stdout, stderr = exc.stdout, exc.stderr
-            if proc.stdout:
-                proc.stdout.close()
-            if proc.stderr:
-                proc.stderr.close()
-            try:
-                proc.wait(timeout=2)
-            except Exception:
-                pass
+            _close_pipes_and_wait(proc)
         raise subprocess.TimeoutExpired(
             cmd=cmd,
             timeout=timeout,
             output=stdout,
             stderr=stderr,
         ) from exc
+    except BaseException:
+        _terminate_process_tree(proc, job_handle)
+        _close_pipes_and_wait(proc)
+        raise
     finally:
         if job_handle and sys.platform == "win32":
             try:
