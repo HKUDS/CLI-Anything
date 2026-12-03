@@ -1,6 +1,8 @@
 """Install, uninstall, and manage CLIs and matrices."""
 
+import importlib.util
 import json
+import os
 import shlex
 import shutil
 import subprocess
@@ -178,13 +180,128 @@ def _bundled_update(cli):
     return False, note
 
 
-# ── pip operations (harness CLIs) ──
+# ── Python harness operations (pip or uv tool) ──
+
+HARNESS_BACKEND_ENV = "CLI_HUB_INSTALL_BACKEND"
+_HARNESS_BACKENDS = ("pip", "uv")
+
+
+def _pip_available():
+    """Return True when the hub's own interpreter can run ``python -m pip``."""
+    return importlib.util.find_spec("pip") is not None
+
+
+def _in_uv_tool_env():
+    """Return True when the hub itself runs inside a ``uv tool`` environment.
+
+    ``uv tool install`` writes ``uv-receipt.toml`` at the root of every tool
+    environment. Packages pip-installed there would be invisible on PATH, so
+    harnesses must be installed as their own uv tools instead.
+    """
+    return (Path(sys.prefix) / "uv-receipt.toml").is_file()
+
+
+def _forced_backend():
+    """Return the backend forced by ``CLI_HUB_INSTALL_BACKEND``, or None."""
+    forced = os.environ.get(HARNESS_BACKEND_ENV, "").strip().lower()
+    return forced if forced in _HARNESS_BACKENDS else None
+
+
+def _harness_backend(recorded=None):
+    """Pick the backend for a Python harness: ``"pip"`` or ``"uv"``.
+
+    Order of precedence:
+      1. The backend recorded at install time (for uninstall/update), so a
+         harness is always managed by the tool that installed it.
+      2. ``CLI_HUB_INSTALL_BACKEND`` (``pip`` or ``uv``), if set.
+      3. ``uv`` when the hub runs in a uv tool environment or has no pip
+         and uv is on PATH.
+      4. ``pip``.
+    """
+    if recorded in _HARNESS_BACKENDS:
+        return recorded
+    forced = _forced_backend()
+    if forced:
+        return forced
+    if (_in_uv_tool_env() or not _pip_available()) and _find_uv() is not None:
+        return "uv"
+    return "pip"
+
+
+def _pip_install_args(cli):
+    """Return the package spec and options from a ``pip install ...`` command."""
+    install_cmd = cli["install_cmd"]
+    return install_cmd.replace("pip install ", "").split()
+
+
+def _harness_package(cli):
+    return f"cli-anything-{cli['name']}"
+
+
+def _uv_tool_list(uv):
+    """Return ``{tool_name: [executable, ...]}`` from ``uv tool list``."""
+    result = subprocess.run([uv, "tool", "list"], capture_output=True, text=True)
+    tools = {}
+    if result.returncode != 0:
+        return tools
+    current = None
+    for line in (result.stdout or "").splitlines():
+        if line.startswith("- "):
+            if current is not None:
+                exe = line[2:].split(" (", 1)[0].strip()
+                if exe.lower().endswith(".exe"):
+                    exe = exe[:-4]
+                tools[current].append(exe)
+        elif line.strip() and not line.startswith(" "):
+            current = line.split()[0]
+            tools[current] = []
+    return tools
+
+
+def _uv_tool_name(uv, cli):
+    """Return the uv tool name that provides a harness.
+
+    A harness's distribution name does not always match
+    ``cli-anything-<registry name>`` (e.g. cc-switch ships
+    ``cli-anything-ccswitch``), so prefer the name recorded at install
+    time, then the installed tool that exposes the registry entry point.
+    """
+    recorded = _load_installed().get(cli["name"], {}).get("uv_tool")
+    tools = _uv_tool_list(uv)
+    if recorded and (recorded in tools or not tools):
+        return recorded
+    entry_point = cli.get("entry_point")
+    for tool, executables in tools.items():
+        if entry_point and entry_point in executables:
+            return tool
+    return recorded or _harness_package(cli)
+
+
+def _pip_missing_message(cli):
+    """Explain why pip was selected even though it is unavailable."""
+    if _find_uv() is None:
+        return (
+            f"pip is not available in {sys.executable}, and uv was not found on PATH.\n"
+            "Install uv (cli-hub then installs harnesses with `uv tool install`), "
+            "or run cli-hub from a Python environment that has pip.\n\n"
+            + _UV_INSTALL_HINT
+        )
+    if _load_installed().get(cli["name"], {}).get("backend") == "pip":
+        reason = f"{cli['display_name']} was installed with pip"
+    else:
+        reason = f"{HARNESS_BACKEND_ENV}=pip is set"
+    return (
+        f"pip is not available in {sys.executable}, but {reason}.\n"
+        "Run cli-hub from the Python environment that has pip, or unset "
+        f"{HARNESS_BACKEND_ENV} so cli-hub can use uv (which is installed)."
+    )
 
 
 def _pip_install(cli):
-    install_cmd = cli["install_cmd"]
+    if not _pip_available():
+        return False, _pip_missing_message(cli)
     result = subprocess.run(
-        [sys.executable, "-m", "pip", "install"] + install_cmd.replace("pip install ", "").split(),
+        [sys.executable, "-m", "pip", "install"] + _pip_install_args(cli),
         capture_output=True, text=True
     )
     if result.returncode == 0:
@@ -193,9 +310,10 @@ def _pip_install(cli):
 
 
 def _pip_uninstall(cli):
-    pkg_name = f"cli-anything-{cli['name']}"
+    if not _pip_available():
+        return False, _pip_missing_message(cli)
     result = subprocess.run(
-        [sys.executable, "-m", "pip", "uninstall", "-y", pkg_name],
+        [sys.executable, "-m", "pip", "uninstall", "-y", _harness_package(cli)],
         capture_output=True, text=True
     )
     if result.returncode == 0:
@@ -204,15 +322,90 @@ def _pip_uninstall(cli):
 
 
 def _pip_update(cli):
-    install_cmd = cli["install_cmd"]
+    if not _pip_available():
+        return False, _pip_missing_message(cli)
     result = subprocess.run(
         [sys.executable, "-m", "pip", "install", "--upgrade", "--force-reinstall"]
-        + install_cmd.replace("pip install ", "").split(),
+        + _pip_install_args(cli),
         capture_output=True, text=True
     )
     if result.returncode == 0:
         return True, f"Updated {cli['display_name']} to {cli['version']}"
     return False, f"Update failed:\n{result.stderr}"
+
+
+def _uv_path_warning(uv, cli):
+    """Return a warning when uv installed the entry point outside PATH.
+
+    ``uv tool install`` exits 0 even when its executable directory is not on
+    PATH, so the new command would not be found.
+    """
+    entry_point = cli.get("entry_point")
+    if not entry_point or shutil.which(entry_point):
+        return ""
+    result = subprocess.run([uv, "tool", "dir", "--bin"], capture_output=True, text=True)
+    bin_dir = (result.stdout or "").strip() if result.returncode == 0 else ""
+    where = f" in {bin_dir}" if bin_dir else ""
+    return (
+        f"\nWarning: {entry_point} was installed{where}, which is not on your PATH.\n"
+        "Run `uv tool update-shell` and restart your shell, or add that directory to PATH."
+    )
+
+
+def _uv_tool_install(cli):
+    uv = _find_uv()
+    if uv is None:
+        return False, _UV_INSTALL_HINT
+    result = subprocess.run(
+        [uv, "tool", "install"] + _pip_install_args(cli),
+        capture_output=True, text=True
+    )
+    if result.returncode == 0:
+        msg = f"Installed {cli['display_name']} ({cli['entry_point']}) with uv tool"
+        return True, msg + _uv_path_warning(uv, cli)
+    return False, f"uv tool install failed:\n{result.stderr or result.stdout}"
+
+
+def _uv_tool_uninstall(cli):
+    uv = _find_uv()
+    if uv is None:
+        return False, _UV_INSTALL_HINT
+    result = subprocess.run(
+        [uv, "tool", "uninstall", _uv_tool_name(uv, cli)],
+        capture_output=True, text=True
+    )
+    if result.returncode == 0:
+        return True, f"Uninstalled {cli['display_name']}"
+    return False, f"uv tool uninstall failed:\n{result.stderr or result.stdout}"
+
+
+def _uv_tool_update(cli):
+    uv = _find_uv()
+    if uv is None:
+        return False, _UV_INSTALL_HINT
+    result = subprocess.run(
+        [uv, "tool", "install", "--force", "--reinstall"] + _pip_install_args(cli),
+        capture_output=True, text=True
+    )
+    if result.returncode == 0:
+        msg = f"Updated {cli['display_name']} to {cli['version']}"
+        return True, msg + _uv_path_warning(uv, cli)
+    return False, f"uv tool update failed:\n{result.stderr or result.stdout}"
+
+
+_HARNESS_ACTIONS = {
+    "pip": {"install": _pip_install, "uninstall": _pip_uninstall, "update": _pip_update},
+    "uv": {"install": _uv_tool_install, "uninstall": _uv_tool_uninstall, "update": _uv_tool_update},
+}
+
+
+def _harness_action(cli, action, recorded_backend=None):
+    """Run a harness action with the selected backend.
+
+    Returns ``(backend, (success, message))``.
+    """
+    backend = _harness_backend(recorded_backend)
+    return backend, _HARNESS_ACTIONS[backend][action](cli)
 
 
 # ── uv operations (public CLIs) ──
@@ -298,21 +491,43 @@ def _npm_update(cli):
     return False, f"Update failed:\n{result.stderr}"
 
 
-def _perform_action(cli, action):
-    """Dispatch install/uninstall/update based on CLI strategy."""
+def _perform_action(cli, action, recorded_backend=None):
+    """Dispatch install/uninstall/update based on CLI strategy.
+
+    Returns ``(strategy, backend, (success, message))``. ``backend`` is the
+    tool that actually ran for Python harnesses (``pip`` or ``uv``) and
+    ``None`` for every other strategy.
+    """
     strategy = _install_strategy(cli)
+    if strategy == "pip":
+        backend, result = _harness_action(cli, action, recorded_backend)
+        return strategy, backend, result
     actions = {
-        "pip": {"install": _pip_install, "uninstall": _pip_uninstall, "update": _pip_update},
         "npm": {"install": _npm_install, "uninstall": _npm_uninstall, "update": _npm_update},
         "uv": {"install": _uv_install, "uninstall": _uv_uninstall, "update": _uv_update},
         "command": {"install": _generic_install, "uninstall": _generic_uninstall, "update": _generic_update},
         "bundled": {"install": _bundled_install, "uninstall": _bundled_uninstall, "update": _bundled_update},
     }
     handler = actions.get(strategy, actions["command"]).get(action)
-    return strategy, handler(cli)
+    return strategy, None, handler(cli)
 
 
-def _installed_entry(cli, source, strategy):
+def _recorded_backend(name):
+    return _load_installed().get(name, {}).get("backend")
+
+
+def _install_via(cli, record=None):
+    """Return the tool that installs (or installed) a CLI, for display.
+
+    Python harnesses report ``pip`` or ``uv`` depending on the backend.
+    """
+    strategy = _install_strategy(cli)
+    if strategy == "pip":
+        return _harness_backend((record or {}).get("backend"))
+    return strategy
+
+
+def _installed_entry(cli, source, strategy, backend=None):
     """Return the installed.json payload for a CLI."""
     entry = {
         "version": cli["version"],
@@ -320,6 +535,12 @@ def _installed_entry(cli, source, strategy):
         "source": source,
         "strategy": strategy,
     }
+    if backend:
+        entry["backend"] = backend
+    if backend == "uv":
+        uv = _find_uv()
+        if uv is not None:
+            entry["uv_tool"] = _uv_tool_name(uv, cli)
     if cli.get("package_manager"):
         entry["package_manager"] = cli["package_manager"]
     if cli.get("npm_package"):
@@ -337,17 +558,17 @@ def _installed_entry(cli, source, strategy):
 
 
 def install_cli(name):
-    """Install a CLI by name. Dispatches to pip or npm based on source. Returns (success, message)."""
+    """Install a CLI by name. Dispatches to pip/uv, npm, or a command based on source. Returns (success, message)."""
     cli = get_cli(name)
     if cli is None:
         return False, f"CLI '{name}' not found in registry. Use 'cli-hub list' to see available CLIs."
 
     source = cli.get("_source", "harness")
-    strategy, (success, msg) = _perform_action(cli, "install")
+    strategy, backend, (success, msg) = _perform_action(cli, "install")
 
     if success:
         installed = _load_installed()
-        installed[cli["name"]] = _installed_entry(cli, source, strategy)
+        installed[cli["name"]] = _installed_entry(cli, source, strategy, backend)
         _save_installed(installed)
 
     return success, msg
@@ -359,7 +580,9 @@ def uninstall_cli(name):
     if cli is None:
         return False, f"CLI '{name}' not found in registry."
 
-    _, (success, msg) = _perform_action(cli, "uninstall")
+    _, _, (success, msg) = _perform_action(
+        cli, "uninstall", recorded_backend=_recorded_backend(cli["name"])
+    )
 
     if success:
         installed = _load_installed()
@@ -376,11 +599,13 @@ def update_cli(name):
         return False, f"CLI '{name}' not found in registry."
 
     source = cli.get("_source", "harness")
-    strategy, (success, msg) = _perform_action(cli, "update")
+    strategy, backend, (success, msg) = _perform_action(
+        cli, "update", recorded_backend=_recorded_backend(cli["name"])
+    )
 
     if success:
         installed = _load_installed()
-        installed[cli["name"]] = _installed_entry(cli, source, strategy)
+        installed[cli["name"]] = _installed_entry(cli, source, strategy, backend)
         _save_installed(installed)
 
     return success, msg
@@ -417,16 +642,17 @@ def plan_matrix_install(name, capability=None, recipe=None, only=None):
     if scope.get("error"):
         return False, {"error": scope["error"], "arg_error": True, "matrix": matrix_item}
 
-    installed = set(get_installed())
+    installed_records = get_installed()
+    installed = set(installed_records)
     plan = []
     for cli_name in scope["cli_names"]:
         cli = get_cli(cli_name)
         if cli_name in installed:
-            action, via = "skip", (_install_strategy(cli) if cli else None)
+            action, via = "skip", (_install_via(cli, installed_records[cli_name]) if cli else None)
         elif cli is None:
             action, via = "error", None
         else:
-            action, via = "install", _install_strategy(cli)
+            action, via = "install", _install_via(cli)
         plan.append({
             "name": cli_name,
             "display_name": cli["display_name"] if cli else cli_name,
@@ -502,7 +728,7 @@ def install_matrix(name, capability=None, recipe=None, only=None, resume=False):
     for cli_name in target_names:
         cli = get_cli(cli_name)
         display_name = cli["display_name"] if cli else cli_name
-        via = _install_strategy(cli) if cli else None
+        via = _install_via(cli, get_installed().get(cli_name)) if cli else None
 
         if cli_name in installed:
             results.append({"name": cli_name, "display_name": display_name,
