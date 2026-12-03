@@ -1,17 +1,16 @@
 #!/usr/bin/env python3
-"""OBS Studio CLI -- A stateful command-line interface for OBS scene collection editing.
+"""OBS Studio CLI for offline scene project editing.
 
-This CLI provides full OBS Studio scene management capabilities using a JSON
-scene collection format. No OBS installation required for editing.
+Projects use the harness's own JSON format.
 
 Usage:
     # One-shot commands
-    python3 -m cli.obs_cli project new --name "my_stream"
-    python3 -m cli.obs_cli source add video_capture --name "Camera"
-    python3 -m cli.obs_cli scene add --name "BRB"
+    cli-anything-obs-studio project new --name "my_stream" -o project.json
+    cli-anything-obs-studio --project project.json source add video_capture --name "Camera"
+    cli-anything-obs-studio --project project.json scene add --name "BRB"
 
     # Interactive REPL
-    python3 -m cli.obs_cli repl
+    cli-anything-obs-studio repl --project project.json
 """
 
 import sys
@@ -113,16 +112,21 @@ def handle_error(func):
     return wrapper
 
 
+@handle_error
+def _load_project(path: str) -> dict:
+    return proj_mod.open_project(path)
+
+
 # -- Main CLI Group ----------------------------------------------------------
 @click.group(invoke_without_command=True)
 @click.option("--json", "use_json", is_flag=True, help="Output as JSON")
 @click.option("--project", "project_path", type=str, default=None,
-              help="Path to OBS scene collection JSON file")
+              help="Path to a cli-anything-obs-studio project JSON file")
 @click.option("--dry-run", "dry_run", is_flag=True, default=False,
               help="Run command without saving changes to disk")
 @click.pass_context
 def cli(ctx, use_json, project_path, dry_run):
-    """OBS Studio CLI -- Stateful scene collection editing from the command line.
+    """Edit local scene projects in the harness's own JSON format.
 
     Run without a subcommand to enter interactive REPL mode.
     """
@@ -132,7 +136,9 @@ def cli(ctx, use_json, project_path, dry_run):
     if project_path:
         sess = get_session()
         if not sess.has_project():
-            proj = proj_mod.open_project(project_path)
+            proj = _load_project(project_path)
+            if proj is None:
+                ctx.exit(1)
             sess.set_project(proj, project_path)
 
     if ctx.invoked_subcommand is None:
@@ -187,7 +193,7 @@ def project_new(name, width, height, fps, encoder, output):
 @click.argument("path")
 @handle_error
 def project_open(path):
-    """Open an existing project."""
+    """Open an existing harness project."""
     proj = proj_mod.open_project(path)
     sess = get_session()
     sess.set_project(proj, path)
@@ -771,21 +777,22 @@ def session_history():
 
 # -- REPL --------------------------------------------------------------------
 @cli.command()
-@click.option("--project", "project_path", type=str, default=None)
+@click.option("--project", "project_path", type=str, default=None,
+              help="Path to a cli-anything-obs-studio project JSON file")
 @handle_error
 def repl(project_path):
     """Start interactive REPL session."""
     from cli_anything.obs_studio.utils.repl_skin import ReplSkin
 
     global _repl_mode
-    _repl_mode = True
-
-    skin = ReplSkin("obs_studio", version="1.0.0")
 
     if project_path:
         sess = get_session()
         proj = proj_mod.open_project(project_path)
         sess.set_project(proj, project_path)
+
+    skin = ReplSkin("obs_studio", version="1.0.1")
+    _repl_mode = True
 
     skin.print_banner()
 

@@ -739,7 +739,7 @@ Für jede Anwendung wird ein komplettes, produktionsreifes CLI-Interface erzeugt
 <td align="center"><strong>📹 OBS Studio</strong></td>
 <td>Live-Streaming & Aufnahme</td>
 <td><code>cli-anything-obs-studio</code></td>
-<td>JSON-Szenen + obs-websocket</td>
+<td>Lokale Projekt-JSON (offline)</td>
 <td align="center">✅ 153</td>
 </tr>
 <tr>

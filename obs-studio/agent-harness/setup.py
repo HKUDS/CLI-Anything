@@ -13,10 +13,10 @@ with open("cli_anything/obs_studio/README.md", "r", encoding="utf-8") as fh:
 
 setup(
     name="cli-anything-obs-studio",
-    version="1.0.0",
+    version="1.0.1",
     author="cli-anything contributors",
     author_email="",
-    description="CLI harness for OBS Studio - Create and manage streaming/recording scenes via command line",
+    description="CLI harness for OBS Studio - Edit local streaming and recording project JSON offline",
     long_description=long_description,
     long_description_content_type="text/markdown",
     url="https://github.com/HKUDS/CLI-Anything",
