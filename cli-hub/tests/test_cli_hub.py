@@ -1147,6 +1147,19 @@ class TestHarnessBackend:
         (tmp_path / "env").mkdir()
         self.env = tmp_path / "env"
 
+    @staticmethod
+    def _cmds(mock_run):
+        return [c[0][0] for c in mock_run.call_args_list]
+
+    @staticmethod
+    def _uv_runner(tool_list_stdout="", returncode=0, stderr=""):
+        """Fake subprocess.run: `uv tool list` prints a listing, the rest succeed."""
+        def run(cmd, **kwargs):
+            if cmd[1:3] == ["tool", "list"]:
+                return MagicMock(returncode=0, stdout=tool_list_stdout, stderr="")
+            return MagicMock(returncode=returncode, stdout="", stderr=stderr)
+        return run
+
     def _set_env(self, monkeypatch, pip=True, uv="/usr/bin/uv"):
         monkeypatch.setattr("cli_hub.installer._pip_available", lambda: pip)
         monkeypatch.setattr("cli_hub.installer._find_uv", lambda: uv)
@@ -1183,13 +1196,15 @@ class TestHarnessBackend:
 
     def test_install_with_uv_tool_and_record_backend(self, monkeypatch):
         self._set_env(monkeypatch, pip=False)
-        with patch("cli_hub.installer.subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
+        listing = "cli-anything-blender v1.0.0\n- cli-anything-blender\n"
+        with patch("cli_hub.installer.subprocess.run", side_effect=self._uv_runner(listing)) as mock_run:
             success, msg = install_cli("blender")
         assert success, msg
-        assert mock_run.call_args[0][0] == ["/usr/bin/uv", "tool", "install", self.SPEC]
+        assert ["/usr/bin/uv", "tool", "install", self.SPEC] in self._cmds(mock_run)
+        assert not any("pip" in cmd for cmd in self._cmds(mock_run))
         entry = _load_installed()["blender"]
         assert entry["backend"] == "uv"
+        assert entry["uv_tool"] == "cli-anything-blender"
         assert entry["strategy"] == "pip"
 
     def test_install_with_pip_records_backend(self, monkeypatch):
@@ -1198,18 +1213,44 @@ class TestHarnessBackend:
             mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
             success, _ = install_cli("blender")
         assert success
-        assert mock_run.call_args[0][0] == [sys.executable, "-m", "pip", "install", self.SPEC]
-        assert _load_installed()["blender"]["backend"] == "pip"
+        assert self._cmds(mock_run) == [[sys.executable, "-m", "pip", "install", self.SPEC]]
+        entry = _load_installed()["blender"]
+        assert entry["backend"] == "pip"
+        assert "uv_tool" not in entry
 
     def test_uninstall_uses_recorded_uv_backend(self, monkeypatch):
         self._set_env(monkeypatch, pip=True)
         _save_installed({"blender": {"version": "1.0.0", "backend": "uv"}})
-        with patch("cli_hub.installer.subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
+        with patch("cli_hub.installer.subprocess.run", side_effect=self._uv_runner()) as mock_run:
             success, _ = uninstall_cli("blender")
         assert success
-        assert mock_run.call_args[0][0] == ["/usr/bin/uv", "tool", "uninstall", "cli-anything-blender"]
+        assert self._cmds(mock_run)[-1] == ["/usr/bin/uv", "tool", "uninstall", "cli-anything-blender"]
         assert "blender" not in _load_installed()
+
+    def test_uv_uninstall_finds_tool_by_entry_point(self, monkeypatch):
+        """Distribution names can differ from cli-anything-<name> (cc-switch -> ccswitch)."""
+        self._set_env(monkeypatch, pip=False)
+        cli = {**self.HARNESS, "name": "cc-switch", "display_name": "CC Switch",
+               "entry_point": "cli-anything-ccswitch"}
+        monkeypatch.setattr("cli_hub.installer.get_cli", lambda name, **kw: cli)
+        _save_installed({"cc-switch": {"version": "1.0.0", "backend": "uv"}})
+        listing = (
+            "cli-anything-ccswitch v1.0.0 (/tools/cli-anything-ccswitch)\n"
+            "- cli-anything-ccswitch.exe (/bin/cli-anything-ccswitch.exe)\n"
+            "other-tool v2\n- other\n"
+        )
+        with patch("cli_hub.installer.subprocess.run", side_effect=self._uv_runner(listing)) as mock_run:
+            success, _ = uninstall_cli("cc-switch")
+        assert success
+        assert self._cmds(mock_run)[-1] == ["/usr/bin/uv", "tool", "uninstall", "cli-anything-ccswitch"]
+
+    def test_uv_uninstall_prefers_recorded_tool_name(self, monkeypatch):
+        self._set_env(monkeypatch, pip=False)
+        _save_installed({"blender": {"version": "1.0.0", "backend": "uv", "uv_tool": "blender-harness"}})
+        listing = "blender-harness v1\n- something-else\n"
+        with patch("cli_hub.installer.subprocess.run", side_effect=self._uv_runner(listing)) as mock_run:
+            uninstall_cli("blender")
+        assert self._cmds(mock_run)[-1] == ["/usr/bin/uv", "tool", "uninstall", "blender-harness"]
 
     def test_uninstall_uses_recorded_pip_backend_inside_uv_env(self, monkeypatch):
         self._set_env(monkeypatch, pip=True)
@@ -1218,18 +1259,19 @@ class TestHarnessBackend:
         with patch("cli_hub.installer.subprocess.run") as mock_run:
             mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
             uninstall_cli("blender")
-        assert mock_run.call_args[0][0][:3] == [sys.executable, "-m", "pip"]
+        assert self._cmds(mock_run) == [
+            [sys.executable, "-m", "pip", "uninstall", "-y", "cli-anything-blender"],
+        ]
 
     def test_update_with_uv_reinstalls(self, monkeypatch):
         self._set_env(monkeypatch, pip=False)
         _save_installed({"blender": {"version": "0.9.0", "backend": "uv"}})
-        with patch("cli_hub.installer.subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
+        with patch("cli_hub.installer.subprocess.run", side_effect=self._uv_runner()) as mock_run:
             success, _ = update_cli("blender")
         assert success
-        assert mock_run.call_args[0][0] == [
+        assert [
             "/usr/bin/uv", "tool", "install", "--force", "--reinstall", self.SPEC,
-        ]
+        ] in self._cmds(mock_run)
         assert _load_installed()["blender"]["backend"] == "uv"
 
     def test_no_pip_and_no_uv_gives_actionable_error(self, monkeypatch):
@@ -1244,10 +1286,11 @@ class TestHarnessBackend:
 
     def test_uv_tool_install_failure_propagated(self, monkeypatch):
         self._set_env(monkeypatch, pip=False)
-        with patch("cli_hub.installer.subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=2, stdout="", stderr="resolution failed")
+        runner = self._uv_runner(returncode=2, stderr="resolution failed")
+        with patch("cli_hub.installer.subprocess.run", side_effect=runner):
             success, msg = install_cli("blender")
         assert not success
+        assert "blender" not in _load_installed()
         assert "uv tool install failed" in msg
         assert "resolution failed" in msg
 

@@ -231,6 +231,45 @@ def _harness_package(cli):
     return f"cli-anything-{cli['name']}"
 
 
+def _uv_tool_list(uv):
+    """Return ``{tool_name: [executable, ...]}`` from ``uv tool list``."""
+    result = subprocess.run([uv, "tool", "list"], capture_output=True, text=True)
+    tools = {}
+    if result.returncode != 0:
+        return tools
+    current = None
+    for line in (result.stdout or "").splitlines():
+        if line.startswith("- "):
+            if current is not None:
+                exe = line[2:].split(" (", 1)[0].strip()
+                if exe.lower().endswith(".exe"):
+                    exe = exe[:-4]
+                tools[current].append(exe)
+        elif line.strip() and not line.startswith(" "):
+            current = line.split()[0]
+            tools[current] = []
+    return tools
+
+
+def _uv_tool_name(uv, cli):
+    """Return the uv tool name that provides a harness.
+
+    A harness's distribution name does not always match
+    ``cli-anything-<registry name>`` (e.g. cc-switch ships
+    ``cli-anything-ccswitch``), so prefer the name recorded at install
+    time, then the installed tool that exposes the registry entry point.
+    """
+    recorded = _load_installed().get(cli["name"], {}).get("uv_tool")
+    tools = _uv_tool_list(uv)
+    if recorded and (recorded in tools or not tools):
+        return recorded
+    entry_point = cli.get("entry_point")
+    for tool, executables in tools.items():
+        if entry_point and entry_point in executables:
+            return tool
+    return recorded or _harness_package(cli)
+
+
 def _pip_missing_message():
     return (
         f"pip is not available in {sys.executable}, and uv was not found on PATH.\n"
@@ -295,7 +334,7 @@ def _uv_tool_uninstall(cli):
     if uv is None:
         return False, _UV_INSTALL_HINT
     result = subprocess.run(
-        [uv, "tool", "uninstall", _harness_package(cli)],
+        [uv, "tool", "uninstall", _uv_tool_name(uv, cli)],
         capture_output=True, text=True
     )
     if result.returncode == 0:
@@ -449,6 +488,10 @@ def _installed_entry(cli, source, strategy, backend=None):
     }
     if backend:
         entry["backend"] = backend
+    if backend == "uv":
+        uv = _find_uv()
+        if uv is not None:
+            entry["uv_tool"] = _uv_tool_name(uv, cli)
     if cli.get("package_manager"):
         entry["package_manager"] = cli["package_manager"]
     if cli.get("npm_package"):
