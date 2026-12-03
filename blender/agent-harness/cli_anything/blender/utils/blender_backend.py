@@ -8,6 +8,7 @@ import glob
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -135,6 +136,11 @@ def _terminate_process_tree(proc: subprocess.Popen, job_handle: Optional[int]) -
             )
         except Exception:
             pass
+    elif hasattr(os, "killpg"):
+        try:
+            os.killpg(proc.pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+        except Exception:
+            pass
     try:
         proc.kill()
     except Exception:
@@ -144,12 +150,14 @@ def _terminate_process_tree(proc: subprocess.Popen, job_handle: Optional[int]) -
 def _run_subprocess(cmd: list[str], timeout: int) -> subprocess.CompletedProcess:
     """Run a command with timeout, killing the entire process tree on timeout."""
     job_handle: Optional[int] = None
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
+    popen_kwargs: dict = {
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+    }
+    if sys.platform != "win32":
+        popen_kwargs["start_new_session"] = True
+    proc = subprocess.Popen(cmd, **popen_kwargs)
     if sys.platform == "win32":
         try:
             import ctypes

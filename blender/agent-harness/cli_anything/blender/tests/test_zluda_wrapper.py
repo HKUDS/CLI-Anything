@@ -1,6 +1,7 @@
 """Tests for ZLUDA wrapper discovery, packaging, and Cycles CPU fallback."""
 
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -204,6 +205,27 @@ class TestDirectZludaAndTimeoutCleanup(unittest.TestCase):
                     text=True,
                 )
                 self.assertNotIn(str(child_pid), check.stdout)
+
+    def test_posix_uses_process_group_and_killpg_on_timeout(self) -> None:
+        """On POSIX, _run_subprocess must start a new session and killpg on timeout."""
+        fake_proc = mock.MagicMock()
+        fake_proc.pid = 42424
+        fake_proc.communicate.side_effect = [
+            subprocess.TimeoutExpired(cmd=["blender"], timeout=1),
+            ("", ""),
+        ]
+
+        with (
+            mock.patch.object(sys, "platform", "linux"),
+            mock.patch.object(subprocess, "Popen", return_value=fake_proc) as popen_mock,
+            mock.patch.object(os, "killpg", create=True) as killpg_mock,
+            mock.patch.object(signal, "SIGKILL", 9, create=True),
+        ):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                blender_backend._run_subprocess(["blender", "--version"], timeout=1)
+
+        self.assertTrue(popen_mock.call_args.kwargs.get("start_new_session"))
+        killpg_mock.assert_called_once_with(42424, 9)
 
 
 if __name__ == "__main__":
