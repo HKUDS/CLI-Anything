@@ -209,3 +209,233 @@ def test_renewal_forecast():
     assert r["auto_renew_cents"] == 1037
     assert r["unknown_tld"] == ["d.zz"]
     assert r["domains"][2]["auto_renew"] is False
+
+
+# ── CLI (Click runner, fake client) ──────────────────────────────────
+
+import json  # noqa: E402
+
+from click.testing import CliRunner  # noqa: E402
+
+from cli_anything.porkbun import porkbun_cli  # noqa: E402
+
+
+class FakeClient:
+    def __init__(self):
+        self.responses = []
+        self.calls = []
+
+    def queue(self, *bodies):
+        self.responses.extend(bodies)
+
+    def call(self, path, body=None, auth=True, idempotency_key=None):
+        self.calls.append((path, dict(body or {}), auth, idempotency_key))
+        r = self.responses.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLI_ANYTHING_PORKBUN_HOME", str(tmp_path))
+    return tmp_path
+
+
+@pytest.fixture
+def fake(monkeypatch, home):
+    client = FakeClient()
+    monkeypatch.setenv("PORKBUN_API_KEY", "pk1_sb_test")
+    monkeypatch.setenv("PORKBUN_SECRET_API_KEY", "sk1_sb_test")
+    monkeypatch.setattr(porkbun_cli, "_client_factory", lambda a, s: client)
+    return client
+
+
+def run(*args):
+    return CliRunner().invoke(porkbun_cli.cli, ["--json", *args])
+
+
+CHECK_OK = {"status": "SUCCESS", "response": {
+    "avail": "yes", "price": "9.73", "regularPrice": "11.08", "premium": "no",
+    "firstYearPromo": "yes", "minDuration": 1,
+    "additional": {"renewal": {"price": "11.08"}}}}
+QUOTE_OK = {"status": "SUCCESS", "dryRun": True, "wouldSucceed": True, "operation": "registration",
+            "domain": "x.com", "cost": 973, "costDisplay": "$9.73", "balance": 100000,
+            "sufficientFunds": True, "withinMonthlySpendLimit": True, "message": "ok"}
+ORDER_OK = {"status": "SUCCESS", "domain": "x.com", "cost": 973, "orderId": 42, "balance": 99027}
+
+
+def test_missing_keys_json_error(monkeypatch, home):
+    monkeypatch.delenv("PORKBUN_API_KEY", raising=False)
+    r = run("status")
+    assert r.exit_code == 1 and "PORKBUN_API_KEY" in json.loads(r.output)["error"]
+
+
+def test_live_key_blocked(monkeypatch, fake):
+    monkeypatch.setenv("PORKBUN_API_KEY", "pk1_live")
+    r = run("domain", "check", "x.com")
+    assert r.exit_code == 1 and "--live" in r.output and fake.calls == []
+
+
+def test_status(fake):
+    fake.queue({"status": "SUCCESS", "credentialsValid": True, "account": "u", "scopes": ["full"]})
+    out = json.loads(run("status").output)
+    assert out["mode"] == "sandbox" and out["credentials_valid"] is True
+
+
+def test_price_list_no_auth(fake):
+    fake.queue({"status": "SUCCESS", "pricing": {"com": {"registration": "9.73", "renewal": "11.08", "transfer": "9.73"}}})
+    out = json.loads(run("price", "list", "--tld", "com,io").output)
+    path, body, auth, _ = fake.calls[0]
+    assert (path, auth) == ("/pricing/get", False) and body == {"tlds": ["com", "io"]}
+    assert out["pricing"]["com"]["renewal"] == "11.08"
+
+
+def test_price_list_works_without_keys(monkeypatch, home):
+    client = FakeClient()
+    client.queue({"status": "SUCCESS", "pricing": {}})
+    monkeypatch.delenv("PORKBUN_API_KEY", raising=False)
+    monkeypatch.setattr(porkbun_cli, "_client_factory", lambda a, s: client)
+    assert run("price", "list").exit_code == 0
+
+
+def test_domain_check(fake):
+    fake.queue(CHECK_OK)
+    out = json.loads(run("domain", "check", "X.com").output)
+    assert fake.calls[0][0] == "/domain/checkDomain/x.com"
+    assert out["available"] is True and out["price_cents"] == 973
+    assert out["renewal_cents"] == 1108 and out["premium"] is False
+
+
+def test_register_dry_run_uses_server_quote(fake):
+    fake.queue(CHECK_OK, QUOTE_OK)
+    out = json.loads(run("domain", "register", "x.com", "--dry-run").output)
+    path, body, _, _ = fake.calls[1]
+    assert path == "/domain/create/x.com"
+    assert body["dryRun"] is True and body["cost"] == 973 and body["agreeToTerms"] == "yes"
+    assert out["dry_run"] is True and out["cost"] == 973 and out["cost_display"] == "9.73 USD"
+    assert len(fake.calls) == 2
+
+
+def test_register_unavailable(fake):
+    fake.queue({"status": "SUCCESS", "response": {**CHECK_OK["response"], "avail": "no"}})
+    r = run("domain", "register", "x.com", "--yes")
+    assert r.exit_code == 1 and "not available" in r.output and len(fake.calls) == 1
+
+
+def test_register_premium_refused(fake):
+    fake.queue({"status": "SUCCESS", "response": {**CHECK_OK["response"], "premium": "yes"}})
+    r = run("domain", "register", "x.com", "--yes")
+    assert r.exit_code == 1 and "premium" in r.output.lower()
+
+
+def test_register_quote_would_fail(fake):
+    fake.queue(CHECK_OK, {**QUOTE_OK, "wouldSucceed": False, "sufficientFunds": False,
+                          "message": "Insufficient funds"})
+    r = run("domain", "register", "x.com", "--yes")
+    assert r.exit_code == 1 and "Insufficient funds" in r.output and len(fake.calls) == 2
+
+
+def test_register_needs_yes(fake):
+    fake.queue(CHECK_OK, QUOTE_OK)
+    r = run("domain", "register", "x.com")
+    assert r.exit_code == 1 and "--yes" in r.output and "9.73 USD" in r.output
+    assert len(fake.calls) == 2
+
+
+def test_register_max_price(fake):
+    fake.queue(CHECK_OK, QUOTE_OK)
+    r = run("domain", "register", "x.com", "--max-price", "9.00", "--yes")
+    assert r.exit_code == 1 and "max-price" in r.output and len(fake.calls) == 2
+
+
+def test_register_success_audits(fake, home):
+    fake.queue(CHECK_OK, QUOTE_OK, ORDER_OK)
+    r = run("domain", "register", "x.com", "--yes", "--no-whois-privacy")
+    out = json.loads(r.output)
+    assert out["orderId"] == 42
+    path, body, _, key = fake.calls[2]
+    assert body == {"cost": 973, "agreeToTerms": "yes", "whoisPrivacy": False}
+    assert key.startswith("cli-")
+    entry = porkbun_cli.AuditLog(home / "audit.jsonl").read()[-1]
+    assert entry["action"] == "domain.register" and entry["cost"] == 973
+    assert entry["ok"] is True and entry["order_id"] == 42
+
+
+def test_register_failure_audited(fake, home):
+    fake.queue(CHECK_OK, QUOTE_OK, porkbun_cli.PorkbunError("boom", code="COST_MISMATCH"))
+    r = run("domain", "register", "x.com", "--yes")
+    assert r.exit_code == 1
+    entry = porkbun_cli.AuditLog(home / "audit.jsonl").read()[-1]
+    assert entry["ok"] is False and "COST_MISMATCH" in entry["error"]
+
+
+def test_register_daily_cap(fake, home):
+    (home / "config.json").write_text('{"max_order_cents": 2000, "daily_spend_cap_cents": 1500}')
+    porkbun_cli.AuditLog(home / "audit.jsonl").append(
+        {"action": "domain.renew", "mode": "sandbox", "cost": 1000, "ok": True})
+    fake.queue(CHECK_OK, QUOTE_OK)
+    r = run("domain", "register", "x.com", "--yes")
+    assert r.exit_code == 1 and "daily" in r.output and len(fake.calls) == 2
+
+
+def test_live_register_without_caps(monkeypatch, fake):
+    monkeypatch.setenv("PORKBUN_API_KEY", "pk1_live")
+    fake.queue(CHECK_OK, QUOTE_OK)
+    r = CliRunner().invoke(porkbun_cli.cli, ["--json", "--live", "domain", "register", "x.com", "--yes"])
+    assert r.exit_code == 1 and "max_order_cents" in r.output
+
+
+def test_renew_uses_renewal_price(fake):
+    fake.queue(CHECK_OK, {**QUOTE_OK, "operation": "renewal", "cost": 1108},
+               {"status": "SUCCESS", "domain": "x.com", "cost": 1108, "orderId": 7,
+                "expirationDate": "2028-01-01"})
+    out = json.loads(run("domain", "renew", "x.com", "--yes").output)
+    assert fake.calls[1][0] == "/domain/renew/x.com" and fake.calls[1][1]["cost"] == 1108
+    assert fake.calls[2][1] == {"cost": 1108}
+    assert out["expirationDate"] == "2028-01-01"
+
+
+def test_auto_renew(fake, home):
+    fake.queue({"status": "SUCCESS", "results": {"x.com": {"status": "SUCCESS"}}})
+    r = run("domain", "auto-renew", "x.com", "off")
+    assert r.exit_code == 0
+    assert fake.calls[0][:2] == ("/domain/updateAutoRenew/x.com", {"status": "off"})
+    assert porkbun_cli.AuditLog(home / "audit.jsonl").read()[-1]["action"] == "domain.auto_renew"
+
+
+def test_auto_renew_dry_run(fake):
+    out = json.loads(run("domain", "auto-renew", "x.com", "on", "--dry-run").output)
+    assert out["dry_run"] is True and fake.calls == []
+
+
+def test_domain_list_pages(fake):
+    page1 = [{"domain": f"d{i}.com"} for i in range(1000)]
+    fake.queue({"status": "SUCCESS", "domains": page1}, {"status": "SUCCESS", "domains": [{"domain": "z.com"}]})
+    out = json.loads(run("domain", "list", "--expiring-within-days", "30").output)
+    assert out["count"] == 1001
+    assert fake.calls[0][1] == {"start": 0, "expiringWithinDays": 30}
+    assert fake.calls[1][1]["start"] == 1000
+
+
+def test_report_renewals(fake):
+    fake.queue(
+        {"status": "SUCCESS", "domains": [{"domain": "a.com", "tld": "com",
+                                           "expireDate": "2000-01-01 00:00:00", "autoRenew": 1}]},
+        {"status": "SUCCESS", "pricing": {"com": {"renewal": "11.08"}}},
+    )
+    out = json.loads(run("report", "renewals", "--days", "30").output)
+    assert out["total_cents"] == 1108 and out["total_display"] == "11.08 USD"
+
+
+def test_audit_list(fake, home):
+    porkbun_cli.AuditLog(home / "audit.jsonl").append({"action": "x", "ok": True})
+    assert json.loads(run("audit", "list").output)["count"] == 1
+
+
+def test_register_requotes_when_server_cost_differs(fake):
+    first = {**QUOTE_OK, "wouldSucceed": False, "cost": 1946, "message": "COST_MISMATCH"}
+    second = {**QUOTE_OK, "cost": 1946}
+    fake.queue({"status": "SUCCESS", "response": {**CHECK_OK["response"], "minDuration": 1}}, first, second)
+    out = json.loads(run("domain", "register", "x.com", "--dry-run").output)
+    assert fake.calls[2][1]["cost"] == 1946 and out["cost"] == 1946
