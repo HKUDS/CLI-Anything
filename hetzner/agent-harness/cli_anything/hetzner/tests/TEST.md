@@ -1,0 +1,80 @@
+# TEST.md: cli-anything-hetzner
+
+## Part 1: plan
+
+| File | Count | Needs |
+|---|---|---|
+| `test_core.py` | 39 | nothing. Fake HTTP session, route-based fake client, Click `CliRunner` |
+| `test_full_e2e.py` `TestCLISubprocess` | 3 | installed `cli-anything-hetzner` |
+| `test_full_e2e.py` `TestReadOnly` | 4 | `HCLOUD_TOKEN`. Read-only real API |
+| `test_full_e2e.py` `TestSpend` | 1 | `HCLOUD_TOKEN` + `CLI_ANYTHING_HETZNER_E2E_SPEND=1`. Real server, about 0.01 EUR |
+
+### Unit coverage
+
+- `client`: auth header, GET params vs POST json, empty body, error code/status/details, non-JSON error, network error, `next_page` paging, token env.
+- `pricing`: 2/4 dp formatting, per-location price, missing location lists alternatives, fleet totals gross + net, per-server rows.
+- `guard`: budget load, create refused without budget, per-server cap, `--max-monthly`, fleet overflow, audit log, secret file 0600 in 0700 dir, path traversal in name refused.
+- `hetzner_cli`: missing token, create without budget, dry run (price, fleet before/after, body with ssh keys + labels, type lookup by name), dry run without budget shows `blocked_by` and exits 0, needs `--yes`, fleet budget overflow, `--max-monthly`, unknown type, deprecated type, bad label, success (password to file, not stdout, not audit), uniqueness error hint + audit, delete by name dry run, delete needs `--yes` then deletes, unknown name, server-type list sorted + deprecated/location filters, server list label selector, report cost (budget left, off but billed), status, location/image/ssh-key lists, audit list.
+
+### E2E scenarios
+
+- **Offline subprocess.** Help lists groups. Missing token JSON error. Bad label fails before network.
+- **Read-only, real API.** status (currency), x86 types sorted by price (prints cheapest), locations, Ubuntu image exists, report cost.
+- **Spend, real API, opt-in.** Simulates a solo dev launching a box. Cheapest x86 type + newest Ubuntu → temp budget sized to fit → dry run allowed → create `--yes` (price matches quote, root password file 0600) → list by label → delete in `finally` → audit = create, delete.
+
+## Part 2: results
+
+macOS, Python 3.14, installed command (`CLI_ANYTHING_FORCE_INSTALLED=1`), no token.
+
+```
+cli_anything/hetzner/tests/test_core.py::test_get_sends_auth_and_params PASSED
+cli_anything/hetzner/tests/test_core.py::test_post_sends_json PASSED    
+cli_anything/hetzner/tests/test_core.py::test_empty_body_ok PASSED      
+cli_anything/hetzner/tests/test_core.py::test_error_mapping PASSED      
+cli_anything/hetzner/tests/test_core.py::test_error_without_json PASSED 
+cli_anything/hetzner/tests/test_core.py::test_network_error PASSED      
+cli_anything/hetzner/tests/test_core.py::test_list_all_follows_next_page PASSED
+cli_anything/hetzner/tests/test_core.py::test_get_token PASSED          
+cli_anything/hetzner/tests/test_core.py::test_fmt PASSED                
+cli_anything/hetzner/tests/test_core.py::test_type_price PASSED         
+cli_anything/hetzner/tests/test_core.py::test_type_price_missing_location PASSED
+cli_anything/hetzner/tests/test_core.py::test_fleet_cost PASSED         
+cli_anything/hetzner/tests/test_core.py::test_budget_load PASSED        
+cli_anything/hetzner/tests/test_core.py::test_check_create_requires_budget PASSED
+cli_anything/hetzner/tests/test_core.py::test_check_create_limits PASSED
+cli_anything/hetzner/tests/test_core.py::test_audit_log PASSED          
+cli_anything/hetzner/tests/test_core.py::test_save_secret PASSED        
+cli_anything/hetzner/tests/test_core.py::test_missing_token PASSED      
+cli_anything/hetzner/tests/test_core.py::test_create_without_budget_refused PASSED
+cli_anything/hetzner/tests/test_core.py::test_create_dry_run PASSED     
+cli_anything/hetzner/tests/test_core.py::test_create_needs_yes PASSED   
+cli_anything/hetzner/tests/test_core.py::test_create_over_fleet_budget PASSED
+cli_anything/hetzner/tests/test_core.py::test_create_max_monthly_flag PASSED
+cli_anything/hetzner/tests/test_core.py::test_create_unknown_type PASSED
+cli_anything/hetzner/tests/test_core.py::test_create_deprecated_type PASSED
+cli_anything/hetzner/tests/test_core.py::test_create_bad_label PASSED   
+cli_anything/hetzner/tests/test_core.py::test_create_success_saves_password_not_stdout PASSED
+cli_anything/hetzner/tests/test_core.py::test_create_uniqueness_error_hint PASSED
+cli_anything/hetzner/tests/test_core.py::test_delete_by_name_dry_run PASSED
+cli_anything/hetzner/tests/test_core.py::test_delete_needs_yes_then_deletes PASSED
+cli_anything/hetzner/tests/test_core.py::test_delete_unknown_name PASSED
+cli_anything/hetzner/tests/test_core.py::test_server_type_list_sorted_and_filters PASSED
+cli_anything/hetzner/tests/test_core.py::test_server_list_and_label_selector PASSED
+cli_anything/hetzner/tests/test_core.py::test_report_cost PASSED        
+cli_anything/hetzner/tests/test_core.py::test_status PASSED             
+cli_anything/hetzner/tests/test_core.py::test_simple_lists PASSED       
+cli_anything/hetzner/tests/test_core.py::test_audit_list PASSED         
+cli_anything/hetzner/tests/test_core.py::test_create_dry_run_without_budget_shows_block PASSED
+cli_anything/hetzner/tests/test_core.py::test_create_dry_run_allowed_flag PASSED
+cli_anything/hetzner/tests/test_full_e2e.py::TestCLISubprocess::test_help PASSED
+cli_anything/hetzner/tests/test_full_e2e.py::TestCLISubprocess::test_missing_token PASSED
+cli_anything/hetzner/tests/test_full_e2e.py::TestCLISubprocess::test_bad_label_before_network PASSED
+cli_anything/hetzner/tests/test_full_e2e.py::TestReadOnly::test_status SKIPPED
+cli_anything/hetzner/tests/test_full_e2e.py::TestReadOnly::test_server_types_sorted SKIPPED
+cli_anything/hetzner/tests/test_full_e2e.py::TestReadOnly::test_catalog SKIPPED
+cli_anything/hetzner/tests/test_full_e2e.py::TestReadOnly::test_report_cost SKIPPED
+cli_anything/hetzner/tests/test_full_e2e.py::TestSpend::test_create_list_delete SKIPPED
+======================== 42 passed, 5 skipped in 0.62s =========================
+```
+
+Real API runs: commands in [README](../README.md#tests). Results go here once run.

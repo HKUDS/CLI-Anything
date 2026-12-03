@@ -1513,6 +1513,25 @@
           "url": "https://github.com/workcr"
         }
       ]
+    },
+    {
+      "name": "hetzner",
+      "display_name": "Hetzner Cloud",
+      "version": "1.0.0",
+      "description": "Compare, create, list and delete Hetzner Cloud servers and report fleet monthly cost. Creates need a budget config and --yes, root passwords saved to 0600 files, every write audited",
+      "requires": "HCLOUD_TOKEN",
+      "homepage": "https://www.hetzner.com/cloud",
+      "source_url": null,
+      "install_cmd": "pip install git+https://github.com/HKUDS/CLI-Anything.git#subdirectory=hetzner/agent-harness",
+      "entry_point": "cli-anything-hetzner",
+      "skill_md": "skills/cli-anything-hetzner/SKILL.md",
+      "category": "devops",
+      "contributors": [
+        {
+          "name": "SaitamaCoderVN",
+          "url": "https://github.com/SaitamaCoderVN"
+        }
+      ]
     }
   ]
 }
