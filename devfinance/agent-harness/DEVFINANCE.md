@@ -1,0 +1,102 @@
+# Devfinance harness: SOP
+
+## What it wraps
+
+No single API. It reads other cli-anything harnesses through their `--json` output and adds them up:
+
+| Source | Command it runs | Gives |
+|---|---|---|
+| stripe (#792) | `cli-anything-stripe --json report mrr` | revenue: MRR per currency, minor units |
+| hetzner (#794) | `cli-anything-hetzner --json report cost` | spend: monthly price per server, off-but-billed list |
+| porkbun (#793) | `cli-anything-porkbun --json report renewals --days 365` | spend: yearly renewal per domain |
+| firefly-iii | `cli-anything-firefly-iii --json transactions create ...` | write target for `ledger sync` |
+
+Phase 3a of [HKUDS/CLI-Anything#791](https://github.com/HKUDS/CLI-Anything/issues/791). AWS, OpenAI, GitHub and Vercel billing come in 3b and 3c.
+
+## Why subprocess, not import
+
+Each harness is its own pip package. Importing one from another would tie versions together and break when one isn't installed. The JSON each prints is the contract. Missing CLI → that source fails with a `pip install` line, the other sources still run.
+
+`run_cli` calls `[abs_path, "--json", *args]`, no shell, 120 s timeout. Non-zero exit → reads `error` from the JSON on stdout, else the last stderr line.
+
+## Data model
+
+Every source returns `Line(source, kind, month, item, amount, currency, estimate)`.
+
+- `kind`: `revenue` or `spend`.
+- `amount`: `Decimal`, major units. Output as strings, 2 dp. No floats anywhere.
+- `estimate`: true for every 3a source. MRR is list price, Hetzner monthly price is an upper bound, domain cost is renewal / 12.
+
+## History
+
+Stripe, Hetzner and Porkbun only answer "what is it now". So `pull` saves a snapshot file per run:
+
+```
+~/.cli-anything-devfinance/snapshots/2026-12-03T10-00-00Z.json
+{"taken_at", "month", "lines": [...], "errors": {"porkbun": "..."}}
+```
+
+`report burn --months N` takes the latest snapshot of each month and averages the last N months that have one. Run `pull` once a month (cron) and history builds up.
+
+## Currencies
+
+Never converted without a rate you set. Config:
+
+```json
+{
+  "base_currency": "USD",
+  "fx": {"EUR": "1.08"},
+  "cash": {"amount": "12000", "currency": "USD"},
+  "sources": ["stripe", "hetzner", "porkbun"]
+}
+```
+
+`fx[EUR] = 1.08` means 1 EUR = 1.08 USD. Totals per currency are always shown. Base-currency totals (`net_base`, runway) are `null` when a rate is missing, and `missing_fx` names the currency. No guessed rate, no FX API call.
+
+## Runway
+
+`runway months = cash_base / -avg_net_base`, 1 dp. Net ≥ 0 → `status: profitable`, `months: null`. Output carries a note: estimate from list prices, not financial advice.
+
+## find unused
+
+Live calls, not snapshot:
+
+- Hetzner: servers powered off but still billed.
+- Porkbun: domains with auto-renew on that renew within 60 days. Not proof they're unused, just the last cheap moment to decide.
+
+## ledger sync
+
+Writes one Firefly III withdrawal per spend line of a month:
+
+| Firefly field | Value |
+|---|---|
+| description | `<source> <item> <month>`, e.g. `hetzner server:web 2026-12` |
+| amount | line amount, 2 dp |
+| date | `<month>-01` |
+| source account | `--firefly-account` |
+| category | `devfinance:<source>` |
+| tags | `cli-anything-devfinance,<source>` |
+| notes | `estimate` when the line is one |
+
+Only lines in one currency per run (`--currency`, default base), because a Firefly account has one currency.
+
+Guards, same as the other money harnesses: `--dry-run` shows the plan and calls nothing. Without `--yes` → refused. Every create attempt → `audit.jsonl` row (`created`, `duplicate`, `failed`).
+
+Re-runs: the Firefly harness sends `error_if_duplicate_hash: true`, so Firefly rejects an identical transaction. Devfinance counts that as `skipped_duplicate`, not a failure. Any other failure → listed in `failed`, exit 1.
+
+## Files
+
+```
+~/.cli-anything-devfinance/        (CLI_ANYTHING_DEVFINANCE_HOME overrides)
+  config.json
+  snapshots/*.json
+  audit.jsonl
+```
+
+No keys stored here. Each sibling reads its own key from its own env var.
+
+## Limits
+
+- 3a numbers are estimates. Real billed amounts arrive with 3b/3c sources.
+- Burn needs snapshots from past months. First run = one month of data.
+- Not tax, accounting or investment advice.
