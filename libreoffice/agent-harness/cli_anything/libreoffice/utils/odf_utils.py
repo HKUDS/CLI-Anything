@@ -34,6 +34,7 @@ ODF_NS = {
     "manifest": "urn:oasis:names:tc:opendocument:xmlns:manifest:1.0",
     "number": "urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0",
     "xlink": "http://www.w3.org/1999/xlink",
+    "of": "urn:oasis:names:tc:opendocument:xmlns:of:1.2",
 }
 
 # MIME types for ODF document types
@@ -85,7 +86,15 @@ def create_content_xml(doc_type: str, project: Dict[str, Any]) -> str:
     elif doc_type == "impress":
         _build_impress_content(root, auto_styles, project)
 
-    return _xml_to_string(root)
+    xml = _xml_to_string(root)
+    # Formulas live in an attribute *value* ("of:=B2*C2"), so ElementTree never
+    # emits the declaration for that prefix; without it LibreOffice cannot parse
+    # table:formula and shows "Err:510" instead of the result.
+    if "of:=" in xml and "xmlns:of=" not in xml:
+        xml = xml.replace("<office:document-content ",
+                          '<office:document-content xmlns:of="%s" '
+                          % ODF_NS["of"], 1)
+    return xml
 
 
 def _build_writer_content(root: ET.Element, auto_styles: ET.Element,
@@ -112,6 +121,8 @@ def _build_writer_content(root: ET.Element, auto_styles: ET.Element,
             _add_page_break_element(text_elem, auto_styles, style_counter)
         elif item_type == "image_ref":
             _add_image_ref_element(text_elem, auto_styles, item, style_counter)
+        elif item_type == "image":
+            _add_writer_image_element(text_elem, auto_styles, item, style_counter)
 
 
 def _add_heading_element(parent: ET.Element, auto_styles: ET.Element,
@@ -215,15 +226,59 @@ def _add_table_element(parent: ET.Element, auto_styles: ET.Element,
     cols = item.get("cols", 0)
     rows_data = item.get("data", [])
 
+    # Table style (alignment + spacing) and a shared bordered column style so
+    # the grid is actually visible once exported/rendered.
+    tbl_style_name = f"{table_name}_tbl"
+    tbl_style = ET.SubElement(auto_styles, _ns("style", "style"))
+    tbl_style.set(_nsattr("style", "name"), tbl_style_name)
+    tbl_style.set(_nsattr("style", "family"), "table")
+    tbl_props = ET.SubElement(tbl_style, _ns("style", "table-properties"))
+    tbl_props.set(_nsattr("table", "align"), "margins")
+    tbl_props.set(_nsattr("fo", "margin-bottom"), "0.25cm")
+    table.set(_nsattr("table", "style-name"), tbl_style_name)
+
+    col_style_name = f"{table_name}_col"
+    col_style = ET.SubElement(auto_styles, _ns("style", "style"))
+    col_style.set(_nsattr("style", "name"), col_style_name)
+    col_style.set(_nsattr("style", "family"), "table-column")
+    col_props = ET.SubElement(col_style, _ns("style", "table-column-properties"))
+    col_props.set(_nsattr("style", "column-width"), "%.2fcm" % (16.0 / max(cols, 1)))
+
+    # Cell styles carry the visible grid (LibreOffice ignores table-column
+    # borders), plus a shaded bold header row.
+    cell_style_name = f"{table_name}_cell"
+    cell_style = ET.SubElement(auto_styles, _ns("style", "style"))
+    cell_style.set(_nsattr("style", "name"), cell_style_name)
+    cell_style.set(_nsattr("style", "family"), "table-cell")
+    cell_props = ET.SubElement(cell_style, _ns("style", "table-cell-properties"))
+    cell_props.set(_nsattr("fo", "border"), "0.5pt solid #808080")
+    cell_props.set(_nsattr("fo", "padding"), "0.12cm")
+    cell_props.set(_nsattr("style", "vertical-align"), "middle")
+
+    hdr_style_name = f"{table_name}_hdr"
+    hdr_style = ET.SubElement(auto_styles, _ns("style", "style"))
+    hdr_style.set(_nsattr("style", "name"), hdr_style_name)
+    hdr_style.set(_nsattr("style", "family"), "table-cell")
+    hdr_props = ET.SubElement(hdr_style, _ns("style", "table-cell-properties"))
+    hdr_props.set(_nsattr("fo", "border"), "0.5pt solid #808080")
+    hdr_props.set(_nsattr("fo", "padding"), "0.12cm")
+    hdr_props.set(_nsattr("fo", "background-color"), "#EEF2F7")
+    hdr_props.set(_nsattr("style", "vertical-align"), "middle")
+    hdr_text = ET.SubElement(hdr_style, _ns("style", "text-properties"))
+    hdr_text.set(_nsattr("fo", "font-weight"), "bold")
+
     # Columns
     for c in range(cols):
         col = ET.SubElement(table, _ns("table", "table-column"))
+        col.set(_nsattr("table", "style-name"), col_style_name)
 
     # Rows
-    for row_data in rows_data:
+    for row_index, row_data in enumerate(rows_data):
         row = ET.SubElement(table, _ns("table", "table-row"))
+        style_name = hdr_style_name if row_index == 0 else cell_style_name
         for cell_value in row_data:
             cell = ET.SubElement(row, _ns("table", "table-cell"))
+            cell.set(_nsattr("table", "style-name"), style_name)
             para = ET.SubElement(cell, _ns("text", "p"))
             para.text = str(cell_value)
 
@@ -255,6 +310,32 @@ def _add_image_ref_element(parent: ET.Element, auto_styles: ET.Element,
     frame.set(_nsattr("svg", "height"), item.get("height", "10cm"))
     image = ET.SubElement(frame, _ns("draw", "image"))
     image.set(_nsattr("xlink", "href"), item.get("path", ""))
+    image.set(_nsattr("xlink", "type"), "simple")
+    image.set(_nsattr("xlink", "show"), "embed")
+    image.set(_nsattr("xlink", "actuate"), "onLoad")
+
+
+def _add_writer_image_element(parent: ET.Element, auto_styles: ET.Element,
+                              item: Dict, style_counter: list) -> None:
+    """Add an embedded image as an as-character anchored frame."""
+    style_counter[0] += 1
+    name = f"IMG_{style_counter[0]}"
+    style_el = ET.SubElement(auto_styles, _ns("style", "style"))
+    style_el.set(_nsattr("style", "name"), name)
+    style_el.set(_nsattr("style", "family"), "graphic")
+    props = ET.SubElement(style_el, _ns("style", "graphic-properties"))
+    props.set(_nsattr("draw", "fill"), "none")
+    props.set(_nsattr("draw", "stroke"), "none")
+
+    para = ET.SubElement(parent, _ns("text", "p"))
+    frame = ET.SubElement(para, _ns("draw", "frame"))
+    frame.set(_nsattr("draw", "style-name"), name)
+    frame.set(_nsattr("draw", "name"), f"Image{style_counter[0]}")
+    frame.set(_nsattr("text", "anchor-type"), "as-char")
+    frame.set(_nsattr("svg", "width"), str(item.get("width", "12cm")))
+    frame.set(_nsattr("svg", "height"), str(item.get("height", "8cm")))
+    image = ET.SubElement(frame, _ns("draw", "image"))
+    image.set(_nsattr("xlink", "href"), item.get("_href") or item.get("path", ""))
     image.set(_nsattr("xlink", "type"), "simple")
     image.set(_nsattr("xlink", "show"), "embed")
     image.set(_nsattr("xlink", "actuate"), "onLoad")
@@ -319,7 +400,7 @@ def _build_calc_content(root: ET.Element, auto_styles: ET.Element,
     spreadsheet = ET.SubElement(body, _ns("office", "spreadsheet"))
 
     sheets = project.get("sheets", [])
-    for sheet_data in sheets:
+    for si, sheet_data in enumerate(sheets):
         table = ET.SubElement(spreadsheet, _ns("table", "table"))
         table.set(_nsattr("table", "name"), sheet_data.get("name", "Sheet1"))
 
@@ -332,6 +413,21 @@ def _build_calc_content(root: ET.Element, auto_styles: ET.Element,
 
         # Determine the grid bounds
         max_row, max_col = _get_grid_bounds(cells)
+
+        # One table-column per column so set-col-width has something to bind to.
+        col_widths = sheet_data.get("col_widths", {}) or {}
+        default_width = sheet_data.get("default_col_width", "2.6cm")
+        for c in range(1, max_col + 1):
+            letter = _col_letter(c)
+            col_style = f"COL_{si}_{letter}"
+            style_el = ET.SubElement(auto_styles, _ns("style", "style"))
+            style_el.set(_nsattr("style", "name"), col_style)
+            style_el.set(_nsattr("style", "family"), "table-column")
+            props = ET.SubElement(style_el, _ns("style", "table-column-properties"))
+            props.set(_nsattr("style", "column-width"),
+                      str(col_widths.get(letter, default_width)))
+            col_elem = ET.SubElement(table, _ns("table", "table-column"))
+            col_elem.set(_nsattr("table", "style-name"), col_style)
 
         for r in range(1, max_row + 1):
             row_elem = ET.SubElement(table, _ns("table", "table-row"))
@@ -352,8 +448,83 @@ def _build_calc_content(root: ET.Element, auto_styles: ET.Element,
                     else:
                         cell_elem.set(_nsattr("office", "value-type"), "string")
 
+                    cell_style = _calc_cell_style(
+                        auto_styles, f"CELL_{si}_{r}_{c}",
+                        cell_data.get("style") or {})
+                    cell_elem.set(_nsattr("table", "style-name"), cell_style)
+
                     para = ET.SubElement(cell_elem, _ns("text", "p"))
                     para.text = str(cell_data.get("value", ""))
+
+
+def _calc_number_style(auto_styles: ET.Element, name: str, fmt: str) -> str:
+    """Register a number/percent/currency style and return its name."""
+    fmt = str(fmt)
+    percent = "%" in fmt
+    currency = any(sym in fmt for sym in ("\u00a5", "\uffe5", "$", "\u20ac"))
+    decimals = 0
+    if "." in fmt:
+        tail = fmt.split(".", 1)[1]
+        decimals = len("".join(ch for ch in tail if ch.isdigit()))
+    grouping = "," in fmt
+
+    if percent:
+        tag = "percentage-style"
+    elif currency:
+        tag = "currency-style"
+    else:
+        tag = "number-style"
+    style_el = ET.SubElement(auto_styles, _ns("number", tag))
+    style_el.set(_nsattr("style", "name"), name)
+    if currency:
+        symbol = next((s for s in ("\u00a5", "\uffe5", "$", "\u20ac")
+                       if s in fmt), "\u00a5")
+        sym_el = ET.SubElement(style_el, _ns("number", "currency-symbol"))
+        sym_el.text = symbol
+    num_el = ET.SubElement(style_el, _ns("number", "number"))
+    num_el.set(_nsattr("number", "decimal-places"), str(decimals))
+    if decimals:
+        num_el.set(_nsattr("number", "min-decimal-places"), str(decimals))
+    if grouping:
+        num_el.set(_nsattr("number", "grouping"), "true")
+    if percent:
+        txt = ET.SubElement(style_el, _ns("number", "text"))
+        txt.text = "%"
+    return name
+
+
+def _calc_cell_style(auto_styles: ET.Element, name: str,
+                     style: Dict[str, Any]) -> str:
+    """Register a table-cell style (grid border + optional formatting)."""
+    style_el = ET.SubElement(auto_styles, _ns("style", "style"))
+    style_el.set(_nsattr("style", "name"), name)
+    style_el.set(_nsattr("style", "family"), "table-cell")
+    if style.get("num_format"):
+        data_name = _calc_number_style(auto_styles, f"N_{name}",
+                                       style["num_format"])
+        style_el.set(_nsattr("style", "data-style-name"), data_name)
+
+    cell_props = ET.SubElement(style_el, _ns("style", "table-cell-properties"))
+    cell_props.set(_nsattr("fo", "border"),
+                   str(style.get("border", "0.5pt solid #D0D7DE")))
+    cell_props.set(_nsattr("fo", "padding"), "0.10cm")
+    if style.get("bg"):
+        cell_props.set(_nsattr("fo", "background-color"), str(style["bg"]))
+
+    text_props = ET.SubElement(style_el, _ns("style", "text-properties"))
+    if style.get("bold"):
+        text_props.set(_nsattr("fo", "font-weight"), "bold")
+    if style.get("italic"):
+        text_props.set(_nsattr("fo", "font-style"), "italic")
+    if style.get("color"):
+        text_props.set(_nsattr("fo", "color"), str(style["color"]))
+    if style.get("font_size"):
+        text_props.set(_nsattr("fo", "font-size"), str(style["font_size"]))
+
+    para_props = ET.SubElement(style_el, _ns("style", "paragraph-properties"))
+    if style.get("align"):
+        para_props.set(_nsattr("fo", "text-align"), str(style["align"]))
+    return name
 
 
 def _build_impress_content(root: ET.Element, auto_styles: ET.Element,
@@ -368,9 +539,15 @@ def _build_impress_content(root: ET.Element, auto_styles: ET.Element,
         page.set(_nsattr("draw", "name"), slide_data.get("title", f"Slide {i+1}"))
         page.set(_nsattr("draw", "master-page-name"), "Default")
 
+        title_style = _make_graphic_style(auto_styles, f"TITLE_auto{i}", 30, bold=True)
+        content_style = _make_graphic_style(auto_styles, f"CONTENT_auto{i}", 18)
+        title_para = _make_paragraph_style(auto_styles, f"PTITLE_auto{i}", 30, bold=True)
+        content_para = _make_paragraph_style(auto_styles, f"PCONTENT_auto{i}", 18)
+
         # Title text box
         if slide_data.get("title"):
             frame = ET.SubElement(page, _ns("draw", "frame"))
+            frame.set(_nsattr("draw", "style-name"), title_style)
             frame.set(_nsattr("svg", "x"), "2cm")
             frame.set(_nsattr("svg", "y"), "1cm")
             frame.set(_nsattr("svg", "width"), "22cm")
@@ -378,11 +555,13 @@ def _build_impress_content(root: ET.Element, auto_styles: ET.Element,
             frame.set(_nsattr("presentation", "class"), "title")
             tb = ET.SubElement(frame, _ns("draw", "text-box"))
             para = ET.SubElement(tb, _ns("text", "p"))
+            para.set(_nsattr("text", "style-name"), title_para)
             para.text = slide_data["title"]
 
         # Content text box
         if slide_data.get("content"):
             frame = ET.SubElement(page, _ns("draw", "frame"))
+            frame.set(_nsattr("draw", "style-name"), content_style)
             frame.set(_nsattr("svg", "x"), "2cm")
             frame.set(_nsattr("svg", "y"), "5cm")
             frame.set(_nsattr("svg", "width"), "22cm")
@@ -390,12 +569,15 @@ def _build_impress_content(root: ET.Element, auto_styles: ET.Element,
             frame.set(_nsattr("presentation", "class"), "subtitle")
             tb = ET.SubElement(frame, _ns("draw", "text-box"))
             para = ET.SubElement(tb, _ns("text", "p"))
+            para.set(_nsattr("text", "style-name"), content_para)
             para.text = slide_data["content"]
 
         # Additional elements
-        for elem in slide_data.get("elements", []):
+        for j, elem in enumerate(slide_data.get("elements", [])):
             if elem.get("type") == "text_box":
+                elem_style = _make_graphic_style(auto_styles, f"ELEM_auto{i}_{j}", 16)
                 frame = ET.SubElement(page, _ns("draw", "frame"))
+                frame.set(_nsattr("draw", "style-name"), elem_style)
                 frame.set(_nsattr("svg", "x"), elem.get("x", "2cm"))
                 frame.set(_nsattr("svg", "y"), elem.get("y", "2cm"))
                 frame.set(_nsattr("svg", "width"), elem.get("width", "10cm"))
@@ -403,6 +585,54 @@ def _build_impress_content(root: ET.Element, auto_styles: ET.Element,
                 tb = ET.SubElement(frame, _ns("draw", "text-box"))
                 para = ET.SubElement(tb, _ns("text", "p"))
                 para.text = elem.get("text", "")
+            elif elem.get("type") == "image":
+                img_style = _make_graphic_style(auto_styles, f"IMG_auto{i}_{j}", 0)
+                frame = ET.SubElement(page, _ns("draw", "frame"))
+                frame.set(_nsattr("draw", "style-name"), img_style)
+                frame.set(_nsattr("svg", "x"), elem.get("x", "2cm"))
+                frame.set(_nsattr("svg", "y"), elem.get("y", "2cm"))
+                frame.set(_nsattr("svg", "width"), elem.get("width", "10cm"))
+                frame.set(_nsattr("svg", "height"), elem.get("height", "7cm"))
+                image = ET.SubElement(frame, _ns("draw", "image"))
+                image.set(_nsattr("xlink", "href"),
+                          elem.get("_href") or elem.get("path", ""))
+                image.set(_nsattr("xlink", "type"), "simple")
+                image.set(_nsattr("xlink", "show"), "embed")
+                image.set(_nsattr("xlink", "actuate"), "onLoad")
+
+
+def _make_paragraph_style(auto_styles: ET.Element, name: str, font_size: int,
+                          bold: bool = False) -> str:
+    """Create a paragraph style so slide text gets a real size/weight."""
+    style = ET.SubElement(auto_styles, _ns("style", "style"))
+    style.set(_nsattr("style", "name"), name)
+    style.set(_nsattr("style", "family"), "paragraph")
+    para_props = ET.SubElement(style, _ns("style", "paragraph-properties"))
+    para_props.set(_nsattr("fo", "margin-bottom"), "0.2cm")
+    text_props = ET.SubElement(style, _ns("style", "text-properties"))
+    text_props.set(_nsattr("fo", "font-size"), f"{font_size}pt")
+    if bold:
+        text_props.set(_nsattr("fo", "font-weight"), "bold")
+    return name
+
+
+def _make_graphic_style(auto_styles: ET.Element, name: str, font_size: int,
+                        bold: bool = False, align: str = "left") -> str:
+    """Create a fill-less graphic style so text frames do not render as boxes."""
+    style = ET.SubElement(auto_styles, _ns("style", "style"))
+    style.set(_nsattr("style", "name"), name)
+    style.set(_nsattr("style", "family"), "graphic")
+    graphic_props = ET.SubElement(style, _ns("style", "graphic-properties"))
+    graphic_props.set(_nsattr("draw", "fill"), "none")
+    graphic_props.set(_nsattr("draw", "stroke"), "none")
+    graphic_props.set(_nsattr("draw", "textarea-vertical-align"), "top")
+    para_props = ET.SubElement(style, _ns("style", "paragraph-properties"))
+    para_props.set(_nsattr("fo", "text-align"), align)
+    text_props = ET.SubElement(style, _ns("style", "text-properties"))
+    text_props.set(_nsattr("fo", "font-size"), f"{font_size}pt")
+    if bold:
+        text_props.set(_nsattr("fo", "font-weight"), "bold")
+    return name
 
 
 def create_styles_xml(doc_type: str, project: Dict[str, Any]) -> str:
@@ -532,8 +762,45 @@ def create_meta_xml(project: Dict[str, Any]) -> str:
     return _xml_to_string(root)
 
 
-def create_manifest_xml(doc_type: str) -> str:
-    """Create META-INF/manifest.xml."""
+_IMAGE_MIME = {
+    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".gif": "image/gif", ".bmp": "image/bmp", ".tif": "image/tiff",
+    ".tiff": "image/tiff", ".webp": "image/webp", ".svg": "image/svg+xml",
+}
+
+
+def _iter_image_items(project: Dict[str, Any]):
+    """Yield every image element of a writer/impress project."""
+    for item in project.get("content", []) or []:
+        if item.get("type") == "image":
+            yield item
+    for slide in project.get("slides", []) or []:
+        for elem in slide.get("elements", []) or []:
+            if elem.get("type") == "image":
+                yield elem
+
+
+def _attach_image_assets(project: Dict[str, Any]) -> Dict[str, Any]:
+    """Copy each image into the package and return {target: (bytes, mime)}."""
+    assets: Dict[str, Any] = {}
+    n = 0
+    for item in _iter_image_items(project):
+        path = item.get("path") or ""
+        if not path or path.startswith("Pictures/"):
+            continue
+        if not os.path.isfile(path):
+            raise FileNotFoundError(f"Image not found: {path}")
+        n += 1
+        ext = os.path.splitext(path)[1].lower() or ".png"
+        target = f"Pictures/image{n}{ext}"
+        with open(path, "rb") as fh:
+            assets[target] = (fh.read(), _IMAGE_MIME.get(ext, "application/octet-stream"))
+        item["_href"] = target
+    return assets
+
+
+def create_manifest_xml(doc_type: str, assets: Optional[Dict[str, Any]] = None) -> str:
+    """Create META-INF/manifest.xml (plus one entry per embedded asset)."""
     _register_namespaces()
 
     root = ET.Element(_ns("manifest", "manifest"))
@@ -563,6 +830,11 @@ def create_manifest_xml(doc_type: str) -> str:
     entry.set(_nsattr("manifest", "full-path"), "meta.xml")
     entry.set(_nsattr("manifest", "media-type"), "text/xml")
 
+    for target, (_data, media) in sorted((assets or {}).items()):
+        entry = ET.SubElement(root, _ns("manifest", "file-entry"))
+        entry.set(_nsattr("manifest", "full-path"), target)
+        entry.set(_nsattr("manifest", "media-type"), media)
+
     return _xml_to_string(root)
 
 
@@ -573,10 +845,13 @@ def write_odf(path: str, doc_type: str, project: Dict[str, Any]) -> str:
     in the ZIP (ODF specification requirement).
     """
     mimetype = ODF_MIMETYPES.get(doc_type, ODF_MIMETYPES["writer"])
+    # Copy images into the package first: create_content_xml() then points
+    # draw:image at the in-package href instead of the local path.
+    assets = _attach_image_assets(project)
     content_xml = create_content_xml(doc_type, project)
     styles_xml = create_styles_xml(doc_type, project)
     meta_xml = create_meta_xml(project)
-    manifest_xml = create_manifest_xml(doc_type)
+    manifest_xml = create_manifest_xml(doc_type, assets)
 
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
 
@@ -591,6 +866,8 @@ def write_odf(path: str, doc_type: str, project: Dict[str, Any]) -> str:
         zf.writestr("styles.xml", styles_xml)
         zf.writestr("meta.xml", meta_xml)
         zf.writestr("META-INF/manifest.xml", manifest_xml)
+        for target, (data, _media) in sorted(assets.items()):
+            zf.writestr(target, data)
 
     return os.path.abspath(path)
 

@@ -82,6 +82,31 @@ def find_libreoffice() -> str:
     )
 
 
+def _hidden_window_kwargs() -> dict:
+    """Keep console-app children from flashing a window on Windows.
+
+    soffice.exe is a GUI binary, but it can relaunch helper processes and a
+    console-less parent can otherwise pop a console for a split second.
+    CREATE_NO_WINDOW plus SW_HIDE keeps every conversion silent.
+    """
+    if os.name != "nt":
+        return {}
+    kwargs = {}
+    try:
+        kwargs["creationflags"] = getattr(
+            subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    except Exception:
+        pass
+    try:
+        info = subprocess.STARTUPINFO()
+        info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        info.wShowWindow = 0  # SW_HIDE
+        kwargs["startupinfo"] = info
+    except Exception:
+        pass
+    return kwargs
+
+
 def get_version() -> str:
     """Get the installed LibreOffice version string."""
     lo = find_libreoffice()
@@ -89,6 +114,7 @@ def get_version() -> str:
         result = subprocess.run(
             [lo, "--headless", "--version"],
             capture_output=True, text=True, timeout=15,
+            **_hidden_window_kwargs(),
         )
         version = result.stdout.strip()
         if version:
@@ -158,6 +184,7 @@ def _convert_via_launchservices(
     ]
     return subprocess.run(
         cmd, capture_output=True, text=True, timeout=timeout,
+        **_hidden_window_kwargs(),
     )
 
 
@@ -251,6 +278,7 @@ def convert(
             capture_output=True, text=True,
             timeout=timeout,
             env=env,
+            **_hidden_window_kwargs(),
         )
 
         base = os.path.splitext(os.path.basename(input_path))[0]

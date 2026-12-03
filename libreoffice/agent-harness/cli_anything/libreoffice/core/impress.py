@@ -1,5 +1,6 @@
-"""LibreOffice CLI - Impress (presentations) module."""
+﻿"""LibreOffice CLI - Impress (presentations) module."""
 
+import os
 from typing import Dict, Any, List, Optional
 
 
@@ -100,6 +101,36 @@ def add_slide_element(
     element = {
         "type": element_type,
         "text": text,
+        "x": x,
+        "y": y,
+        "width": width,
+        "height": height,
+    }
+    slides[slide_index].setdefault("elements", []).append(element)
+    return element
+
+
+def add_image(
+    project: Dict[str, Any],
+    slide_index: int,
+    path: str,
+    x: str = "2cm",
+    y: str = "2cm",
+    width: str = "10cm",
+    height: str = "7cm",
+) -> Dict[str, Any]:
+    """Embed an image onto a slide."""
+    _ensure_impress(project)
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"Image not found: {path}")
+    slides = project["slides"]
+    if slide_index < 0 or slide_index >= len(slides):
+        raise IndexError(
+            f"Slide index {slide_index} out of range (0-{len(slides) - 1})"
+        )
+    element = {
+        "type": "image",
+        "path": path,
         "x": x,
         "y": y,
         "width": width,

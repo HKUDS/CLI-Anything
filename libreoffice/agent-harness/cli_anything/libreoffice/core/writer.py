@@ -1,5 +1,6 @@
 """LibreOffice CLI - Writer (word processor) module."""
 
+import os
 from typing import Dict, Any, List, Optional
 
 
@@ -114,6 +115,35 @@ def add_table(
         "rows": rows,
         "cols": cols,
         "data": data,
+    }
+    if position is not None:
+        if position < 0 or position > len(project["content"]):
+            raise IndexError(
+                f"Position {position} out of range "
+                f"(0-{len(project['content'])})"
+            )
+        project["content"].insert(position, item)
+    else:
+        project["content"].append(item)
+    return item
+
+
+def add_image(
+    project: Dict[str, Any],
+    path: str,
+    width: str = "12cm",
+    height: str = "8cm",
+    position: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Embed an image file into the document."""
+    _ensure_writer(project)
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"Image not found: {path}")
+    item = {
+        "type": "image",
+        "path": path,
+        "width": width,
+        "height": height,
     }
     if position is not None:
         if position < 0 or position > len(project["content"]):
