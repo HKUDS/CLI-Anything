@@ -498,3 +498,56 @@ def test_refund_custom_idempotency_key(fake):
             "--idempotency-key", "second-partial", "--yes")
     assert r.exit_code == 0, r.output
     assert fake.calls[1][3] == "second-partial"
+
+
+# ── codex review fixes ───────────────────────────────────────────────
+
+
+def test_isk_ugx_whole_units_times_100():
+    # docs.stripe.com/currencies "Special cases": 5 UGX -> amount 500, no fractions.
+    assert to_minor("5", "ugx") == 500
+    assert to_minor("5", "ISK") == 500
+    assert format_minor(500, "ugx") == "5 UGX"
+    for cur in ("isk", "ugx"):
+        with pytest.raises(ValueError, match="whole units"):
+            to_minor("5.01", cur)
+    assert to_minor("500", "jpy") == 500
+
+
+def test_spend_lock_is_exclusive(tmp_path):
+    fcntl = pytest.importorskip("fcntl")
+    from cli_anything.stripe.core.guard import spend_lock
+
+    lock = tmp_path / "spend.lock"
+    with spend_lock(lock):
+        with open(lock, "a+") as other:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(other.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with open(lock, "a+") as other:
+        fcntl.flock(other.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)  # free again
+
+
+def test_refund_cap_check_and_post_inside_lock(fake, home, monkeypatch):
+    import contextlib
+
+    events = []
+
+    @contextlib.contextmanager
+    def tracking_lock(path):
+        events.append("lock")
+        yield
+        events.append("unlock")
+
+    monkeypatch.setattr(stripe_cli, "spend_lock", tracking_lock)
+    real_read = stripe_cli.AuditLog.refunded_today
+    monkeypatch.setattr(stripe_cli.AuditLog, "refunded_today",
+                        lambda self, c, m: events.append("cap") or real_read(self, c, m))
+    fake.queue(
+        {"id": "pi_1", "amount": 1000, "amount_received": 1000, "currency": "usd"},
+        {"id": "re_1", "amount": 1000, "currency": "usd", "status": "succeeded"},
+    )
+    real_request = fake.request
+    fake.request = lambda *a, **k: events.append(a[0]) or real_request(*a, **k)
+    r = run("refund", "create", "--payment-intent", "pi_1", "--yes")
+    assert r.exit_code == 0, r.output
+    assert events == ["GET", "lock", "cap", "POST", "unlock"]

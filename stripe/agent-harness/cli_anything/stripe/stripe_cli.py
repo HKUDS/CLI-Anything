@@ -29,6 +29,7 @@ from cli_anything.stripe.core.guard import (
     check_mode,
     check_refund,
     idempotency_key,
+    spend_lock,
 )
 from cli_anything.stripe.core.money import format_minor, to_minor
 from cli_anything.stripe.core.reports import PAYING, churn, mrr
@@ -440,13 +441,14 @@ def refund_create(st, payment_intent, charge, amount, reason, idem_key, dry_run,
         params["reason"] = reason
 
     cfg = GuardConfig.load(_home() / "config.json")
-    check_refund(cfg, mode, minor, currency, _audit().refunded_today(currency, mode))
-
-    res = _write(st, "refund.create", "POST", "/v1/refunds", params,
-                 dry_run=dry_run, yes=yes, needs_yes=True, mode=mode, client=client,
-                 idem_key=idem_key,
-                 extra={"amount": minor, "currency": currency,
-                        "amount_display": format_minor(minor, currency)})
+    # Lock so a parallel refund can't read the same daily total before ours is logged.
+    with spend_lock(_home() / "spend.lock"):
+        check_refund(cfg, mode, minor, currency, _audit().refunded_today(currency, mode))
+        res = _write(st, "refund.create", "POST", "/v1/refunds", params,
+                     dry_run=dry_run, yes=yes, needs_yes=True, mode=mode, client=client,
+                     idem_key=idem_key,
+                     extra={"amount": minor, "currency": currency,
+                            "amount_display": format_minor(minor, currency)})
     if res is not None:
         _out(st, res, f"Refunded {format_minor(res.get('amount', minor), currency)} ({res['id']})")
 

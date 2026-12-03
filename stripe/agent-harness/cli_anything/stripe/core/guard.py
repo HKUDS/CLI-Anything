@@ -4,12 +4,15 @@
 - Refunds respect per-refund and per-day caps from config.json.
   In live mode a refund with no cap configured for its currency is refused.
 - Every executed write lands in an append-only JSONL audit log.
+- spend_lock() serializes cap check + API call + audit write, so two
+  commands running at once can't both pass the daily cap.
 - POSTs carry a deterministic idempotency key, so an agent that retries
   the same command on the same day does not create a second object.
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 from dataclasses import dataclass, field
@@ -130,3 +133,29 @@ class AuditLog:
             and str(r.get("currency", "")).lower() == currency.lower()
             and str(r.get("ts", "")).startswith(today)
         )
+
+
+@contextlib.contextmanager
+def spend_lock(path: Path):
+    """Exclusive lock on a file. Held across cap check, API call, audit write."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+") as fh:
+        try:
+            import fcntl
+        except ImportError:  # Windows
+            import msvcrt
+
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+            return
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)

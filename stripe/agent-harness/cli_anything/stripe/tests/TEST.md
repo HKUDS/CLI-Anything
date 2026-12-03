@@ -4,7 +4,7 @@
 
 | File | Count | Needs |
 |---|---|---|
-| `test_core.py` | 47 | nothing. Fake HTTP session, fake client, Click `CliRunner` |
+| `test_core.py` | 50 | nothing. Fake HTTP session, fake client, Click `CliRunner` |
 | `test_full_e2e.py` `TestCLISubprocess` | 5 | installed `cli-anything-stripe` (falls back to `python -m`) |
 | `test_full_e2e.py` `TestStripeTestMode` | 4 | `STRIPE_API_KEY=sk_test_...`. Skipped without it. Live keys never used |
 
@@ -32,49 +32,52 @@ cli_anything/stripe/tests/test_core.py::test_to_minor_two_decimal PASSED
 cli_anything/stripe/tests/test_core.py::test_to_minor_zero_decimal PASSED
 cli_anything/stripe/tests/test_core.py::test_to_minor_three_decimal PASSED
 cli_anything/stripe/tests/test_core.py::test_to_minor_rejects_extra_precision_and_negative PASSED
-cli_anything/stripe/tests/test_core.py::test_format_minor PASSED        
+cli_anything/stripe/tests/test_core.py::test_format_minor PASSED
 cli_anything/stripe/tests/test_core.py::test_encode_params_nested PASSED
 cli_anything/stripe/tests/test_core.py::test_request_sends_auth_and_idempotency PASSED
 cli_anything/stripe/tests/test_core.py::test_get_uses_query_params PASSED
-cli_anything/stripe/tests/test_core.py::test_request_maps_error PASSED  
-cli_anything/stripe/tests/test_core.py::test_list_all_pages PASSED      
+cli_anything/stripe/tests/test_core.py::test_request_maps_error PASSED
+cli_anything/stripe/tests/test_core.py::test_list_all_pages PASSED
 cli_anything/stripe/tests/test_core.py::test_list_all_respects_limit PASSED
-cli_anything/stripe/tests/test_core.py::test_get_api_key PASSED         
-cli_anything/stripe/tests/test_core.py::test_key_mode PASSED            
+cli_anything/stripe/tests/test_core.py::test_get_api_key PASSED
+cli_anything/stripe/tests/test_core.py::test_key_mode PASSED
 cli_anything/stripe/tests/test_core.py::test_check_mode_blocks_live_without_flag PASSED
 cli_anything/stripe/tests/test_core.py::test_check_refund_live_requires_cap PASSED
-cli_anything/stripe/tests/test_core.py::test_check_refund_caps PASSED   
-cli_anything/stripe/tests/test_core.py::test_guard_config_load PASSED   
+cli_anything/stripe/tests/test_core.py::test_check_refund_caps PASSED
+cli_anything/stripe/tests/test_core.py::test_guard_config_load PASSED
 cli_anything/stripe/tests/test_core.py::test_audit_log_roundtrip_and_daily_sum PASSED
 cli_anything/stripe/tests/test_core.py::test_idempotency_key_stable PASSED
-cli_anything/stripe/tests/test_core.py::test_monthly_amount PASSED      
+cli_anything/stripe/tests/test_core.py::test_monthly_amount PASSED
 cli_anything/stripe/tests/test_core.py::test_mrr_filters_status_and_groups_currency PASSED
 cli_anything/stripe/tests/test_core.py::test_mrr_skips_items_without_recurring_price PASSED
-cli_anything/stripe/tests/test_core.py::test_churn PASSED               
-cli_anything/stripe/tests/test_core.py::test_churn_empty PASSED         
+cli_anything/stripe/tests/test_core.py::test_churn PASSED
+cli_anything/stripe/tests/test_core.py::test_churn_empty PASSED
 cli_anything/stripe/tests/test_core.py::test_missing_key_is_json_error PASSED
-cli_anything/stripe/tests/test_core.py::test_live_key_blocked PASSED    
+cli_anything/stripe/tests/test_core.py::test_live_key_blocked PASSED
 cli_anything/stripe/tests/test_core.py::test_product_create_dry_run_sends_nothing PASSED
 cli_anything/stripe/tests/test_core.py::test_dry_run_works_without_key PASSED
 cli_anything/stripe/tests/test_core.py::test_product_create_sends_idempotency_and_audits PASSED
 cli_anything/stripe/tests/test_core.py::test_live_write_needs_yes PASSED
 cli_anything/stripe/tests/test_core.py::test_price_create_converts_amount PASSED
 cli_anything/stripe/tests/test_core.py::test_price_create_bad_amount PASSED
-cli_anything/stripe/tests/test_core.py::test_payment_link_create PASSED 
-cli_anything/stripe/tests/test_core.py::test_refund_needs_yes PASSED    
+cli_anything/stripe/tests/test_core.py::test_payment_link_create PASSED
+cli_anything/stripe/tests/test_core.py::test_refund_needs_yes PASSED
 cli_anything/stripe/tests/test_core.py::test_refund_dry_run_shows_amount PASSED
 cli_anything/stripe/tests/test_core.py::test_refund_with_yes_writes_audit PASSED
 cli_anything/stripe/tests/test_core.py::test_refund_over_cap_blocked PASSED
 cli_anything/stripe/tests/test_core.py::test_refund_requires_exactly_one_source PASSED
 cli_anything/stripe/tests/test_core.py::test_subscription_cancel_at_period_end PASSED
 cli_anything/stripe/tests/test_core.py::test_subscription_cancel_now_uses_delete_without_idem_key PASSED
-cli_anything/stripe/tests/test_core.py::test_product_list PASSED        
-cli_anything/stripe/tests/test_core.py::test_report_mrr PASSED          
-cli_anything/stripe/tests/test_core.py::test_report_churn PASSED        
-cli_anything/stripe/tests/test_core.py::test_status PASSED              
-cli_anything/stripe/tests/test_core.py::test_audit_list PASSED          
+cli_anything/stripe/tests/test_core.py::test_product_list PASSED
+cli_anything/stripe/tests/test_core.py::test_report_mrr PASSED
+cli_anything/stripe/tests/test_core.py::test_report_churn PASSED
+cli_anything/stripe/tests/test_core.py::test_status PASSED
+cli_anything/stripe/tests/test_core.py::test_audit_list PASSED
 cli_anything/stripe/tests/test_core.py::test_network_error_becomes_stripe_error PASSED
 cli_anything/stripe/tests/test_core.py::test_refund_custom_idempotency_key PASSED
+cli_anything/stripe/tests/test_core.py::test_isk_ugx_whole_units_times_100 PASSED
+cli_anything/stripe/tests/test_core.py::test_spend_lock_is_exclusive PASSED
+cli_anything/stripe/tests/test_core.py::test_refund_cap_check_and_post_inside_lock PASSED
 cli_anything/stripe/tests/test_full_e2e.py::TestCLISubprocess::test_help PASSED
 cli_anything/stripe/tests/test_full_e2e.py::TestCLISubprocess::test_dry_run_without_key PASSED
 cli_anything/stripe/tests/test_full_e2e.py::TestCLISubprocess::test_missing_key_error_is_json PASSED
@@ -84,7 +87,7 @@ cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_status SKIP
 cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_sell_flow SKIPPED
 cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_report_mrr SKIPPED
 cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_refund_unknown_payment_intent_fails_cleanly SKIPPED
-======================== 52 passed, 4 skipped in 0.24s =========================
+======================== 55 passed, 4 skipped in 0.24s =========================
 ```
 
 Test-mode run: `STRIPE_API_KEY=sk_test_... python3 -m pytest cli_anything/stripe/tests/test_full_e2e.py -v -s`. Results go here once run with a test key.
