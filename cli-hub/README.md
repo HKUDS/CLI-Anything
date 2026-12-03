@@ -80,6 +80,12 @@ Each CLI harness is a standalone Python package that wraps a real application (G
 - **JSON output**: `cli-anything-gimp --json project list` for machine-readable output
 - **Undo/redo**: Stateful project management with full operation history
 
+### Install backend: pip or uv
+
+Python harnesses are installed with `pip` into the interpreter running `cli-hub`. When `cli-hub` itself runs from a `uv tool` environment (`uv tool install cli-anything-hub`), or its interpreter has no `pip`, harnesses are installed with `uv tool install` instead, so each one gets its own environment and its `cli-anything-*` command lands on your `PATH`.
+
+The backend used is recorded in `~/.cli-hub/installed.json`, and `cli-hub update` / `cli-hub uninstall` reuse it. To choose explicitly, set `CLI_HUB_INSTALL_BACKEND=pip` or `CLI_HUB_INSTALL_BACKEND=uv`.
+
 ## For AI agents
 
 cli-hub is designed to be agent-friendly. AI coding agents can:
