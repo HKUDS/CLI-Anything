@@ -232,3 +232,195 @@ def test_snapshots_roundtrip(tmp_path):
     latest = latest_per_month(snaps)
     assert list(latest) == ["2026-11", "2026-12"]
     assert latest["2026-12"]["lines"][0]["amount"] == "2"
+
+
+# ── CLI (Click runner, fake sibling CLIs) ────────────────────────────
+
+import json  # noqa: E402
+
+from click.testing import CliRunner  # noqa: E402
+
+from cli_anything.devfinance import devfinance_cli  # noqa: E402
+
+STRIPE_OUT = {"mrr": {"usd": 150000}}
+HETZNER_OUT = {"currency": "EUR",
+               "servers": [{"id": 1, "name": "web", "status": "running", "monthly_gross": "4.51"},
+                           {"id": 2, "name": "old", "status": "off", "monthly_gross": "4.51"}],
+               "off_but_billed": [{"id": 2, "name": "old", "monthly_gross": "4.51"}]}
+PORKBUN_OUT = {"domains": [{"domain": "a.com", "expireDate": "2026-12-20", "auto_renew": True,
+                            "renewal_cents": 1200}]}
+ALL_OUT = {
+    ("cli-anything-stripe", ("report", "mrr")): STRIPE_OUT,
+    ("cli-anything-hetzner", ("report", "cost")): HETZNER_OUT,
+    ("cli-anything-porkbun", ("report", "renewals", "--days", "365")): PORKBUN_OUT,
+}
+NOW = datetime(2026, 12, 3, 10, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLI_ANYTHING_DEVFINANCE_HOME", str(tmp_path))
+    monkeypatch.setattr(devfinance_cli, "_now", lambda: NOW)
+    return tmp_path
+
+
+def use(monkeypatch, outputs):
+    run = fake_run(outputs)
+    monkeypatch.setattr(devfinance_cli, "_run", run)
+    return run
+
+
+def cli(*args):
+    return CliRunner().invoke(devfinance_cli.cli, ["--json", *args])
+
+
+def write_config(home, **kw):
+    (home / "config.json").write_text(json.dumps(kw))
+
+
+def test_sources(monkeypatch, home):
+    monkeypatch.setattr(devfinance_cli, "_which", lambda exe: "/bin/x" if "stripe" in exe else None)
+    out = json.loads(cli("sources").output)["data"]
+    by = {r["name"]: r for r in out}
+    assert by["stripe"]["installed"] is True and by["hetzner"]["installed"] is False
+    assert by["stripe"]["enabled"] is True and "pip install" in by["hetzner"]["install"]
+
+
+def test_pull_saves_snapshot_and_keeps_errors(monkeypatch, home):
+    outputs = dict(ALL_OUT)
+    outputs[("cli-anything-porkbun", ("report", "renewals", "--days", "365"))] = SourceError(
+        "cli-anything-porkbun", "not installed")
+    use(monkeypatch, outputs)
+    r = cli("pull")
+    assert r.exit_code == 0, r.output
+    out = json.loads(r.output)
+    assert out["month"] == "2026-12" and out["lines"] == 3
+    assert out["by_source"] == {"stripe": 1, "hetzner": 2}
+    assert "not installed" in out["errors"]["porkbun"]
+    assert (home / "snapshots" / "2026-12-03T10-00-00Z.json").is_file()
+
+
+def test_pull_only_selected_source(monkeypatch, home):
+    run = use(monkeypatch, ALL_OUT)
+    out = json.loads(cli("pull", "--source", "stripe").output)
+    assert out["by_source"] == {"stripe": 1} and [c[0] for c in run.calls] == ["cli-anything-stripe"]
+
+
+def test_pull_all_fail(monkeypatch, home):
+    use(monkeypatch, {k: SourceError(k[0], "boom") for k in ALL_OUT})
+    r = cli("pull")
+    assert r.exit_code == 1 and "No source" in json.loads(r.output)["error"]
+    assert not (home / "snapshots").exists()
+
+
+def test_report_month_needs_pull(home):
+    r = cli("report", "month")
+    assert r.exit_code == 1 and "pull" in json.loads(r.output)["error"]
+
+
+def test_report_month(monkeypatch, home):
+    write_config(home, fx={"EUR": "1.10"})
+    use(monkeypatch, ALL_OUT)
+    cli("pull")
+    out = json.loads(cli("report", "month").output)
+    # 1500 - (9.02 EUR * 1.10 + 1.00 USD) = 1489.08
+    assert out["month"] == "2026-12" and out["net_base"] == "1489.08" and out["estimate"] is True
+
+
+def test_report_runway_needs_cash(monkeypatch, home):
+    use(monkeypatch, ALL_OUT)
+    cli("pull")
+    r = cli("report", "runway")
+    assert r.exit_code == 1 and "cash" in json.loads(r.output)["error"]
+
+
+def test_report_runway_burning(monkeypatch, home):
+    write_config(home, fx={"EUR": "1.00"}, cash={"amount": "100", "currency": "USD"})
+    use(monkeypatch, {**ALL_OUT, ("cli-anything-stripe", ("report", "mrr")): {"mrr": {}}})
+    cli("pull")
+    out = json.loads(cli("report", "runway").output)
+    # spend 9.02 + 1.00 = 10.02/month, cash 100 -> 10.0 months
+    assert out["status"] == "burning" and out["months"] == "10.0" and out["cash_base"] == "100.00"
+
+
+def test_report_runway_missing_fx(monkeypatch, home):
+    write_config(home, cash={"amount": "100", "currency": "USD"})
+    use(monkeypatch, ALL_OUT)
+    cli("pull")
+    out = json.loads(cli("report", "runway").output)
+    assert out["months"] is None and out["missing_fx"] == ["EUR"]
+
+
+def test_report_burn(monkeypatch, home):
+    write_config(home, fx={"EUR": "1.10"})
+    use(monkeypatch, ALL_OUT)
+    cli("pull")
+    out = json.loads(cli("report", "burn", "--months", "3").output)
+    assert out["months_used"] == ["2026-12"] and out["avg_net_base"] == "1489.08"
+
+
+def test_find_unused(monkeypatch, home):
+    use(monkeypatch, {**ALL_OUT, ("cli-anything-hetzner", ("report", "cost")): SourceError("h", "no token")})
+    out = json.loads(cli("find", "unused").output)
+    assert [r["item"] for r in out["data"]] == ["domain:a.com"]
+    assert "no token" in out["errors"]["hetzner"]
+
+
+def test_ledger_sync_dry_run_and_needs_yes(monkeypatch, home):
+    run = use(monkeypatch, ALL_OUT)
+    cli("pull")
+    n = len(run.calls)
+    out = json.loads(cli("ledger", "sync", "--firefly-account", "3", "--dry-run").output)
+    assert out["dry_run"] is True and out["count"] == 1
+    assert out["planned"][0]["description"] == "porkbun domain:a.com 2026-12"
+    r = cli("ledger", "sync", "--firefly-account", "3")
+    assert r.exit_code == 1 and "--yes" in r.output
+    assert len(run.calls) == n
+
+
+def test_ledger_sync_currency_filter(monkeypatch, home):
+    use(monkeypatch, ALL_OUT)
+    cli("pull")
+    out = json.loads(cli("ledger", "sync", "--firefly-account", "3", "--currency", "EUR", "--dry-run").output)
+    assert out["count"] == 2 and {p["amount"] for p in out["planned"]} == {"4.51"}
+
+
+def test_ledger_sync_yes(monkeypatch, home):
+    ff = "cli-anything-firefly-iii"
+    base = ["transactions", "create", "--source-account", "3", "--type", "withdrawal", "--date", "2026-12-01"]
+    web = (ff, tuple(base + ["--description", "hetzner server:web 2026-12", "--amount", "4.51",
+                             "--category", "devfinance:hetzner", "--tags", "cli-anything-devfinance,hetzner",
+                             "--notes", "estimate"]))
+    old = (ff, tuple(base + ["--description", "hetzner server:old 2026-12", "--amount", "4.51",
+                             "--category", "devfinance:hetzner", "--tags", "cli-anything-devfinance,hetzner",
+                             "--notes", "estimate"]))
+    run = use(monkeypatch, {**ALL_OUT, web: {"data": {"id": "1"}},
+                            old: SourceError(ff, "Request parameter error: Duplicate of transaction #9.")})
+    cli("pull")
+    r = cli("ledger", "sync", "--firefly-account", "3", "--currency", "EUR", "--yes")
+    assert r.exit_code == 0, r.output
+    out = json.loads(r.output)
+    assert out["created"] == 1 and out["skipped_duplicate"] == 1 and out["failed"] == []
+    assert run.calls[-2] == (web[0], list(web[1]))
+    log = [json.loads(x) for x in (home / "audit.jsonl").read_text().splitlines()]
+    assert [e["result"] for e in log] == ["created", "duplicate"]
+
+
+def test_ledger_sync_failure_exit_1(monkeypatch, home):
+    ff = "cli-anything-firefly-iii"
+    use(monkeypatch, ALL_OUT)
+    cli("pull")
+
+    def run(exe, args):
+        if exe == ff:
+            raise SourceError(ff, "FIREFLY_III_BASE_URL and FIREFLY_III_PAT are required")
+        return ALL_OUT[(exe, tuple(args))]
+
+    monkeypatch.setattr(devfinance_cli, "_run", run)
+    r = cli("ledger", "sync", "--firefly-account", "3", "--yes")
+    assert r.exit_code == 1
+    assert "FIREFLY_III" in json.loads(r.output)["failed"][0]["error"]
+
+
+def test_audit_list(home):
+    assert json.loads(cli("audit", "list").output)["count"] == 0
