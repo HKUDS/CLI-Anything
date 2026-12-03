@@ -211,3 +211,60 @@ def test_idempotency_key_stable():
     assert a != idempotency_key("POST", "/v1/refunds", {"charge": "ch_2"}, "2026-12-03")
     assert a != idempotency_key("POST", "/v1/refunds", {"charge": "ch_1"}, "2026-12-04")
     assert a.startswith("cli-")
+
+
+# ── reports ──────────────────────────────────────────────────────────
+
+from cli_anything.stripe.core.reports import churn, monthly_amount, mrr  # noqa: E402
+
+
+def _sub(status, amount, interval="month", count=1, qty=1, cur="usd", canceled_at=None):
+    return {
+        "status": status,
+        "canceled_at": canceled_at,
+        "items": {"data": [{
+            "quantity": qty,
+            "price": {"unit_amount": amount, "currency": cur,
+                      "recurring": {"interval": interval, "interval_count": count}},
+        }]},
+    }
+
+
+def test_monthly_amount():
+    assert monthly_amount(12000, 1, "year", 1) == 1000
+    assert monthly_amount(1000, 2, "month", 3) == pytest.approx(666.67, 0.01)
+    assert monthly_amount(100, 1, "week", 1) == pytest.approx(433.33, 0.01)
+    assert monthly_amount(10, 1, "day", 1) == pytest.approx(304.17, 0.01)
+
+
+def test_mrr_filters_status_and_groups_currency():
+    subs = [
+        _sub("active", 1000),
+        _sub("past_due", 500),
+        _sub("trialing", 9999),
+        _sub("canceled", 9999),
+        _sub("active", 12000, "year", cur="eur"),
+    ]
+    assert mrr(subs) == {"usd": 1500, "eur": 1000}
+
+
+def test_mrr_skips_items_without_recurring_price():
+    s = _sub("active", 1000)
+    s["items"]["data"].append({"quantity": 1, "price": {"unit_amount": 500, "currency": "usd", "recurring": None}})
+    assert mrr([s]) == {"usd": 1000}
+
+
+def test_churn():
+    canceled = [
+        _sub("canceled", 1000, canceled_at=200),
+        _sub("canceled", 1000, canceled_at=50),
+    ]
+    r = churn(canceled, active_count=8, since_ts=100)
+    assert r["canceled"] == 1
+    assert r["active"] == 8
+    assert r["rate"] == pytest.approx(1 / 9)
+    assert r["lost_mrr"] == {"usd": 1000}
+
+
+def test_churn_empty():
+    assert churn([], active_count=0, since_ts=0)["rate"] == 0
