@@ -489,3 +489,48 @@ def test_whois_privacy_sent_as_boolean(fake):
     fake.queue(CHECK_OK, QUOTE_OK, ORDER_OK)
     run("domain", "register", "x.com", "--yes")
     assert fake.calls[2][1]["whoisPrivacy"] is True
+
+
+# ── codex review round 2 ─────────────────────────────────────────────
+
+
+def test_live_dry_run_without_caps_still_quotes(fake, monkeypatch):
+    monkeypatch.setenv("PORKBUN_API_KEY", "pk1_live")
+    fake.queue(CHECK_OK, QUOTE_OK)
+    r = CliRunner().invoke(porkbun_cli.cli, ["--json", "--live", "domain", "register", "x.com", "--dry-run"])
+    assert r.exit_code == 0, r.output
+    out = json.loads(r.output)
+    assert out["cost"] == 973 and out["allowed"] is False and "daily_spend_cap_cents" in out["blocked_by"]
+
+
+def test_live_buy_without_caps_refused(fake, monkeypatch):
+    monkeypatch.setenv("PORKBUN_API_KEY", "pk1_live")
+    fake.queue(CHECK_OK, QUOTE_OK)
+    r = CliRunner().invoke(porkbun_cli.cli, ["--json", "--live", "domain", "register", "x.com", "--yes"])
+    assert r.exit_code == 1 and "daily_spend_cap_cents" in r.output and len(fake.calls) == 2
+
+
+def test_network_error_purchase_counts_as_unknown(fake, home):
+    fake.queue(CHECK_OK, QUOTE_OK, porkbun_cli.PorkbunError("Could not reach Porkbun", code="NETWORK"))
+    run("domain", "register", "x.com", "--yes")
+    log = porkbun_cli.AuditLog(home / "audit.jsonl")
+    e = log.read()[-1]
+    assert e["outcome"] == "unknown" and e["idempotency_key"].startswith("cli-")
+    assert log.spent_today("sandbox") == 973
+
+
+def test_4xx_purchase_counts_as_failed(fake, home):
+    fake.queue(CHECK_OK, QUOTE_OK, porkbun_cli.PorkbunError("bad", code="COST_MISMATCH", http_status=400))
+    run("domain", "register", "x.com", "--yes")
+    log = porkbun_cli.AuditLog(home / "audit.jsonl")
+    assert log.read()[-1]["outcome"] == "failed" and log.spent_today("sandbox") == 0
+
+
+def test_spent_today_settles_unknown_and_dedups_orders(tmp_path):
+    log = porkbun_cli.AuditLog(tmp_path / "a.jsonl")
+    base = {"action": "domain.register", "mode": "live", "cost": 1000}
+    log.append({**base, "ok": False, "outcome": "unknown", "idempotency_key": "k1"})
+    assert log.spent_today("live") == 1000
+    log.append({**base, "ok": True, "order_id": 7, "idempotency_key": "k1"})
+    log.append({**base, "ok": True, "order_id": 7, "idempotency_key": "k1"})  # replay
+    assert log.spent_today("live") == 1000

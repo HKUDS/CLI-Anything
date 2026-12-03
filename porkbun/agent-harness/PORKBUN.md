@@ -20,11 +20,11 @@ Phase 2 (domains) of [HKUDS/CLI-Anything#791](https://github.com/HKUDS/CLI-Anyth
 2. Guess cost: register = price × minDuration, renew = renewal price.
 3. Same call with `dryRun: true`. If server cost ≠ guess, quote again with server cost. `wouldSucceed` false → stop with server `message`.
 4. `--max-price` check against quote.
-5. `check_spend`: `max_order_cents`, `daily_spend_cap_cents` from `~/.cli-anything-porkbun/config.json`. Live + cap missing → refuse. Today's spend = sum of ok register/renew in audit log.
-6. `--dry-run` → print quote, stop.
+5. `check_spend`: `max_order_cents`, `daily_spend_cap_cents` from `~/.cli-anything-porkbun/config.json`. Live + cap missing → refuse. Today's spend = ok register/renew in the audit log (once per order id) plus `unknown` outcomes not yet settled. Cap check, buy and audit run under a file lock.
+6. `--dry-run` → print quote with `allowed` + `blocked_by`, stop. Exit 0 even when caps block it, so you can see the price before setting caps.
 7. No `--yes` → refuse, show cost.
 8. Real call with quoted cost + `Idempotency-Key` (hash of path, body minus keys, UTC day).
-9. Audit line, ok or error.
+9. Audit line with the idempotency key. Error outcome: `failed` (Porkbun answered 4xx, nothing charged) or `unknown` (network error or 5xx, maybe charged). `unknown` keeps counting toward the daily cap until a retry with the same key succeeds or fails for sure.
 
 Porkbun rejects a `cost` that doesn't match its price (`COST_MISMATCH`), so a stale price can't overcharge. Step 3 avoids that error in the normal case.
 

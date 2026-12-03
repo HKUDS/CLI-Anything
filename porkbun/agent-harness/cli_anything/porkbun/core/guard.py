@@ -105,13 +105,29 @@ class AuditLog:
         return rows[-limit:] if limit else rows
 
     def spent_today(self, mode: str) -> int:
+        """Today's spend for the daily cap.
+
+        - Confirmed purchases count once per order id.
+        - Unknown outcomes (network error, 5xx) count too: Porkbun may have
+          charged. They stop counting once a row with the same idempotency
+          key is confirmed or definitely failed.
+        """
         today = _today()
-        return sum(
-            int(r.get("cost") or 0)
-            for r in self.read()
-            if r.get("action") in SPEND_ACTIONS and r.get("ok") and r.get("mode") == mode
-            and str(r.get("ts", "")).startswith(today)
-        )
+        rows = [r for r in self.read()
+                if r.get("action") in SPEND_ACTIONS and r.get("mode") == mode
+                and str(r.get("ts", "")).startswith(today)]
+        settled = {r.get("idempotency_key") for r in rows if r.get("ok") or r.get("outcome") == "failed"}
+        total, orders = 0, set()
+        for r in rows:
+            if r.get("ok"):
+                oid = r.get("order_id")
+                if oid is not None and oid in orders:
+                    continue
+                orders.add(oid)
+                total += int(r.get("cost") or 0)
+            elif r.get("outcome") == "unknown" and r.get("idempotency_key") not in settled:
+                total += int(r.get("cost") or 0)
+        return total
 
 
 @contextlib.contextmanager

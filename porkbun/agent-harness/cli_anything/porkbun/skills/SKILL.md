@@ -20,6 +20,8 @@ export PORKBUN_SECRET_API_KEY=sk1_sb_...
 
 - Put `--json` right after the command name.
 - Before any `register` or `renew`: run it with `--dry-run`, show the user `cost_display`, get a yes for that exact amount. Then run with `--yes`.
+- Dry run `allowed: false` → read `blocked_by` (usually caps missing in config). Ask the user to set caps. Don't edit them yourself.
+- A purchase that failed with a network error may still have gone through. Re-run the same command (same idempotency key) rather than changing it.
 - Pass `--max-price` with the amount the user agreed to. CLI refuses anything higher.
 - Live key → fails without `--live`. Don't add `--live` yourself. Ask.
 - `domain check` limit: 10 per 10 s. Batch ideas, don't loop fast.

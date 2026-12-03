@@ -128,19 +128,32 @@ def _purchase(st, client, mode, action: str, path: str, domain: str, body: dict,
     cfg = GuardConfig.load(_home() / "config.json")
     # Lock so a parallel purchase can't read the same daily total before ours is logged.
     with spend_lock(_home() / "spend.lock"):
-        check_spend(cfg, mode, cost, _audit().spent_today(mode))
+        try:
+            check_spend(cfg, mode, cost, _audit().spent_today(mode))
+            blocked = None
+        except GuardError as e:
+            if not dry_run:
+                raise
+            blocked = str(e)  # dry run still shows the quote, so the user can set caps
         if dry_run:
-            _out(st, summary, "Dry run. Porkbun quoted, nothing bought.")
+            _out(st, {**summary, "allowed": blocked is None, "blocked_by": blocked},
+                 "Dry run. Porkbun quoted, nothing bought.")
             return None
         if not yes:
             raise GuardError(f"{action} {domain} costs {fmt_cents(cost)}. "
                              "Re-run with --yes to buy, or --dry-run to see the quote.")
         real = {**body, "cost": cost}
-        entry = {"action": action, "mode": mode, "domain": domain, "cost": cost}
+        key = idempotency_key(path, real)
+        entry = {"action": action, "mode": mode, "domain": domain, "cost": cost, "idempotency_key": key}
         try:
-            order = client.call(path, real, idempotency_key=idempotency_key(path, real))
+            order = client.call(path, real, idempotency_key=key)
         except Exception as e:
-            _audit().append({**entry, "ok": False, "error": str(e)})
+            # Network error or 5xx: Porkbun may have charged. "unknown" keeps it
+            # in the daily cap until a retry with the same key settles it.
+            definite = (isinstance(e, PorkbunError) and e.code != "NETWORK"
+                        and e.http_status is not None and e.http_status < 500)
+            _audit().append({**entry, "ok": False, "outcome": "failed" if definite else "unknown",
+                             "error": str(e)})
             raise
         _audit().append({**entry, "ok": True, "order_id": order.get("orderId")})
         return order
