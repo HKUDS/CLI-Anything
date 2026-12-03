@@ -18,11 +18,13 @@ Si estás usando este *fork* en otro equipo con GPU AMD:
 
 1. **Descargar ZLUDA:** Obtén los binarios de ZLUDA desde su repositorio oficial en GitHub: `https://github.com/vosen/ZLUDA/releases`.
 2. **Instalar Blender 4.4** (o ajustar la ruta a tu versión instalada).
-3. **Configurar las rutas:** Edita `ZLUDA_EXE` y `BLENDER_EXE` en `blender_zluda_headless.bat` según dónde descomprimiste ZLUDA e instalaste Blender (por defecto `C:\Users\USUARIO\Downloads\zluda\zluda.exe` y `C:\Program Files\Blender Foundation\Blender 4.4\blender.exe`).
+3. **Configurar las rutas:**
+   - **Instalación desde el repositorio (editable / código fuente):** edita `ZLUDA_EXE` y `BLENDER_EXE` en `blender/zluda-local/blender_zluda_headless.bat` según dónde descomprimiste ZLUDA e instalaste Blender (por defecto `C:\Users\USUARIO\Downloads\zluda\zluda.exe` y `C:\Program Files\Blender Foundation\Blender 4.4\blender.exe`), o define esas mismas variables de entorno.
+   - **Instalación vía wheel / PyPI (`pip install cli-anything-blender`):** el paquete instalado incluye su propia copia empaquetada (`cli_anything/blender/utils/blender_zluda_headless.bat`) y no lee la carpeta del repositorio; define las variables de entorno `ZLUDA_EXE` y `BLENDER_EXE` (o `CLI_ANYTHING_BLENDER_ZLUDA_WRAPPER=<ruta_al_bat>`) para que tu configuración aplique sin editar archivos dentro de `site-packages`.
 
 ## Cómo se integra con `cli-anything-blender`
 
-1. **`utils/blender_backend.py`**: `find_blender()` detecta automáticamente `blender_zluda_headless.bat` en Windows cuando existen `zluda.exe` y `blender.exe` en las rutas configuradas (salvo que se defina `BLENDER_EXECUTABLE` o `CLI_ANYTHING_BLENDER_USE_ZLUDA=0`).
+1. **`utils/blender_backend.py`**: detecta automáticamente `zluda.exe` y `blender.exe` en Windows leyendo la configuración de `CLI_ANYTHING_BLENDER_ZLUDA_WRAPPER`, `blender/zluda-local/blender_zluda_headless.bat` o el recurso empaquetado (respetando las variables de entorno `ZLUDA_EXE` y `BLENDER_EXE`), e invoca `zluda.exe -- blender.exe ...` directamente sin intermediario `cmd.exe` (salvo que se defina `BLENDER_EXECUTABLE` o `CLI_ANYTHING_BLENDER_USE_ZLUDA=0`).
 2. **`utils/bpy_gen.py`**: Al generar scripts para `CYCLES`, configura `scene.cycles.device = 'GPU'` e intenta habilitar el dispositivo `CUDA` en las preferencias de Cycles (con respaldo a `CPU` si falla la inicialización).
 
 ## Notas importantes de ejecución (permisos y motores)
@@ -33,6 +35,9 @@ Si estás usando este *fork* en otro equipo con GPU AMD:
 
 ## Controles por variables de entorno
 
+- `ZLUDA_EXE=<ruta>`: ruta a `zluda.exe` (recomendado en instalaciones *wheel* / `pip install cli-anything-blender`; sobreescribe el valor del `.bat`).
+- `BLENDER_EXE=<ruta>`: ruta a `blender.exe` usada junto con ZLUDA (recomendado en instalaciones *wheel*; sobreescribe el valor del `.bat`).
+- `CLI_ANYTHING_BLENDER_ZLUDA_WRAPPER=<ruta>`: ruta a un archivo `.bat` externo personalizado desde el cual leer `ZLUDA_EXE` y `BLENDER_EXE`.
 - `CLI_ANYTHING_BLENDER_USE_ZLUDA=0`: desactiva el uso automático de ZLUDA y usa `blender.exe` estándar.
 - `CLI_ANYTHING_BLENDER_CYCLES_DEVICE=CPU`: fuerza Cycles en CPU en el script generado.
 - `BLENDER_EXECUTABLE=<ruta>`: fuerza un ejecutable específico de Blender.
