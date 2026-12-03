@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 from dataclasses import dataclass
@@ -111,3 +112,30 @@ class AuditLog:
             if r.get("action") in SPEND_ACTIONS and r.get("ok") and r.get("mode") == mode
             and str(r.get("ts", "")).startswith(today)
         )
+
+
+@contextlib.contextmanager
+def spend_lock(path: Path):
+    """Exclusive lock on a file. Held across cap check, API call, audit write,
+    so two purchases at once can't both pass daily_spend_cap."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+") as fh:
+        try:
+            import fcntl
+        except ImportError:  # Windows
+            import msvcrt
+
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+            return
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)

@@ -4,7 +4,7 @@
 
 | File | Count | Needs |
 |---|---|---|
-| `test_core.py` | 41 | nothing. Fake HTTP session, fake client, Click `CliRunner` |
+| `test_core.py` | 44 | nothing. Fake HTTP session, fake client, Click `CliRunner` |
 | `test_full_e2e.py` `TestCLISubprocess` | 4 | installed `cli-anything-porkbun` |
 | `test_full_e2e.py` `TestPublicPricing` | 1 | network. Real public `/pricing/get`, no keys |
 | `test_full_e2e.py` `TestSandbox` | 1 | `PORKBUN_API_KEY=pk1_sb_...` sandbox key. Skipped without it. Live keys never used |
@@ -69,15 +69,16 @@ cli_anything/porkbun/tests/test_core.py::test_domain_list_pages PASSED
 cli_anything/porkbun/tests/test_core.py::test_report_renewals PASSED
 cli_anything/porkbun/tests/test_core.py::test_audit_list PASSED
 cli_anything/porkbun/tests/test_core.py::test_register_requotes_when_server_cost_differs PASSED
+cli_anything/porkbun/tests/test_core.py::test_spend_lock_is_exclusive PASSED
+cli_anything/porkbun/tests/test_core.py::test_purchase_cap_check_buy_and_audit_inside_lock PASSED
+cli_anything/porkbun/tests/test_core.py::test_whois_privacy_sent_as_boolean PASSED
 cli_anything/porkbun/tests/test_full_e2e.py::TestCLISubprocess::test_help PASSED
 cli_anything/porkbun/tests/test_full_e2e.py::TestCLISubprocess::test_missing_keys PASSED
 cli_anything/porkbun/tests/test_full_e2e.py::TestCLISubprocess::test_live_key_refused_before_network PASSED
 cli_anything/porkbun/tests/test_full_e2e.py::TestCLISubprocess::test_auto_renew_dry_run_offline PASSED
-  .com: register 11.81 / renew 11.81 USD
-  .dev: register 8.75 / renew 12.87 USD
-PASSED
+cli_anything/porkbun/tests/test_full_e2e.py::TestPublicPricing::test_price_list_com PASSED
 cli_anything/porkbun/tests/test_full_e2e.py::TestSandbox::test_buy_flow SKIPPED
-======================== 46 passed, 1 skipped in 1.75s =========================
+======================== 49 passed, 1 skipped in 1.40s =========================
 ```
 
 Sandbox run: `PORKBUN_API_KEY=pk1_sb_... PORKBUN_SECRET_API_KEY=sk1_sb_... python3 -m pytest cli_anything/porkbun/tests/test_full_e2e.py -v -s`. Results go here once run.

@@ -28,6 +28,7 @@ from cli_anything.porkbun.core.guard import (
     GuardError,
     check_mode,
     check_spend,
+    spend_lock,
     idempotency_key,
 )
 from cli_anything.porkbun.core.money import fmt_cents, to_cents
@@ -124,22 +125,25 @@ def _purchase(st, client, mode, action: str, path: str, domain: str, body: dict,
         raise PorkbunError(f"Porkbun says {action} would fail: {quote.get('message') or 'no reason given'}")
     if max_price is not None and cost > to_cents(max_price):
         raise GuardError(f"Quote {fmt_cents(cost)} is over --max-price {fmt_cents(to_cents(max_price))}.")
-    check_spend(GuardConfig.load(_home() / "config.json"), mode, cost, _audit().spent_today(mode))
-    if dry_run:
-        _out(st, summary, "Dry run. Porkbun quoted, nothing bought.")
-        return None
-    if not yes:
-        raise GuardError(f"{action} {domain} costs {fmt_cents(cost)}. "
-                         "Re-run with --yes to buy, or --dry-run to see the quote.")
-    real = {**body, "cost": cost}
-    entry = {"action": action, "mode": mode, "domain": domain, "cost": cost}
-    try:
-        order = client.call(path, real, idempotency_key=idempotency_key(path, real))
-    except Exception as e:
-        _audit().append({**entry, "ok": False, "error": str(e)})
-        raise
-    _audit().append({**entry, "ok": True, "order_id": order.get("orderId")})
-    return order
+    cfg = GuardConfig.load(_home() / "config.json")
+    # Lock so a parallel purchase can't read the same daily total before ours is logged.
+    with spend_lock(_home() / "spend.lock"):
+        check_spend(cfg, mode, cost, _audit().spent_today(mode))
+        if dry_run:
+            _out(st, summary, "Dry run. Porkbun quoted, nothing bought.")
+            return None
+        if not yes:
+            raise GuardError(f"{action} {domain} costs {fmt_cents(cost)}. "
+                             "Re-run with --yes to buy, or --dry-run to see the quote.")
+        real = {**body, "cost": cost}
+        entry = {"action": action, "mode": mode, "domain": domain, "cost": cost}
+        try:
+            order = client.call(path, real, idempotency_key=idempotency_key(path, real))
+        except Exception as e:
+            _audit().append({**entry, "ok": False, "error": str(e)})
+            raise
+        _audit().append({**entry, "ok": True, "order_id": order.get("orderId")})
+        return order
 
 
 dry_run_opt = click.option("--dry-run", is_flag=True, help="Get Porkbun's quote, buy nothing.")

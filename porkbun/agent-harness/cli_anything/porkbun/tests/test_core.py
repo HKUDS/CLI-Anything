@@ -439,3 +439,53 @@ def test_register_requotes_when_server_cost_differs(fake):
     fake.queue({"status": "SUCCESS", "response": {**CHECK_OK["response"], "minDuration": 1}}, first, second)
     out = json.loads(run("domain", "register", "x.com", "--dry-run").output)
     assert fake.calls[2][1]["cost"] == 1946 and out["cost"] == 1946
+
+
+# ── codex review fixes ───────────────────────────────────────────────
+
+
+def test_spend_lock_is_exclusive(tmp_path):
+    fcntl = pytest.importorskip("fcntl")
+    from cli_anything.porkbun.core.guard import spend_lock
+
+    lock = tmp_path / "spend.lock"
+    with spend_lock(lock):
+        with open(lock, "a+") as other:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(other.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with open(lock, "a+") as other:
+        fcntl.flock(other.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def test_purchase_cap_check_buy_and_audit_inside_lock(fake, home, monkeypatch):
+    import contextlib
+
+    events = []
+
+    @contextlib.contextmanager
+    def tracking_lock(path):
+        events.append("lock")
+        yield
+        events.append("unlock")
+
+    monkeypatch.setattr(porkbun_cli, "spend_lock", tracking_lock)
+    real_spent = porkbun_cli.AuditLog.spent_today
+    monkeypatch.setattr(porkbun_cli.AuditLog, "spent_today",
+                        lambda self, m: events.append("cap") or real_spent(self, m))
+    real_append = porkbun_cli.AuditLog.append
+    monkeypatch.setattr(porkbun_cli.AuditLog, "append",
+                        lambda self, e: events.append("audit") or real_append(self, e))
+    fake.queue(CHECK_OK, QUOTE_OK, ORDER_OK)
+    real_call = fake.call
+    fake.call = lambda path, body=None, **k: events.append(
+        "buy" if body and not body.get("dryRun") and "create" in path else "net") or real_call(path, body, **k)
+    r = run("domain", "register", "x.com", "--yes")
+    assert r.exit_code == 0, r.output
+    assert events == ["net", "net", "lock", "cap", "buy", "audit", "unlock"]
+
+
+def test_whois_privacy_sent_as_boolean(fake):
+    # Porkbun OpenAPI CreateDomainRequest: whoisPrivacy {"type": "boolean"}.
+    fake.queue(CHECK_OK, QUOTE_OK, ORDER_OK)
+    run("domain", "register", "x.com", "--yes")
+    assert fake.calls[2][1]["whoisPrivacy"] is True
