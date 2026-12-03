@@ -138,6 +138,52 @@ def set_cell(
     return {"ref": ref, "sheet": sheet, **cell_data}
 
 
+def format_cell(
+    project: Dict[str, Any],
+    ref: str,
+    sheet: int = 0,
+    bold: bool = False,
+    italic: bool = False,
+    color: Optional[str] = None,
+    bg: Optional[str] = None,
+    align: Optional[str] = None,
+    num_format: Optional[str] = None,
+    font_size: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Apply display formatting to one cell (value is kept as-is)."""
+    _ensure_calc(project)
+    ref = _validate_cell_ref(ref)
+    s = _get_sheet(project, sheet)
+    s.setdefault("cells", {})
+    cell = s["cells"].setdefault(ref, {"value": "", "type": "string"})
+    style = cell.setdefault("style", {})
+    if bold:
+        style["bold"] = True
+    if italic:
+        style["italic"] = True
+    for key, value in (("color", color), ("bg", bg), ("align", align),
+                       ("num_format", num_format), ("font_size", font_size)):
+        if value:
+            style[key] = value
+    return {"ref": ref, "sheet": sheet, "style": dict(style)}
+
+
+def set_col_width(
+    project: Dict[str, Any],
+    col: str,
+    width: str,
+    sheet: int = 0,
+) -> Dict[str, Any]:
+    """Set the display width of a column ("A", "B", ...)."""
+    _ensure_calc(project)
+    s = _get_sheet(project, sheet)
+    letter = str(col).strip().upper()
+    if not letter.isalpha():
+        raise ValueError(f"Invalid column letter: {col}")
+    s.setdefault("col_widths", {})[letter] = str(width)
+    return {"col": letter, "width": str(width), "sheet": sheet}
+
+
 def get_cell(
     project: Dict[str, Any],
     ref: str,

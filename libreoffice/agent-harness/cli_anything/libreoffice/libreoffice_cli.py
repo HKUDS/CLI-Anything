@@ -342,15 +342,45 @@ def writer_add_list(items, list_style, position):
 @click.option("--rows", "-r", type=int, default=2, help="Number of rows")
 @click.option("--cols", "-c", type=int, default=2, help="Number of columns")
 @click.option("--position", "-p", type=int, default=None, help="Insert position")
+@click.option("--data", "-d", default=None,
+              help='Cell text: rows split by ";", cells by "|" '
+                   '(e.g. "品名|销量;翡翠手镯|128"); implies rows/cols')
 @handle_error
-def writer_add_table(rows, cols, position):
+def writer_add_table(rows, cols, position, data):
     """Add a table to the document."""
     sess = get_session()
     sess.snapshot("Add table")
+    parsed = None
+    if data:
+        parsed = [
+            [cell.strip() for cell in chunk.split("|")]
+            for chunk in data.split(";")
+            if chunk.strip()
+        ]
+        cols = max(len(row) for row in parsed)
+        parsed = [row + [""] * (cols - len(row)) for row in parsed]
+        rows = len(parsed)
     item = writer_mod.add_table(
-        sess.get_project(), rows=rows, cols=cols, position=position,
+        sess.get_project(), rows=rows, cols=cols, data=parsed, position=position,
     )
     output(item, f"Added {rows}x{cols} table")
+
+
+@writer.command("add-image")
+@click.argument("image_path", type=click.Path(exists=True))
+@click.option("--width", "-w", default="12cm", help="Frame width (e.g. 12cm)")
+@click.option("--height", "-h", default="8cm", help="Frame height (e.g. 8cm)")
+@click.option("--position", "-p", type=int, default=None, help="Insert position")
+@handle_error
+def writer_add_image(image_path, width, height, position):
+    """Embed an image file (PNG/JPEG/...) into the document."""
+    sess = get_session()
+    sess.snapshot("Add image")
+    item = writer_mod.add_image(
+        sess.get_project(), image_path, width=width, height=height,
+        position=position,
+    )
+    output(item, f"Added image {os.path.basename(image_path)}")
 
 
 @writer.command("add-page-break")
@@ -456,6 +486,45 @@ def calc_set_cell(ref, value, cell_type, sheet, formula):
     output(result, f"Set {ref} = {value}")
 
 
+@calc.command("format-cell")
+@click.argument("ref")
+@click.option("--sheet", "-s", type=int, default=0, help="Sheet index")
+@click.option("--bold", is_flag=True, default=False, help="Bold text")
+@click.option("--italic", is_flag=True, default=False, help="Italic text")
+@click.option("--color", default=None, help="Font colour, e.g. #1F3864")
+@click.option("--bg", default=None, help="Cell background, e.g. #EEF2F7")
+@click.option("--align", type=click.Choice(["left", "center", "right"]),
+              default=None, help="Horizontal alignment")
+@click.option("--num-format", "num_format", default=None,
+              help='Number format, e.g. "#,##0.00", "0%%", "\u00a5#,##0.00"')
+@click.option("--font-size", "font_size", default=None, help="Font size, e.g. 11pt")
+@handle_error
+def calc_format_cell(ref, sheet, bold, italic, color, bg, align, num_format,
+                     font_size):
+    """Format one cell (grid border is applied automatically)."""
+    sess = get_session()
+    sess.snapshot(f"Format cell {ref}")
+    result = calc_mod.format_cell(
+        sess.get_project(), ref, sheet=sheet, bold=bold, italic=italic,
+        color=color, bg=bg, align=align, num_format=num_format,
+        font_size=font_size,
+    )
+    output(result, f"Formatted {ref}")
+
+
+@calc.command("set-col-width")
+@click.argument("col")
+@click.argument("width")
+@click.option("--sheet", "-s", type=int, default=0, help="Sheet index")
+@handle_error
+def calc_set_col_width(col, width, sheet):
+    """Set a column width, e.g. A 3.5cm."""
+    sess = get_session()
+    sess.snapshot(f"Set column {col} width")
+    result = calc_mod.set_col_width(sess.get_project(), col, width, sheet=sheet)
+    output(result, f"Set column {col} to {width}")
+
+
 @calc.command("get-cell")
 @click.argument("ref")
 @click.option("--sheet", "-s", type=int, default=0, help="Sheet index")
@@ -531,6 +600,25 @@ def impress_list_slides():
     sess = get_session()
     slides = impress_mod.list_slides(sess.get_project())
     output(slides, "Slides:")
+
+
+@impress.command("add-image")
+@click.argument("slide_index", type=int)
+@click.argument("image_path", type=click.Path(exists=True))
+@click.option("--x", default="2cm", help="X position")
+@click.option("--y", default="2cm", help="Y position")
+@click.option("--width", "-w", default="10cm", help="Width")
+@click.option("--height", "-h", default="7cm", help="Height")
+@handle_error
+def impress_add_image(slide_index, image_path, x, y, width, height):
+    """Embed an image onto a slide."""
+    sess = get_session()
+    sess.snapshot(f"Add image to slide {slide_index}")
+    elem = impress_mod.add_image(
+        sess.get_project(), slide_index, image_path,
+        x=x, y=y, width=width, height=height,
+    )
+    output(elem, f"Added image to slide {slide_index}")
 
 
 @impress.command("add-element")
