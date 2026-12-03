@@ -5,12 +5,12 @@ Projects use the harness's own JSON format.
 
 Usage:
     # One-shot commands
-    python3 -m cli.obs_cli project new --name "my_stream"
-    python3 -m cli.obs_cli source add video_capture --name "Camera"
-    python3 -m cli.obs_cli scene add --name "BRB"
+    cli-anything-obs-studio project new --name "my_stream" -o project.json
+    cli-anything-obs-studio --project project.json source add video_capture --name "Camera"
+    cli-anything-obs-studio --project project.json scene add --name "BRB"
 
     # Interactive REPL
-    python3 -m cli.obs_cli repl
+    cli-anything-obs-studio repl --project project.json
 """
 
 import sys

@@ -4,16 +4,16 @@ description: >-
   Edit local streaming and recording project JSON offline.
 ---
 
-# cli-anything-obs_studio
+# cli-anything-obs-studio
 
 Prepare streaming and recording layouts offline in the harness's own project JSON format. Use OBS Studio separately to stream or record.
 
 ## Installation
 
-This CLI is installed as part of the cli-anything-obs_studio package:
+Install the harness from this repository:
 
 ```bash
-pip install cli-anything-obs_studio
+python -m pip install "git+https://github.com/HKUDS/CLI-Anything.git#subdirectory=obs-studio/agent-harness"
 ```
 
 **Prerequisites:**
@@ -26,16 +26,16 @@ pip install cli-anything-obs_studio
 
 ```bash
 # Show help
-cli-anything-obs_studio --help
+cli-anything-obs-studio --help
 
 # Start interactive REPL mode
-cli-anything-obs_studio
+cli-anything-obs-studio
 
 # Create a new project
-cli-anything-obs_studio project new -o project.json
+cli-anything-obs-studio project new -o project.json
 
 # Run with JSON output (for agent consumption)
-cli-anything-obs_studio --json project info -p project.json
+cli-anything-obs-studio --json --project project.json project info
 ```
 
 ### REPL Mode
@@ -43,7 +43,7 @@ cli-anything-obs_studio --json project info -p project.json
 When invoked without a subcommand, the CLI enters an interactive REPL session:
 
 ```bash
-cli-anything-obs_studio
+cli-anything-obs-studio
 # Enter commands interactively with tab-completion and history
 ```
 
@@ -167,9 +167,9 @@ Session management commands.
 Create a new obs_studio project file.
 
 ```bash
-cli-anything-obs_studio project new -o myproject.json
+cli-anything-obs-studio project new -o myproject.json
 # Or with JSON output for programmatic use
-cli-anything-obs_studio --json project new -o myproject.json
+cli-anything-obs-studio --json project new -o myproject.json
 ```
 
 
@@ -178,7 +178,7 @@ cli-anything-obs_studio --json project new -o myproject.json
 Start an interactive session with undo/redo support.
 
 ```bash
-cli-anything-obs_studio
+cli-anything-obs-studio
 # Enter commands interactively
 # Use 'help' to see available commands
 # Use 'undo' and 'redo' for history navigation
@@ -202,10 +202,10 @@ All commands support dual output modes:
 
 ```bash
 # Human output
-cli-anything-obs_studio project info -p project.json
+cli-anything-obs-studio --project project.json project info
 
 # JSON output for agents
-cli-anything-obs_studio --json project info -p project.json
+cli-anything-obs-studio --json --project project.json project info
 ```
 
 ## For AI Agents
@@ -214,7 +214,7 @@ When using this CLI programmatically:
 
 1. **Always use `--json` flag** for parseable output
 2. **Check return codes** - 0 for success, non-zero for errors
-3. **Parse stderr** for error messages on failure
+3. **Read project-loading errors from stdout in JSON mode** or from stderr in text mode
 4. **Use absolute paths** for all file operations
 5. **Verify outputs exist** after export operations
 
