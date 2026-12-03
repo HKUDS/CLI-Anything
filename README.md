@@ -1385,6 +1385,13 @@ Each application received complete, production-ready CLI interfaces — not demo
 <td align="center">✅ <a href="tigris/agent-harness/">New</a></td>
 </tr>
 <tr>
+<td align="center"><strong>🌐 <a href="porkbun/agent-harness/">Porkbun</a></strong></td>
+<td>Domains: price, check, register, renew, auto-renew, renewal forecast. Sandbox keys by default, server-quoted purchases, spend caps, audit log</td>
+<td><code>cli-anything-porkbun</code></td>
+<td>Porkbun API v3</td>
+<td align="center">✅ 46</td>
+</tr>
+<tr>
 <td align="center" colspan="4"><strong>Total</strong></td>
 <td align="center"><strong>✅ 2,461</strong></td>
 </tr>

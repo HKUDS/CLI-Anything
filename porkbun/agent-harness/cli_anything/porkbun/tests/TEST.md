@@ -1,0 +1,83 @@
+# TEST.md: cli-anything-porkbun
+
+## Part 1: plan
+
+| File | Count | Needs |
+|---|---|---|
+| `test_core.py` | 41 | nothing. Fake HTTP session, fake client, Click `CliRunner` |
+| `test_full_e2e.py` `TestCLISubprocess` | 4 | installed `cli-anything-porkbun` |
+| `test_full_e2e.py` `TestPublicPricing` | 1 | network. Real public `/pricing/get`, no keys |
+| `test_full_e2e.py` `TestSandbox` | 1 | `PORKBUN_API_KEY=pk1_sb_...` sandbox key. Skipped without it. Live keys never used |
+
+### Unit coverage
+
+- `money`: dollars to cents, rejects 3 decimals, zero, negative, junk, empty.
+- `client`: keys in body, `Idempotency-Key` header, no auth for pricing, auth without keys, `status: ERROR` on HTTP 200, HTTP 400 code, non-JSON body, network error → `NETWORK` retryable, env key loading.
+- `guard`: sandbox vs live prefix, `--live` mismatch both ways, config load, live needs both caps, per-order and daily caps, audit spend sum (ok + same mode + register/renew only), idempotency key ignores secrets.
+- `reports`: forecast window, sort by expiry, unknown TLD, auto-renew subtotal.
+- `porkbun_cli`: missing keys JSON, live block before network, status, pricing body + no auth + works without keys, check parsing, register dry run uses server quote and stops, unavailable, premium, quote says would fail, needs `--yes` with cost in message, `--max-price`, success + audit, failure audited, daily cap from audit, live without caps, renew uses renewal price, requote when server cost differs, auto-renew + dry run, list paging at 1000, renewals report, audit list.
+
+### E2E scenarios
+
+- **Subprocess, offline.** Help lists groups. Missing keys JSON error. Live key refused before network. Auto-renew dry run without keys.
+- **Public pricing, real API.** `price list --tld com,dev`. Both TLDs back, registration + renewal parse to cents in 1-200 USD. Prints prices.
+- **Sandbox buy flow, real API.** Simulates a solo dev buying a project domain. status → check random `.com` → register `--dry-run` (would succeed, cost ≥ check price) → register without `--yes` refused → register `--yes` (order id, cost = quote) → list contains it → auto-renew off → renewals forecast contains it → audit = register, auto_renew.
+
+## Part 2: results
+
+macOS, Python 3.14, installed command (`CLI_ANYTHING_FORCE_INSTALLED=1`), network on, no sandbox key.
+
+```
+cli_anything/porkbun/tests/test_core.py::test_to_cents PASSED
+cli_anything/porkbun/tests/test_core.py::test_fmt_cents PASSED
+cli_anything/porkbun/tests/test_core.py::test_call_adds_keys_and_idem PASSED
+cli_anything/porkbun/tests/test_core.py::test_call_no_auth_for_pricing PASSED
+cli_anything/porkbun/tests/test_core.py::test_call_auth_without_keys_raises PASSED
+cli_anything/porkbun/tests/test_core.py::test_error_on_http_200_status_error PASSED
+cli_anything/porkbun/tests/test_core.py::test_error_on_http_400 PASSED
+cli_anything/porkbun/tests/test_core.py::test_error_non_json PASSED
+cli_anything/porkbun/tests/test_core.py::test_network_error PASSED
+cli_anything/porkbun/tests/test_core.py::test_get_keys PASSED
+cli_anything/porkbun/tests/test_core.py::test_key_mode PASSED
+cli_anything/porkbun/tests/test_core.py::test_check_mode PASSED
+cli_anything/porkbun/tests/test_core.py::test_guard_config_load PASSED
+cli_anything/porkbun/tests/test_core.py::test_check_spend_live_needs_caps PASSED
+cli_anything/porkbun/tests/test_core.py::test_check_spend_caps PASSED
+cli_anything/porkbun/tests/test_core.py::test_audit_spent_today PASSED
+cli_anything/porkbun/tests/test_core.py::test_idempotency_key_ignores_secrets PASSED
+cli_anything/porkbun/tests/test_core.py::test_renewal_forecast PASSED
+cli_anything/porkbun/tests/test_core.py::test_missing_keys_json_error PASSED
+cli_anything/porkbun/tests/test_core.py::test_live_key_blocked PASSED
+cli_anything/porkbun/tests/test_core.py::test_status PASSED
+cli_anything/porkbun/tests/test_core.py::test_price_list_no_auth PASSED
+cli_anything/porkbun/tests/test_core.py::test_price_list_works_without_keys PASSED
+cli_anything/porkbun/tests/test_core.py::test_domain_check PASSED
+cli_anything/porkbun/tests/test_core.py::test_register_dry_run_uses_server_quote PASSED
+cli_anything/porkbun/tests/test_core.py::test_register_unavailable PASSED
+cli_anything/porkbun/tests/test_core.py::test_register_premium_refused PASSED
+cli_anything/porkbun/tests/test_core.py::test_register_quote_would_fail PASSED
+cli_anything/porkbun/tests/test_core.py::test_register_needs_yes PASSED
+cli_anything/porkbun/tests/test_core.py::test_register_max_price PASSED
+cli_anything/porkbun/tests/test_core.py::test_register_success_audits PASSED
+cli_anything/porkbun/tests/test_core.py::test_register_failure_audited PASSED
+cli_anything/porkbun/tests/test_core.py::test_register_daily_cap PASSED
+cli_anything/porkbun/tests/test_core.py::test_live_register_without_caps PASSED
+cli_anything/porkbun/tests/test_core.py::test_renew_uses_renewal_price PASSED
+cli_anything/porkbun/tests/test_core.py::test_auto_renew PASSED
+cli_anything/porkbun/tests/test_core.py::test_auto_renew_dry_run PASSED
+cli_anything/porkbun/tests/test_core.py::test_domain_list_pages PASSED
+cli_anything/porkbun/tests/test_core.py::test_report_renewals PASSED
+cli_anything/porkbun/tests/test_core.py::test_audit_list PASSED
+cli_anything/porkbun/tests/test_core.py::test_register_requotes_when_server_cost_differs PASSED
+cli_anything/porkbun/tests/test_full_e2e.py::TestCLISubprocess::test_help PASSED
+cli_anything/porkbun/tests/test_full_e2e.py::TestCLISubprocess::test_missing_keys PASSED
+cli_anything/porkbun/tests/test_full_e2e.py::TestCLISubprocess::test_live_key_refused_before_network PASSED
+cli_anything/porkbun/tests/test_full_e2e.py::TestCLISubprocess::test_auto_renew_dry_run_offline PASSED
+  .com: register 11.81 / renew 11.81 USD
+  .dev: register 8.75 / renew 12.87 USD
+PASSED
+cli_anything/porkbun/tests/test_full_e2e.py::TestSandbox::test_buy_flow SKIPPED
+======================== 46 passed, 1 skipped in 1.75s =========================
+```
+
+Sandbox run: `PORKBUN_API_KEY=pk1_sb_... PORKBUN_SECRET_API_KEY=sk1_sb_... python3 -m pytest cli_anything/porkbun/tests/test_full_e2e.py -v -s`. Results go here once run.

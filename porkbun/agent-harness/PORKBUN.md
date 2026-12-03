@@ -1,0 +1,62 @@
+# Porkbun harness: SOP
+
+## What it wraps
+
+Porkbun API v3, `https://api.porkbun.com/api/json/v3`. POST + JSON body, keys in body. Spec: https://porkbun.com/api/json/v3/spec (v3.118 when written). Plain `requests`, no SDK.
+
+Phase 2 (domains) of [HKUDS/CLI-Anything#791](https://github.com/HKUDS/CLI-Anything/issues/791).
+
+## Why Porkbun
+
+- Public pricing endpoint, no key.
+- Register and renew by API, paid from account credit. CLI never sees a card.
+- Real sandbox: `pk1_sb_` keys, same URL, fake credit, `sandbox: true` in replies.
+- Server-side `dryRun` on billable calls returns exact cost, balance, `wouldSucceed`.
+- Server-side monthly API spend limit ($100 default) on top of this CLI's caps.
+
+## Purchase flow (`_purchase` in `porkbun_cli.py`)
+
+1. `checkDomain` → available? premium? price, `minDuration`, renewal price.
+2. Guess cost: register = price × minDuration, renew = renewal price.
+3. Same call with `dryRun: true`. If server cost ≠ guess, quote again with server cost. `wouldSucceed` false → stop with server `message`.
+4. `--max-price` check against quote.
+5. `check_spend`: `max_order_cents`, `daily_spend_cap_cents` from `~/.cli-anything-porkbun/config.json`. Live + cap missing → refuse. Today's spend = sum of ok register/renew in audit log.
+6. `--dry-run` → print quote, stop.
+7. No `--yes` → refuse, show cost.
+8. Real call with quoted cost + `Idempotency-Key` (hash of path, body minus keys, UTC day).
+9. Audit line, ok or error.
+
+Porkbun rejects a `cost` that doesn't match its price (`COST_MISMATCH`), so a stale price can't overcharge. Step 3 avoids that error in the normal case.
+
+## Errors
+
+`{"status": "ERROR", "code", "message", "next_action": {"hint", "retryable"}}`. checkDomain rate limits can come back as HTTP 200, so the client checks `status`, not the HTTP code. CLI JSON errors include `code` and `retryable`.
+
+Rate limits: checkDomain 10 per 10 s. Register attempts 1 per s.
+
+## Not in scope
+
+- Transfers, DNS, SSL, email, hosting.
+- `payWith: card|usdc`. Credit balance only.
+- Premium names (API can't buy them).
+
+## Layout
+
+```
+porkbun/agent-harness/
+  PORKBUN.md
+  setup.py
+  cli_anything/porkbun/
+    porkbun_cli.py       commands, _purchase, REPL
+    core/client.py       HTTP, ERROR mapping, network errors
+    core/money.py        "9.73" <-> 973 cents
+    core/guard.py        sandbox/live, spend caps, audit, idempotency
+    core/reports.py      renewal forecast
+    utils/repl_skin.py   unmodified plugin copy
+    skills/SKILL.md
+    tests/
+```
+
+## Renewal forecast
+
+`report renewals --days N`: `listAll` with `expiringWithinDays`, priced with public `/pricing/get` renewal per TLD. List price. Exact per-domain quote = `domain renew NAME --dry-run`. TLDs missing from pricing → `unknown_tld`.
