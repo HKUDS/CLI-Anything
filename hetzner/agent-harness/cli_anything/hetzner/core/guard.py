@@ -1,0 +1,98 @@
+"""Budget guard for Hetzner. No sandbox exists, so every create is real money.
+
+`server create` is refused until both limits are set in
+~/.cli-anything-hetzner/config.json (project currency, gross):
+
+    {"max_server_monthly": "10.00", "monthly_budget": "50.00"}
+
+monthly_budget caps the whole fleet: current servers' monthly price plus
+the new one. Root passwords go to 0600 files, never stdout or the audit log.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from decimal import Decimal
+from pathlib import Path
+
+CONFIG_HINT = "~/.cli-anything-hetzner/config.json"
+SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$")
+
+
+class GuardError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class Budget:
+    max_server_monthly: Decimal | None = None
+    monthly_budget: Decimal | None = None
+
+    @classmethod
+    def load(cls, path: Path) -> "Budget":
+        path = Path(path)
+        if not path.is_file():
+            return cls(None, None)
+        raw = json.loads(path.read_text(encoding="utf-8"))
+
+        def dec(v):
+            return None if v is None else Decimal(str(v))
+
+        return cls(dec(raw.get("max_server_monthly")), dec(raw.get("monthly_budget")))
+
+
+def check_create(budget: Budget, new_monthly: Decimal, fleet_monthly: Decimal,
+                 max_monthly_flag: Decimal | None) -> None:
+    if budget.max_server_monthly is None or budget.monthly_budget is None:
+        raise GuardError(
+            f"Hetzner has no sandbox: every server costs real money. Set max_server_monthly "
+            f"and monthly_budget in {CONFIG_HINT} first, "
+            'e.g. {"max_server_monthly": "10.00", "monthly_budget": "50.00"}.'
+        )
+    if new_monthly > budget.max_server_monthly:
+        raise GuardError(f"Server costs {new_monthly:.2f}/month, over max_server_monthly "
+                         f"{budget.max_server_monthly:.2f}.")
+    if max_monthly_flag is not None and new_monthly > max_monthly_flag:
+        raise GuardError(f"Server costs {new_monthly:.2f}/month, over --max-monthly "
+                         f"{max_monthly_flag:.2f}.")
+    if fleet_monthly + new_monthly > budget.monthly_budget:
+        raise GuardError(
+            f"Fleet would cost {fleet_monthly + new_monthly:.2f}/month "
+            f"({fleet_monthly:.2f} now + {new_monthly:.2f}), over monthly_budget "
+            f"{budget.monthly_budget:.2f}."
+        )
+
+
+class AuditLog:
+    def __init__(self, path: Path):
+        self.path = Path(path)
+
+    def append(self, entry: dict) -> None:
+        row = {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), **entry}
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, default=str) + "\n")
+
+    def read(self, limit: int | None = None) -> list[dict]:
+        if not self.path.is_file():
+            return []
+        rows = [json.loads(x) for x in self.path.read_text(encoding="utf-8").splitlines() if x.strip()]
+        return rows[-limit:] if limit else rows
+
+
+def save_secret(home: Path, server_name: str, value: str) -> Path:
+    if not SAFE_NAME.match(server_name) or ".." in server_name:
+        raise ValueError(f"Unsafe server name for a file path: {server_name!r}")
+    d = Path(home) / "secrets"
+    d.mkdir(parents=True, exist_ok=True)
+    os.chmod(d, 0o700)
+    path = d / f"{server_name}.root_password"
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(value + "\n")
+    os.chmod(path, 0o600)
+    return path
