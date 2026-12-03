@@ -512,7 +512,7 @@ CLI-Anythingはコードベースを持つあらゆるソフトウェアで動�
 <td align="center"><strong>📹 OBS Studio</strong></td>
 <td>ライブストリーミング & 録画</td>
 <td><code>cli-anything-obs-studio</code></td>
-<td>JSONシーン + obs-websocket</td>
+<td>ローカルプロジェクトJSON（オフライン）</td>
 <td align="center">✅ 153</td>
 </tr>
 <tr>

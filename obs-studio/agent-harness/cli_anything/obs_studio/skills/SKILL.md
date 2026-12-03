@@ -2,12 +2,12 @@
 name: >-
   cli-anything-obs_studio
 description: >-
-  Command-line interface for Obs Studio - A stateful command-line interface for OBS Studio scene collection editing, following the same patter...
+  Edit local streaming and recording project JSON offline.
 ---
 
 # cli-anything-obs_studio
 
-A stateful command-line interface for OBS Studio scene collection editing, following the same patterns as the Blender CLI harness. Uses a JSON scene collection format. No OBS installation required for editing.
+Prepare streaming and recording layouts offline in the harness's own project JSON format. Use OBS Studio separately to stream or record.
 
 ## Installation
 
@@ -19,7 +19,6 @@ pip install cli-anything-obs_studio
 
 **Prerequisites:**
 - Python 3.10+
-- obs_studio must be installed on your system
 
 
 ## Usage
@@ -228,4 +227,4 @@ When using this CLI programmatically:
 
 ## Version
 
-1.0.0
+1.0.1

@@ -1,8 +1,8 @@
 # OBS Studio CLI - Agent Harness
 
-A stateful command-line interface for OBS Studio scene collection editing,
-following the same patterns as the Blender CLI harness. Uses a JSON scene
-collection format. No OBS installation required for editing.
+A stateful command-line interface for preparing streaming and recording layouts
+offline in its own project JSON format. Use OBS Studio separately to stream or
+record. The CLI accepts projects created by `cli-anything-obs-studio`.
 
 ## Installation
 

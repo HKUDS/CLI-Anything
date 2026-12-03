@@ -623,7 +623,7 @@ CLI-Anything 适用于任何有代码库的软件 —— 不限领域，不限�
 <td align="center"><strong>📹 OBS Studio</strong></td>
 <td>直播与录制</td>
 <td><code>cli-anything-obs-studio</code></td>
-<td>JSON scene + obs-websocket</td>
+<td>本地项目 JSON（离线）</td>
 <td align="center">✅ 153</td>
 </tr>
 <tr>

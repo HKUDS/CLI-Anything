@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 import pytest
+from click.testing import CliRunner
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
@@ -25,6 +26,53 @@ from cli_anything.obs_studio.core.audio import (
 from cli_anything.obs_studio.core.transitions import add_transition, set_duration, set_active_transition, list_transitions
 from cli_anything.obs_studio.core.output import set_streaming, set_recording, set_output_settings, get_output_info
 from cli_anything.obs_studio.core.session import Session
+from cli_anything.obs_studio import obs_studio_cli
+
+
+@pytest.mark.parametrize("open_args", [
+    ("--project", "{path}", "project", "info"),
+    ("project", "open", "{path}"),
+    ("repl", "--project", "{path}"),
+])
+def test_open_rejects_native_obs_collection(tmp_path, monkeypatch, open_args):
+    path = tmp_path / "native collection.json"
+    path.write_text(
+        json.dumps({
+            "name": "OBS Scene Collection",
+            "version": 2,
+            "scene_order": [],
+            "sources": [],
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(obs_studio_cli, "_session", None)
+    monkeypatch.setattr(obs_studio_cli, "_repl_mode", False)
+
+    args = [arg.format(path=path) for arg in open_args]
+    result = CliRunner().invoke(obs_studio_cli.cli, ["--json", *args])
+
+    assert result.exit_code == 1
+    assert json.loads(result.stdout) == {
+        "error": f"Invalid OBS project file: {path}. "
+        "Expected a project created by cli-anything-obs-studio.",
+        "type": "ValueError",
+    }
+
+
+def test_repl_project_load_failure_aborts_subcommand(tmp_path, monkeypatch):
+    monkeypatch.setattr(obs_studio_cli, "_session", None)
+    monkeypatch.setattr(obs_studio_cli, "_repl_mode", True)
+    invalid = tmp_path / "invalid.json"
+    invalid.write_text("null", encoding="utf-8")
+    output = tmp_path / "new project.json"
+
+    result = CliRunner().invoke(obs_studio_cli.cli, [
+        "--json", "--project", str(invalid), "project", "new", "-o", str(output),
+    ])
+
+    assert result.exit_code == 1
+    assert json.loads(result.stdout)["type"] == "ValueError"
+    assert not output.exists()
 
 
 class TestStreamSetupWorkflow:

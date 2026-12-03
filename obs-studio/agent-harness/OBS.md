@@ -3,8 +3,8 @@
 ## Overview
 
 OBS Studio (Open Broadcaster Software) is a free, open-source application for
-live streaming and video recording. This CLI harness provides programmatic
-control over OBS scene collections via JSON configuration files.
+live streaming and video recording. This CLI prepares scenes and settings
+offline in its own project JSON format. Use OBS Studio to stream or record.
 
 ## Key Concepts
 

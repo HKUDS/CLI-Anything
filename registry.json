@@ -586,9 +586,9 @@
     {
       "name": "obs-studio",
       "display_name": "OBS Studio",
-      "version": "1.0.0",
-      "description": "Create and manage streaming/recording scenes via command line",
-      "requires": "obs-studio",
+      "version": "1.0.1",
+      "description": "Edit local streaming and recording project JSON offline",
+      "requires": null,
       "homepage": "https://obsproject.com",
       "source_url": null,
       "install_cmd": "pip install git+https://github.com/HKUDS/CLI-Anything.git#subdirectory=obs-studio/agent-harness",

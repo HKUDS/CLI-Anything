@@ -90,13 +90,16 @@ def create_project(
 
 
 def open_project(path: str) -> Dict[str, Any]:
-    """Open an existing OBS scene collection file."""
+    """Open a project in the harness's JSON format."""
     if not os.path.exists(path):
         raise FileNotFoundError(f"Project file not found: {path}")
     with open(path, "r") as f:
         project = json.load(f)
-    if "version" not in project or "scenes" not in project:
-        raise ValueError(f"Invalid OBS project file: {path}")
+    if not isinstance(project, dict) or not {"version", "scenes"} <= project.keys():
+        raise ValueError(
+            f"Invalid OBS project file: {path}. "
+            "Expected a project created by cli-anything-obs-studio."
+        )
     return project
 
 
