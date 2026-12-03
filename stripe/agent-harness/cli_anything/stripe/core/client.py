@@ -77,7 +77,10 @@ class StripeClient:
         else:
             kwargs["data"] = encoded
 
-        resp = self.session.request(method, self.base_url + path, **kwargs)
+        try:
+            resp = self.session.request(method, self.base_url + path, **kwargs)
+        except OSError as e:  # requests.RequestException subclasses IOError
+            raise StripeError(f"Could not reach Stripe: {e}", status=0) from e
         try:
             body = resp.json()
         except ValueError:

@@ -2,7 +2,7 @@
 
 ## What it wraps
 
-Stripe REST API (`https://api.stripe.com/v1`). No Stripe SDK. Plain `requests`, form-encoded bodies, JSON back. Stripe account = backend + state. No local project file.
+Stripe REST API (`https://api.stripe.com/v1`). No Stripe SDK. Network failures → `StripeError` with status 0. Plain `requests`, form-encoded bodies, JSON back. Stripe account = backend + state. No local project file.
 
 Proposal + roadmap: [HKUDS/CLI-Anything#791](https://github.com/HKUDS/CLI-Anything/issues/791). This is phase 1.
 
@@ -13,7 +13,7 @@ Other harnesses edit files. Undo exists. This one moves money. A wrong refund ca
 1. `--dry-run` → print method, path, params, mode. Send nothing. Works without a key.
 2. Live key without `--live` → refuse before any network call.
 3. `refund create`, `subscription cancel` → need `--yes`. In live mode every write needs `--yes`.
-4. POST → `Idempotency-Key` = hash(method, path, params, UTC day). Agent retries same command same day → Stripe returns first result, no duplicate.
+4. POST → `Idempotency-Key` = hash(method, path, params, UTC day). Agent retries same command same day → Stripe returns first result, no duplicate. `refund create --idempotency-key` overrides it for an intended 2nd identical partial refund.
 5. Result (ok or error) → one JSON line in `~/.cli-anything-stripe/audit.jsonl`.
 
 Refunds add a cap check (`core/guard.py: check_refund`):

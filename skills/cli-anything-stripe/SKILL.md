@@ -24,6 +24,7 @@ export STRIPE_API_KEY=sk_test_...   # or rk_test_... restricted key
 - Amounts are human (`--amount 9.99`), not cents. Zero-decimal currencies (JPY, VND, KRW...) take whole numbers.
 - Errors: exit code 1 + `{"error": "...", "type": "..."}` on stdout. `GuardError` = blocked by safety rule. Read the message, don't retry blindly.
 - Retrying the same write the same day is safe. Same idempotency key → Stripe returns the first result.
+- Want a 2nd identical partial refund the same day on purpose? Pass `--idempotency-key <new-unique-string>`. Otherwise Stripe returns the first refund's id.
 
 ## Commands
 
@@ -50,7 +51,7 @@ cli-anything-stripe --json subscription cancel sub_123 [--at-period-end] --yes
 
 cli-anything-stripe --json invoice list [--customer cus_123] [--status open|paid|...]
 
-cli-anything-stripe --json refund create --payment-intent pi_123 [--amount 5.00] [--reason requested_by_customer] --yes
+cli-anything-stripe --json refund create --payment-intent pi_123 [--amount 5.00] [--reason requested_by_customer] [--idempotency-key KEY] --yes
 cli-anything-stripe --json refund create --charge ch_123 --yes
 cli-anything-stripe --json refund list
 

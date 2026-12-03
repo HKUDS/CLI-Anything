@@ -475,3 +475,26 @@ def test_audit_list(fake, home):
     stripe_cli.AuditLog(home / "audit.jsonl").append({"action": "x", "ok": True})
     out = json.loads(run("audit", "list").output)
     assert out["count"] == 1
+
+
+def test_network_error_becomes_stripe_error():
+    import requests
+
+    class Boom:
+        def request(self, *a, **kw):
+            raise requests.ConnectionError("dns fail")
+
+    with pytest.raises(StripeError) as e:
+        StripeClient("sk_test_x", session=Boom()).request("GET", "/v1/balance")
+    assert e.value.status == 0 and "dns fail" in str(e.value)
+
+
+def test_refund_custom_idempotency_key(fake):
+    fake.queue(
+        {"id": "pi_1", "amount": 1000, "amount_received": 1000, "currency": "usd"},
+        {"id": "re_2", "amount": 250, "currency": "usd", "status": "succeeded"},
+    )
+    r = run("refund", "create", "--payment-intent", "pi_1", "--amount", "2.50",
+            "--idempotency-key", "second-partial", "--yes")
+    assert r.exit_code == 0, r.output
+    assert fake.calls[1][3] == "second-partial"

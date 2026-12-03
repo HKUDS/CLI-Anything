@@ -101,7 +101,8 @@ def handle_error(func):
 
 def _write(st: dict, action: str, method: str, path: str, params: dict, *,
            dry_run: bool, yes: bool, needs_yes: bool = False,
-           extra: dict | None = None, mode: str | None = None, client=None):
+           extra: dict | None = None, mode: str | None = None, client=None,
+           idem_key: str | None = None):
     """Run one write with the money guard. Returns the Stripe object, or None on dry run."""
     extra = extra or {}
     if dry_run:
@@ -119,7 +120,7 @@ def _write(st: dict, action: str, method: str, path: str, params: dict, *,
             f"{action}{where} changes real data. Preview with --dry-run, "
             "then re-run with --yes."
         )
-    key = idempotency_key(method, path, params) if method == "POST" else None
+    key = (idem_key or idempotency_key(method, path, params)) if method == "POST" else None
     entry = {"action": action, "mode": mode, "method": method, "path": path, **extra}
     try:
         result = client.request(method, path, params, idempotency_key=key)
@@ -412,11 +413,13 @@ def refund():
 @click.option("--charge")
 @click.option("--amount", help="Partial refund, human amount. Omit for full refund.")
 @click.option("--reason", type=click.Choice(["duplicate", "fraudulent", "requested_by_customer"]))
+@click.option("--idempotency-key", "idem_key",
+              help="Override the default key. Needed for a 2nd identical partial refund the same day.")
 @dry_run_opt
 @yes_opt
 @click.pass_obj
 @handle_error
-def refund_create(st, payment_intent, charge, amount, reason, dry_run, yes):
+def refund_create(st, payment_intent, charge, amount, reason, idem_key, dry_run, yes):
     """Refund money to a customer. Needs --yes. Checks caps in config.json."""
     if bool(payment_intent) == bool(charge):
         raise ValueError("Pass exactly one of --payment-intent or --charge.")
@@ -441,6 +444,7 @@ def refund_create(st, payment_intent, charge, amount, reason, dry_run, yes):
 
     res = _write(st, "refund.create", "POST", "/v1/refunds", params,
                  dry_run=dry_run, yes=yes, needs_yes=True, mode=mode, client=client,
+                 idem_key=idem_key,
                  extra={"amount": minor, "currency": currency,
                         "amount_display": format_minor(minor, currency)})
     if res is not None:
