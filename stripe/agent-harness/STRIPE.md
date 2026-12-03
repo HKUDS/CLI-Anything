@@ -1,0 +1,71 @@
+# Stripe harness: SOP
+
+## What it wraps
+
+Stripe REST API (`https://api.stripe.com/v1`). No Stripe SDK. Plain `requests`, form-encoded bodies, JSON back. Stripe account = backend + state. No local project file.
+
+Proposal + roadmap: [HKUDS/CLI-Anything#791](https://github.com/HKUDS/CLI-Anything/issues/791). This is phase 1.
+
+## Why a guard layer
+
+Other harnesses edit files. Undo exists. This one moves money. A wrong refund can't be undone from the CLI. So every write goes through `_write()` in `stripe_cli.py`:
+
+1. `--dry-run` → print method, path, params, mode. Send nothing. Works without a key.
+2. Live key without `--live` → refuse before any network call.
+3. `refund create`, `subscription cancel` → need `--yes`. In live mode every write needs `--yes`.
+4. POST → `Idempotency-Key` = hash(method, path, params, UTC day). Agent retries same command same day → Stripe returns first result, no duplicate.
+5. Result (ok or error) → one JSON line in `~/.cli-anything-stripe/audit.jsonl`.
+
+Refunds add a cap check (`core/guard.py: check_refund`):
+
+- Config: `~/.cli-anything-stripe/config.json`, amounts in minor units.
+  ```json
+  {"max_refund": {"usd": 5000}, "daily_refund_cap": {"usd": 20000}}
+  ```
+- Live mode + no cap for that currency → refused.
+- Daily total = sum of today's successful live refunds in the audit log.
+
+## Not in scope
+
+- Card numbers, CVV, raw card data. No command takes them. Buyers pay on Stripe-hosted pages (payment links).
+- Creating charges or PaymentIntents. Phase 1 sells through payment links only.
+- Payouts, Connect, tax, disputes.
+- Currency conversion. Reports group by currency.
+
+## Layout
+
+```
+stripe/agent-harness/
+  STRIPE.md                 this file
+  setup.py
+  cli_anything/stripe/
+    stripe_cli.py           Click commands, _write guard flow, REPL
+    core/client.py          HTTP, bracket encoding, paging, StripeError
+    core/money.py           "9.99" <-> 999, zero/three-decimal currencies
+    core/guard.py           key mode, refund caps, audit log, idempotency key
+    core/reports.py         MRR, churn (pure functions)
+    utils/repl_skin.py      unmodified plugin copy
+    skills/SKILL.md
+    tests/                  test_core.py, test_full_e2e.py, TEST.md
+```
+
+## Amounts
+
+Input human amounts (`--amount 9.99`). `money.to_minor` converts per currency exponent:
+
+- 0 decimals: BIF CLP DJF GNF JPY KMF KRW MGA PYG RWF UGX VND VUV XAF XOF XPF
+- 3 decimals: BHD JOD KWD OMR TND
+- rest: 2
+
+Too many decimals → error, never rounds. Source: https://docs.stripe.com/currencies
+
+## Reports
+
+- `report mrr`: active + past_due subs. Each recurring item normalized to month (year /12, week x52/12, day x365/12, then / interval_count). Trialing skipped. Discounts and tax ignored → list-price MRR.
+- `report churn --days N`: canceled with `canceled_at` in window / (current paying + canceled). Uses today's paying count, not count at window start. Approximation.
+
+## Adding a command
+
+1. Read-only → `_list()` or `client.request("GET", ...)` + `_out()`.
+2. Write → build params, call `_write(st, "<object>.<verb>", method, path, params, dry_run=..., yes=...)`. Set `needs_yes=True` if it moves money or cuts off a customer.
+3. Unit test with `FakeClient` in `test_core.py`. Add to test-mode flow in `test_full_e2e.py` if Stripe test mode supports it.

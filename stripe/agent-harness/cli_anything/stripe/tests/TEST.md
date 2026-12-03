@@ -1,0 +1,88 @@
+# TEST.md: cli-anything-stripe
+
+## Part 1: plan
+
+| File | Count | Needs |
+|---|---|---|
+| `test_core.py` | 45 | nothing. Fake HTTP session, fake client, Click `CliRunner` |
+| `test_full_e2e.py` `TestCLISubprocess` | 5 | installed `cli-anything-stripe` (falls back to `python -m`) |
+| `test_full_e2e.py` `TestStripeTestMode` | 4 | `STRIPE_API_KEY=sk_test_...`. Skipped without it. Live keys never used |
+
+### Unit coverage
+
+- `core/money.py`: 2/0/3-decimal conversion, rejects extra decimals, zero, negative, junk.
+- `core/client.py`: bracket encoding (nested dict, list, bool, None), auth + idempotency headers, GET query vs POST body, error mapping (status, code, message), paging via `starting_after`, `--limit` stops early, missing key message.
+- `core/guard.py`: key prefix to mode, `pk_` refused, live key without `--live` refused, test key with `--live` refused, live refund without caps refused, per-refund and daily caps, config load + lowercase currencies, audit log append/read/daily sum (live only, ok only), idempotency key stable per day and params.
+- `core/reports.py`: interval normalization, status filter (active + past_due only), per-currency grouping, one-time items skipped, churn window + rate, empty churn.
+- `stripe_cli.py`: JSON errors, live block before network, dry run sends nothing (with and without key), audit entry on write, live write needs `--yes`, price amount conversion, payment link body, refund needs `--yes`, refund dry run shows amount, refund over cap blocked before POST, refund needs exactly one source, subscription cancel now (DELETE, no idempotency key) vs at period end, list output, MRR and churn reports, status balance formatting, audit list.
+
+### E2E scenarios
+
+- **Subprocess, no key.** `--help` lists groups. Dry run returns JSON with no key. Missing key → JSON error, exit 1. Live key → refused before network. Publishable key → refused.
+- **Sell flow, Stripe test mode.** Simulates a solo dev launching a $9.99/month plan. product create → price create (checks `unit_amount == 999`, monthly) → payment-link create (checks `https://buy.stripe.com/` URL, prints it) → price list contains price → payment-link deactivate → product archive → audit log has the 5 actions in order.
+- **Status, MRR** against the real account.
+- **Unknown PaymentIntent** → clean JSON error naming the id.
+
+## Part 2: results
+
+Run on macOS, Python 3.14, no Stripe key (test-mode class skipped). Installed command used (`CLI_ANYTHING_FORCE_INSTALLED=1`).
+
+```
+cli_anything/stripe/tests/test_core.py::test_to_minor_two_decimal PASSED
+cli_anything/stripe/tests/test_core.py::test_to_minor_zero_decimal PASSED
+cli_anything/stripe/tests/test_core.py::test_to_minor_three_decimal PASSED
+cli_anything/stripe/tests/test_core.py::test_to_minor_rejects_extra_precision_and_negative PASSED
+cli_anything/stripe/tests/test_core.py::test_format_minor PASSED        
+cli_anything/stripe/tests/test_core.py::test_encode_params_nested PASSED
+cli_anything/stripe/tests/test_core.py::test_request_sends_auth_and_idempotency PASSED
+cli_anything/stripe/tests/test_core.py::test_get_uses_query_params PASSED
+cli_anything/stripe/tests/test_core.py::test_request_maps_error PASSED  
+cli_anything/stripe/tests/test_core.py::test_list_all_pages PASSED      
+cli_anything/stripe/tests/test_core.py::test_list_all_respects_limit PASSED
+cli_anything/stripe/tests/test_core.py::test_get_api_key PASSED         
+cli_anything/stripe/tests/test_core.py::test_key_mode PASSED            
+cli_anything/stripe/tests/test_core.py::test_check_mode_blocks_live_without_flag PASSED
+cli_anything/stripe/tests/test_core.py::test_check_refund_live_requires_cap PASSED
+cli_anything/stripe/tests/test_core.py::test_check_refund_caps PASSED   
+cli_anything/stripe/tests/test_core.py::test_guard_config_load PASSED   
+cli_anything/stripe/tests/test_core.py::test_audit_log_roundtrip_and_daily_sum PASSED
+cli_anything/stripe/tests/test_core.py::test_idempotency_key_stable PASSED
+cli_anything/stripe/tests/test_core.py::test_monthly_amount PASSED      
+cli_anything/stripe/tests/test_core.py::test_mrr_filters_status_and_groups_currency PASSED
+cli_anything/stripe/tests/test_core.py::test_mrr_skips_items_without_recurring_price PASSED
+cli_anything/stripe/tests/test_core.py::test_churn PASSED               
+cli_anything/stripe/tests/test_core.py::test_churn_empty PASSED         
+cli_anything/stripe/tests/test_core.py::test_missing_key_is_json_error PASSED
+cli_anything/stripe/tests/test_core.py::test_live_key_blocked PASSED    
+cli_anything/stripe/tests/test_core.py::test_product_create_dry_run_sends_nothing PASSED
+cli_anything/stripe/tests/test_core.py::test_dry_run_works_without_key PASSED
+cli_anything/stripe/tests/test_core.py::test_product_create_sends_idempotency_and_audits PASSED
+cli_anything/stripe/tests/test_core.py::test_live_write_needs_yes PASSED
+cli_anything/stripe/tests/test_core.py::test_price_create_converts_amount PASSED
+cli_anything/stripe/tests/test_core.py::test_price_create_bad_amount PASSED
+cli_anything/stripe/tests/test_core.py::test_payment_link_create PASSED 
+cli_anything/stripe/tests/test_core.py::test_refund_needs_yes PASSED    
+cli_anything/stripe/tests/test_core.py::test_refund_dry_run_shows_amount PASSED
+cli_anything/stripe/tests/test_core.py::test_refund_with_yes_writes_audit PASSED
+cli_anything/stripe/tests/test_core.py::test_refund_over_cap_blocked PASSED
+cli_anything/stripe/tests/test_core.py::test_refund_requires_exactly_one_source PASSED
+cli_anything/stripe/tests/test_core.py::test_subscription_cancel_at_period_end PASSED
+cli_anything/stripe/tests/test_core.py::test_subscription_cancel_now_uses_delete_without_idem_key PASSED
+cli_anything/stripe/tests/test_core.py::test_product_list PASSED        
+cli_anything/stripe/tests/test_core.py::test_report_mrr PASSED          
+cli_anything/stripe/tests/test_core.py::test_report_churn PASSED        
+cli_anything/stripe/tests/test_core.py::test_status PASSED              
+cli_anything/stripe/tests/test_core.py::test_audit_list PASSED          
+cli_anything/stripe/tests/test_full_e2e.py::TestCLISubprocess::test_help PASSED
+cli_anything/stripe/tests/test_full_e2e.py::TestCLISubprocess::test_dry_run_without_key PASSED
+cli_anything/stripe/tests/test_full_e2e.py::TestCLISubprocess::test_missing_key_error_is_json PASSED
+cli_anything/stripe/tests/test_full_e2e.py::TestCLISubprocess::test_live_key_refused_before_network PASSED
+cli_anything/stripe/tests/test_full_e2e.py::TestCLISubprocess::test_publishable_key_refused PASSED
+cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_status SKIPPED
+cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_sell_flow SKIPPED
+cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_report_mrr SKIPPED
+cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_refund_unknown_payment_intent_fails_cleanly SKIPPED
+======================== 50 passed, 4 skipped in 0.21s =========================
+```
+
+Test-mode run: `STRIPE_API_KEY=sk_test_... python3 -m pytest cli_anything/stripe/tests/test_full_e2e.py -v -s`. Results go here once run with a test key.
