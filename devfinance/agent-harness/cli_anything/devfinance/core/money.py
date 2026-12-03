@@ -1,11 +1,14 @@
-"""Decimal helpers. Stripe minor-unit table: https://docs.stripe.com/currencies"""
+"""Decimal helpers. Stripe minor-unit table: https://docs.stripe.com/currencies
+
+ISK and UGX are not zero-decimal in the API: Stripe sends them x100 (special cases).
+"""
 
 from __future__ import annotations
 
 from decimal import ROUND_HALF_UP, Decimal
 
 ZERO_DECIMAL = {"bif", "clp", "djf", "gnf", "jpy", "kmf", "krw", "mga",
-                "pyg", "rwf", "ugx", "vnd", "vuv", "xaf", "xof", "xpf"}
+                "pyg", "rwf", "vnd", "vuv", "xaf", "xof", "xpf"}
 THREE_DECIMAL = {"bhd", "jod", "kwd", "omr", "tnd"}
 
 

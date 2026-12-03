@@ -78,6 +78,8 @@ FIREFLY_SCRIPT = '''#!{python}
 import json, sys
 log = {log!r}
 args = sys.argv[1:]
+if args[1:3] == ["accounts", "get"]:
+    print(json.dumps({{"data": {{"id": args[4], "attributes": {{"currency_code": "EUR"}}}}}})); sys.exit(0)
 seen = open(log).read().splitlines() if __import__("os").path.exists(log) else []
 line = json.dumps(args)
 if line in seen:
@@ -154,7 +156,10 @@ class TestFakeSiblings:
         assert [x["item"] for x in unused["data"]] == ["server:old"]
 
         plan = ok(["ledger", "sync", "--firefly-account", "7", "--currency", "EUR", "--dry-run"])
-        assert plan["count"] == 2
+        assert plan["count"] == 2 and plan["currency_ok"] is True and plan["complete"] is True
+        r = _run(["--json", "ledger", "sync", "--firefly-account", "7", "--yes"], env)  # USD lines, EUR account
+        assert r.returncode == 1 and "in EUR, lines are USD" in json.loads(r.stdout)["error"]
+        assert not ff_log.exists()
 
         first = ok(["ledger", "sync", "--firefly-account", "7", "--currency", "EUR", "--yes"])
         assert first["created"] == 2 and first["skipped_duplicate"] == 0

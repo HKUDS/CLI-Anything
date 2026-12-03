@@ -36,7 +36,7 @@ cli-anything-devfinance --json report runway       # months of cash left
 cli-anything-devfinance --json find unused         # off-but-billed servers, domains about to renew
 ```
 
-Run `pull` monthly (cron). Burn and runway average the months you have snapshots for.
+Run `pull` monthly (cron). Burn and runway average the months you have snapshots for. Months where a source failed are left out and listed in `incomplete_months`.
 
 ## Push spend to Firefly III
 
@@ -46,6 +46,8 @@ cli-anything-devfinance --json ledger sync --firefly-account 3 --yes
 ```
 
 One withdrawal per spend line, tagged `cli-anything-devfinance`. Needs `cli-anything-firefly-iii` with `FIREFLY_III_BASE_URL` + `FIREFLY_III_PAT`. Safe to re-run, Firefly rejects duplicates.
+
+Refused when the account's currency differs from the lines (`--currency` picks which lines), or when a source failed in the snapshot (`--allow-partial` to write anyway).
 
 ## Commands
 
@@ -57,7 +59,7 @@ One withdrawal per spend line, tagged `cli-anything-devfinance`. Needs `cli-anyt
 | `report burn [--months N]` | average revenue, spend, net |
 | `report runway [--months N]` | cash / burn. Needs `cash` in config |
 | `find unused` | waste candidates, live |
-| `ledger sync --firefly-account ID` | spend → Firefly. `--dry-run`, `--yes`, `--currency`, `--month` |
+| `ledger sync --firefly-account ID` | spend → Firefly. `--dry-run`, `--yes`, `--currency`, `--month`, `--allow-partial` |
 | `audit list` | local write log |
 
 No args → REPL.

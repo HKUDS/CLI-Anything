@@ -59,7 +59,13 @@ def month_report(lines: list[Line], base: str, fx: dict) -> dict:
 
 
 def burn(month_snaps: dict, months: int, base: str, fx: dict) -> dict:
-    used = sorted(month_snaps)[-months:] if months > 0 else []
+    """Average over the last N months. A month whose snapshot has source errors
+    is left out (listed in incomplete_months): a missing spend source would
+    read as zero spend and overstate runway."""
+    window = sorted(month_snaps)[-months:] if months > 0 else []
+    incomplete = {m: sorted(month_snaps[m].get("errors") or {}) for m in window
+                  if month_snaps[m].get("errors")}
+    used = [m for m in window if m not in incomplete]
     revs, spends, missing = [], [], set()
     for m in used:
         t = totals([Line.from_dict(d) for d in month_snaps[m]["lines"]])
@@ -73,6 +79,7 @@ def burn(month_snaps: dict, months: int, base: str, fx: dict) -> dict:
     return {
         "base_currency": base,
         "months_used": used,
+        "incomplete_months": incomplete,
         "avg_revenue_base": d2(avg(revs)) if ok else None,
         "avg_spend_base": d2(avg(spends)) if ok else None,
         "avg_net_base": d2(avg(revs) - avg(spends)) if ok else None,

@@ -366,36 +366,71 @@ def test_find_unused(monkeypatch, home):
     assert "no token" in out["errors"]["hetzner"]
 
 
+FF = "cli-anything-firefly-iii"
+
+
+def acct(cur):
+    return {(FF, ("accounts", "get", "--id", "3")): {"data": {"id": "3", "attributes": {"currency_code": cur}}}}
+
+
 def test_ledger_sync_dry_run_and_needs_yes(monkeypatch, home):
-    run = use(monkeypatch, ALL_OUT)
+    run = use(monkeypatch, {**ALL_OUT, **acct("USD")})
     cli("pull")
     n = len(run.calls)
     out = json.loads(cli("ledger", "sync", "--firefly-account", "3", "--dry-run").output)
     assert out["dry_run"] is True and out["count"] == 1
+    assert out["account_currency"] == "USD" and out["currency_ok"] is True and out["complete"] is True
     assert out["planned"][0]["description"] == "porkbun domain:a.com 2026-12"
+    assert [c[1][:2] for c in run.calls[n:]] == [["accounts", "get"]]  # read only
     r = cli("ledger", "sync", "--firefly-account", "3")
     assert r.exit_code == 1 and "--yes" in r.output
-    assert len(run.calls) == n
+    assert len(run.calls) == n + 1
 
 
 def test_ledger_sync_currency_filter(monkeypatch, home):
-    use(monkeypatch, ALL_OUT)
+    use(monkeypatch, {**ALL_OUT, **acct("EUR")})
     cli("pull")
     out = json.loads(cli("ledger", "sync", "--firefly-account", "3", "--currency", "EUR", "--dry-run").output)
     assert out["count"] == 2 and {p["amount"] for p in out["planned"]} == {"4.51"}
 
 
+def test_ledger_sync_refuses_account_currency_mismatch(monkeypatch, home):
+    run = use(monkeypatch, {**ALL_OUT, **acct("USD")})
+    cli("pull")
+    out = json.loads(cli("ledger", "sync", "--firefly-account", "3", "--currency", "EUR", "--dry-run").output)
+    assert out["account_currency"] == "USD" and out["currency_ok"] is False
+    r = cli("ledger", "sync", "--firefly-account", "3", "--currency", "EUR", "--yes")
+    assert r.exit_code == 1 and "in USD, lines are EUR" in json.loads(r.output)["error"]
+    assert not any(c[1][:2] == ["transactions", "create"] for c in run.calls)
+
+
+def test_ledger_sync_refuses_partial_snapshot(monkeypatch, home):
+    outputs = {**ALL_OUT, **acct("EUR")}
+    outputs[("cli-anything-porkbun", ("report", "renewals", "--days", "365"))] = SourceError("p", "down")
+    run = use(monkeypatch, outputs)
+    cli("pull")
+    dry = json.loads(cli("ledger", "sync", "--firefly-account", "3", "--currency", "EUR", "--dry-run").output)
+    assert dry["complete"] is False and "porkbun" in dry["source_errors"]
+    r = cli("ledger", "sync", "--firefly-account", "3", "--currency", "EUR", "--yes")
+    assert r.exit_code == 1 and "porkbun" in r.output and "--allow-partial" in r.output
+    assert not any(c[1][:2] == ["transactions", "create"] for c in run.calls)
+    monkeypatch.setattr(devfinance_cli, "_run", lambda exe, args: {"data": {"id": "1"}} if args[0] == "transactions"
+                        else run(exe, args))
+    out = json.loads(cli("ledger", "sync", "--firefly-account", "3", "--currency", "EUR", "--yes",
+                         "--allow-partial").output)
+    assert out["created"] == 2 and out["complete"] is False and "porkbun" in out["source_errors"]
+
+
 def test_ledger_sync_yes(monkeypatch, home):
-    ff = "cli-anything-firefly-iii"
     base = ["transactions", "create", "--source-account", "3", "--type", "withdrawal", "--date", "2026-12-01"]
-    web = (ff, tuple(base + ["--description", "hetzner server:web 2026-12", "--amount", "4.51",
+    web = (FF, tuple(base + ["--description", "hetzner server:web 2026-12", "--amount", "4.51",
                              "--category", "devfinance:hetzner", "--tags", "cli-anything-devfinance,hetzner",
                              "--notes", "estimate"]))
-    old = (ff, tuple(base + ["--description", "hetzner server:old 2026-12", "--amount", "4.51",
+    old = (FF, tuple(base + ["--description", "hetzner server:old 2026-12", "--amount", "4.51",
                              "--category", "devfinance:hetzner", "--tags", "cli-anything-devfinance,hetzner",
                              "--notes", "estimate"]))
-    run = use(monkeypatch, {**ALL_OUT, web: {"data": {"id": "1"}},
-                            old: SourceError(ff, "Request parameter error: Duplicate of transaction #9.")})
+    run = use(monkeypatch, {**ALL_OUT, **acct("EUR"), web: {"data": {"id": "1"}},
+                            old: SourceError(FF, "Request parameter error: Duplicate of transaction #9.")})
     cli("pull")
     r = cli("ledger", "sync", "--firefly-account", "3", "--currency", "EUR", "--yes")
     assert r.exit_code == 0, r.output
@@ -407,19 +442,63 @@ def test_ledger_sync_yes(monkeypatch, home):
 
 
 def test_ledger_sync_failure_exit_1(monkeypatch, home):
-    ff = "cli-anything-firefly-iii"
     use(monkeypatch, ALL_OUT)
     cli("pull")
+    outputs = {**ALL_OUT, **acct("USD")}
 
     def run(exe, args):
-        if exe == ff:
-            raise SourceError(ff, "FIREFLY_III_BASE_URL and FIREFLY_III_PAT are required")
-        return ALL_OUT[(exe, tuple(args))]
+        if args[:2] == ["transactions", "create"]:
+            raise SourceError(FF, "Request failed: 500")
+        return outputs[(exe, tuple(args))]
 
     monkeypatch.setattr(devfinance_cli, "_run", run)
     r = cli("ledger", "sync", "--firefly-account", "3", "--yes")
     assert r.exit_code == 1
-    assert "FIREFLY_III" in json.loads(r.output)["failed"][0]["error"]
+    assert "500" in json.loads(r.output)["failed"][0]["error"]
+
+
+def test_ledger_sync_firefly_not_configured(monkeypatch, home):
+    use(monkeypatch, ALL_OUT)
+    cli("pull")
+
+    def run(exe, args):
+        if exe == FF:
+            raise SourceError(FF, "FIREFLY_III_BASE_URL and FIREFLY_III_PAT are required")
+        return ALL_OUT[(exe, tuple(args))]
+
+    monkeypatch.setattr(devfinance_cli, "_run", run)
+    r = cli("ledger", "sync", "--firefly-account", "3", "--yes")
+    assert r.exit_code == 1 and "FIREFLY_III" in json.loads(r.output)["error"]
+
+
+def test_burn_skips_months_with_source_errors():
+    good = {"lines": [L("x", "spend", "100", month="2026-11").to_dict()], "errors": {}}
+    bad = {"lines": [L("x", "revenue", "500", month="2026-12").to_dict()], "errors": {"hetzner": "no token"}}
+    b = burn({"2026-11": good, "2026-12": bad}, 3, "USD", {})
+    assert b["months_used"] == ["2026-11"] and b["incomplete_months"] == {"2026-12": ["hetzner"]}
+    assert b["avg_net_base"] == "-100.00"
+    only_bad = burn({"2026-12": bad}, 3, "USD", {})
+    assert only_bad["months_used"] == [] and only_bad["avg_net_base"] is None
+
+
+def test_report_runway_incomplete(monkeypatch, home):
+    write_config(home, fx={"EUR": "1.00"}, cash={"amount": "100", "currency": "USD"})
+    outputs = dict(ALL_OUT)
+    outputs[("cli-anything-hetzner", ("report", "cost"))] = SourceError("h", "no token")
+    use(monkeypatch, outputs)
+    cli("pull")
+    out = json.loads(cli("report", "runway").output)
+    # Hetzner spend missing -> would look profitable. Must not.
+    assert out["status"] == "incomplete" and out["months"] is None
+    assert out["incomplete_months"] == {"2026-12": ["hetzner"]}
+    month = json.loads(cli("report", "month").output)
+    assert month["complete"] is False and "hetzner" in month["source_errors"]
+
+
+def test_minor_to_decimal_isk_ugx():
+    # Stripe sends ISK/UGX x100 (docs.stripe.com/currencies special cases)
+    assert minor_to_decimal(500, "ugx") == Decimal("5")
+    assert minor_to_decimal(500, "isk") == Decimal("5")
 
 
 def test_audit_list(home):

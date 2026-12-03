@@ -38,6 +38,8 @@ Stripe, Hetzner and Porkbun only answer "what is it now". So `pull` saves a snap
 
 `report burn --months N` takes the latest snapshot of each month and averages the last N months that have one. Run `pull` once a month (cron) and history builds up.
 
+A month whose snapshot has a failed source is left out of the average and listed in `incomplete_months`. A missing spend source would read as zero spend and make runway look longer than it is. All months incomplete → `runway` says `status: incomplete`, no number. Don't use a source? Drop it from `sources` in config so it stops failing.
+
 ## Currencies
 
 Never converted without a rate you set. Config:
@@ -78,9 +80,9 @@ Writes one Firefly III withdrawal per spend line of a month:
 | tags | `cli-anything-devfinance,<source>` |
 | notes | `estimate` when the line is one |
 
-Only lines in one currency per run (`--currency`, default base), because a Firefly account has one currency.
+Only lines in one currency per run (`--currency`, default base), because a Firefly account has one currency. The Firefly CLI can't set a currency per transaction, so devfinance reads the account's currency first (`accounts get --id`). Account currency ≠ line currency → refused, otherwise 4.51 EUR would be booked as 4.51 USD.
 
-Guards, same as the other money harnesses: `--dry-run` shows the plan and calls nothing. Without `--yes` → refused. Every create attempt → `audit.jsonl` row (`created`, `duplicate`, `failed`).
+Guards, same as the other money harnesses: `--dry-run` shows the plan, account currency and any failed sources, and writes nothing. Without `--yes` → refused. Snapshot with a failed source → refused unless `--allow-partial`, because that source's spend would be silently missing from the books. Every create attempt → `audit.jsonl` row (`created`, `duplicate`, `failed`).
 
 Re-runs: the Firefly harness sends `error_if_duplicate_hash: true`, so Firefly rejects an identical transaction. Devfinance counts that as `skipped_duplicate`, not a failure. Any other failure → listed in `failed`, exit 1.
 

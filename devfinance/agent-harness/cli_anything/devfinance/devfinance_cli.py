@@ -195,8 +195,9 @@ def report_month(st, month):
     snap = _latest_snapshot(month)
     lines = [Line.from_dict(d) for d in snap["lines"]]
     r = month_report(lines, cfg.base_currency, cfg.fx)
+    errors = snap.get("errors") or {}
     _out(st, {"month": snap["month"], "taken_at": snap["taken_at"], **r,
-              "source_errors": snap.get("errors", {})})
+              "complete": not errors, "source_errors": errors})
 
 
 @report.command("burn")
@@ -228,12 +229,17 @@ def report_runway(st, months):
     cash_base, miss_cash = to_base({cfg.cash[1]: cfg.cash[0]}, cfg.base_currency, cfg.fx)
     missing = sorted(set(b["missing_fx"]) | set(miss_cash))
     out = {"base_currency": cfg.base_currency, "months_used": b["months_used"],
+           "incomplete_months": b["incomplete_months"],
            "cash_base": None if cash_base is None else d2(cash_base),
            "avg_net_base": b["avg_net_base"], "missing_fx": missing,
            "months": None, "status": None,
            "note": "Estimate from list prices and MRR. Not financial advice."}
     if not missing and b["avg_net_base"] is not None:
         out.update(runway(cash_base, Decimal(b["avg_net_base"])))
+    elif not b["months_used"] and b["incomplete_months"]:
+        out["status"] = "incomplete"
+        out["note"] = ("Every month in range has a failed source. Fix it and re-run pull, "
+                       "or drop the source from config sources.")
     _out(st, out)
 
 
@@ -267,23 +273,36 @@ def find_unused(st):
 # ── ledger ───────────────────────────────────────────────────────────
 
 
+def _firefly_currency(account_id: int) -> str:
+    """Currency of a Firefly account, via cli-anything-firefly-iii accounts get."""
+    res = _run(FIREFLY, ["accounts", "get", "--id", str(account_id)])
+    attrs = (res.get("data") or {}).get("attributes") or {}
+    code = attrs.get("currency_code") or attrs.get("primary_currency_code") or attrs.get("native_currency_code")
+    if not code:
+        raise RuntimeError(f"Could not read the currency of Firefly account {account_id}.")
+    return str(code).upper()
+
+
 @cli.group()
 def ledger():
     """Push spend into Firefly III (via cli-anything-firefly-iii)."""
 
 
 @ledger.command("sync")
-@click.option("--firefly-account", required=True, help="Firefly asset account id that pays.")
+@click.option("--firefly-account", required=True, type=int, help="Firefly asset account id that pays.")
 @click.option("--month", help="YYYY-MM. Default: latest snapshot.")
 @click.option("--currency", help="Only lines in this currency. Default: base_currency.")
 @click.option("--dry-run", is_flag=True)
 @click.option("--yes", is_flag=True, help="Confirm writes to Firefly.")
+@click.option("--allow-partial", is_flag=True,
+              help="Write even though a source failed in this snapshot (its spend will be missing).")
 @click.pass_obj
 @handle_error
-def ledger_sync(st, firefly_account, month, currency, dry_run, yes):
+def ledger_sync(st, firefly_account, month, currency, dry_run, yes, allow_partial):
     """One Firefly withdrawal per spend line. Firefly rejects duplicates, so re-runs are safe."""
     cfg = _config()
     snap = _latest_snapshot(month)
+    errors = snap.get("errors") or {}
     cur = (currency or cfg.base_currency).upper()
     planned = []
     for d in snap["lines"]:
@@ -295,12 +314,23 @@ def ledger_sync(st, firefly_account, month, currency, dry_run, yes):
                         "category": f"devfinance:{x.source}",
                         "tags": f"cli-anything-devfinance,{x.source}", "estimate": x.estimate})
     if dry_run:
+        acct_cur = _firefly_currency(firefly_account)
         _out(st, {"dry_run": True, "month": snap["month"], "currency": cur,
-                  "count": len(planned), "planned": planned}, "Dry run. Nothing sent to Firefly.")
+                  "account_currency": acct_cur, "currency_ok": acct_cur == cur,
+                  "complete": not errors, "source_errors": errors,
+                  "count": len(planned), "planned": planned}, "Dry run. Nothing written to Firefly.")
         return
     if not yes:
         raise GuardError(f"Would create {len(planned)} Firefly transaction(s). "
                          "Preview with --dry-run, then re-run with --yes.")
+    if errors and not allow_partial:
+        raise GuardError(f"Snapshot for {snap['month']} is missing source(s): {', '.join(sorted(errors))}. "
+                         "Their spend would be left out. Fix and re-run pull, or pass --allow-partial.")
+    acct_cur = _firefly_currency(firefly_account)
+    if acct_cur != cur:
+        raise GuardError(f"Firefly account {firefly_account} is in {acct_cur}, lines are {cur}. "
+                         f"The Firefly CLI can't set a currency per transaction, so amounts would be "
+                         f"booked as {acct_cur}. Use an account in {cur} or --currency {acct_cur}.")
     created, dupes, failed = 0, 0, []
     for p in planned:
         args = ["transactions", "create", "--source-account", str(firefly_account),
@@ -324,7 +354,8 @@ def ledger_sync(st, firefly_account, month, currency, dry_run, yes):
         created += 1
         _audit({**entry, "result": "created"})
     _out(st, {"month": snap["month"], "currency": cur, "created": created,
-              "skipped_duplicate": dupes, "failed": failed})
+              "skipped_duplicate": dupes, "failed": failed,
+              "complete": not errors, "source_errors": errors})
     if failed and not _repl_mode:
         sys.exit(1)
 
