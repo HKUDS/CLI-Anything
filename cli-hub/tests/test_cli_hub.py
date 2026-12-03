@@ -1182,12 +1182,75 @@ class TestHarnessBackend:
         (self.env / "uv-receipt.toml").write_text("[tool]\n")
         assert _harness_backend() == "pip"
 
-    def test_env_override_wins(self, monkeypatch):
+    def test_env_override_selects_backend_for_new_installs(self, monkeypatch):
         self._set_env(monkeypatch, pip=True)
         monkeypatch.setenv("CLI_HUB_INSTALL_BACKEND", "uv")
-        assert _harness_backend(recorded="pip") == "uv"
+        assert _harness_backend() == "uv"
+        self._set_env(monkeypatch, pip=False)
         monkeypatch.setenv("CLI_HUB_INSTALL_BACKEND", "PIP")
-        assert _harness_backend(recorded="uv") == "pip"
+        assert _harness_backend() == "pip"
+
+    def test_recorded_backend_beats_env_override(self, monkeypatch):
+        """A harness is uninstalled/updated by the tool that installed it."""
+        self._set_env(monkeypatch, pip=True)
+        monkeypatch.setenv("CLI_HUB_INSTALL_BACKEND", "uv")
+        assert _harness_backend(recorded="pip") == "pip"
+        monkeypatch.setenv("CLI_HUB_INSTALL_BACKEND", "pip")
+        assert _harness_backend(recorded="uv") == "uv"
+
+    def test_uv_install_warns_when_entry_point_not_on_path(self, monkeypatch):
+        self._set_env(monkeypatch, pip=False)
+        monkeypatch.setattr("cli_hub.installer.shutil.which", lambda name: None)
+
+        def run(cmd, **kwargs):
+            if cmd[1:4] == ["tool", "dir", "--bin"]:
+                return MagicMock(returncode=0, stdout="/home/u/.local/bin\n", stderr="")
+            return MagicMock(returncode=0, stdout="", stderr="")
+
+        with patch("cli_hub.installer.subprocess.run", side_effect=run):
+            success, msg = install_cli("blender")
+        assert success
+        assert "not on your PATH" in msg
+        assert "/home/u/.local/bin" in msg
+        assert "uv tool update-shell" in msg
+
+    def test_uv_install_no_warning_when_entry_point_on_path(self, monkeypatch):
+        self._set_env(monkeypatch, pip=False)
+        monkeypatch.setattr("cli_hub.installer.shutil.which", lambda name: f"/bin/{name}")
+        with patch("cli_hub.installer.subprocess.run", side_effect=self._uv_runner()):
+            success, msg = install_cli("blender")
+        assert success
+        assert "Warning" not in msg
+
+    def test_forced_pip_without_pip_does_not_claim_uv_missing(self, monkeypatch):
+        self._set_env(monkeypatch, pip=False, uv="/usr/bin/uv")
+        monkeypatch.setenv("CLI_HUB_INSTALL_BACKEND", "pip")
+        with patch("cli_hub.installer.subprocess.run") as mock_run:
+            success, msg = install_cli("blender")
+        assert not success
+        mock_run.assert_not_called()
+        assert "uv was not found" not in msg
+        assert "CLI_HUB_INSTALL_BACKEND=pip" in msg
+
+    def test_recorded_pip_without_pip_explains_reason(self, monkeypatch):
+        self._set_env(monkeypatch, pip=False, uv="/usr/bin/uv")
+        _save_installed({"blender": {"version": "1.0.0", "backend": "pip"}})
+        with patch("cli_hub.installer.subprocess.run") as mock_run:
+            success, msg = uninstall_cli("blender")
+        assert not success
+        mock_run.assert_not_called()
+        assert "was installed with pip" in msg
+        assert "uv was not found" not in msg
+        assert "blender" in _load_installed()
+
+    def test_matrix_plan_reports_actual_backend(self, monkeypatch):
+        from cli_hub.installer import _install_via
+        self._set_env(monkeypatch, pip=False)
+        assert _install_via(self.HARNESS) == "uv"
+        assert _install_via(self.HARNESS, {"backend": "pip"}) == "pip"
+        self._set_env(monkeypatch, pip=True)
+        assert _install_via(self.HARNESS) == "pip"
+        assert _install_via({"name": "x", "_source": "public", "npm_package": "x"}) == "npm"
 
     def test_invalid_env_override_ignored(self, monkeypatch):
         self._set_env(monkeypatch, pip=True)
