@@ -113,3 +113,99 @@ def test_get_keys(monkeypatch):
     monkeypatch.setenv("PORKBUN_API_KEY", " pk1_sb_a ")
     monkeypatch.setenv("PORKBUN_SECRET_API_KEY", "sk1_sb_b")
     assert get_keys() == ("pk1_sb_a", "sk1_sb_b")
+
+
+# ── guard ────────────────────────────────────────────────────────────
+
+from cli_anything.porkbun.core.guard import (  # noqa: E402
+    AuditLog,
+    GuardConfig,
+    GuardError,
+    check_mode,
+    check_spend,
+    idempotency_key,
+    key_mode,
+)
+
+
+def test_key_mode():
+    assert key_mode("pk1_sb_abc") == "sandbox"
+    assert key_mode("pk1_abc") == "live"
+
+
+def test_check_mode():
+    with pytest.raises(GuardError, match="--live"):
+        check_mode("pk1_abc", live_flag=False)
+    assert check_mode("pk1_abc", live_flag=True) == "live"
+    with pytest.raises(GuardError):
+        check_mode("pk1_sb_abc", live_flag=True)
+    assert check_mode("pk1_sb_abc", live_flag=False) == "sandbox"
+
+
+def test_guard_config_load(tmp_path):
+    assert GuardConfig.load(tmp_path / "nope.json") == GuardConfig(None, None)
+    p = tmp_path / "c.json"
+    p.write_text('{"max_order_cents": 2000, "daily_spend_cap_cents": 5000}')
+    assert GuardConfig.load(p) == GuardConfig(2000, 5000)
+
+
+def test_check_spend_live_needs_caps():
+    with pytest.raises(GuardError, match="max_order_cents"):
+        check_spend(GuardConfig(None, None), "live", 973, 0)
+    with pytest.raises(GuardError):
+        check_spend(GuardConfig(2000, None), "live", 973, 0)
+    check_spend(GuardConfig(None, None), "sandbox", 973, 0)
+
+
+def test_check_spend_caps():
+    cfg = GuardConfig(1000, 1500)
+    check_spend(cfg, "live", 1000, 0)
+    with pytest.raises(GuardError, match="max_order"):
+        check_spend(cfg, "live", 1001, 0)
+    with pytest.raises(GuardError, match="daily"):
+        check_spend(cfg, "live", 600, 1000)
+    with pytest.raises(GuardError):
+        check_spend(cfg, "sandbox", 1001, 0)
+
+
+def test_audit_spent_today(tmp_path):
+    log = AuditLog(tmp_path / "a.jsonl")
+    log.append({"action": "domain.register", "mode": "live", "cost": 973, "ok": True})
+    log.append({"action": "domain.renew", "mode": "live", "cost": 1000, "ok": True})
+    log.append({"action": "domain.renew", "mode": "live", "cost": 5000, "ok": False})
+    log.append({"action": "domain.register", "mode": "sandbox", "cost": 999, "ok": True})
+    log.append({"action": "domain.auto_renew", "mode": "live", "ok": True})
+    assert log.spent_today("live") == 1973
+    assert log.spent_today("sandbox") == 999
+    assert len(log.read(limit=2)) == 2 and "ts" in log.read()[0]
+
+
+def test_idempotency_key_ignores_secrets():
+    a = idempotency_key("/domain/create/x.com", {"cost": 973, "apikey": "1", "secretapikey": "2"}, "2026-12-03")
+    b = idempotency_key("/domain/create/x.com", {"cost": 973, "apikey": "9", "secretapikey": "9"}, "2026-12-03")
+    c = idempotency_key("/domain/create/x.com", {"cost": 974}, "2026-12-03")
+    assert a == b != c and a.startswith("cli-")
+
+
+# ── reports ──────────────────────────────────────────────────────────
+
+from datetime import date  # noqa: E402
+
+from cli_anything.porkbun.core.reports import renewal_forecast  # noqa: E402
+
+
+def test_renewal_forecast():
+    domains = [
+        {"domain": "a.com", "tld": "com", "expireDate": "2027-01-10 12:00:00", "autoRenew": 1},
+        {"domain": "b.io", "tld": "io", "expireDate": "2027-03-01 00:00:00", "autoRenew": 0},
+        {"domain": "c.com", "tld": "com", "expireDate": "2028-06-01 00:00:00", "autoRenew": 1},
+        {"domain": "d.zz", "tld": "zz", "expireDate": "2027-01-01 00:00:00", "autoRenew": 1},
+    ]
+    pricing = {"com": {"renewal": "10.37"}, "io": {"renewal": "45.00"}}
+    r = renewal_forecast(domains, pricing, days=120, today=date(2026, 12, 3))
+    names = [d["domain"] for d in r["domains"]]
+    assert names == ["d.zz", "a.com", "b.io"]
+    assert r["total_cents"] == 1037 + 4500
+    assert r["auto_renew_cents"] == 1037
+    assert r["unknown_tld"] == ["d.zz"]
+    assert r["domains"][2]["auto_renew"] is False
