@@ -1,0 +1,132 @@
+"""Safety checks for commands that touch money.
+
+- Live keys need an explicit --live flag.
+- Refunds respect per-refund and per-day caps from config.json.
+  In live mode a refund with no cap configured for its currency is refused.
+- Every executed write lands in an append-only JSONL audit log.
+- POSTs carry a deterministic idempotency key, so an agent that retries
+  the same command on the same day does not create a second object.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+
+from cli_anything.stripe.core.money import format_minor
+
+CONFIG_HINT = "~/.cli-anything-stripe/config.json"
+
+
+class GuardError(RuntimeError):
+    pass
+
+
+def key_mode(key: str) -> str:
+    for prefix in ("sk_test_", "rk_test_"):
+        if key.startswith(prefix):
+            return "test"
+    for prefix in ("sk_live_", "rk_live_"):
+        if key.startswith(prefix):
+            return "live"
+    raise ValueError(
+        "STRIPE_API_KEY must be a secret (sk_) or restricted (rk_) key. "
+        "Publishable keys (pk_) cannot call these endpoints."
+    )
+
+
+def check_mode(key: str, live_flag: bool) -> str:
+    mode = key_mode(key)
+    if mode == "live" and not live_flag:
+        raise GuardError(
+            "STRIPE_API_KEY is a live key. Real money is at stake. "
+            "Pass --live to confirm you mean it."
+        )
+    if mode == "test" and live_flag:
+        raise GuardError("--live was passed but STRIPE_API_KEY is a test key.")
+    return mode
+
+
+@dataclass(frozen=True)
+class GuardConfig:
+    max_refund: dict[str, int] = field(default_factory=dict)
+    daily_refund_cap: dict[str, int] = field(default_factory=dict)
+
+    @classmethod
+    def load(cls, path: Path) -> "GuardConfig":
+        path = Path(path)
+        if not path.is_file():
+            return cls({}, {})
+        raw = json.loads(path.read_text(encoding="utf-8"))
+
+        def norm(d):
+            return {str(k).lower(): int(v) for k, v in (d or {}).items()}
+
+        return cls(norm(raw.get("max_refund")), norm(raw.get("daily_refund_cap")))
+
+
+def check_refund(cfg: GuardConfig, mode: str, amount: int, currency: str,
+                 spent_today: int) -> None:
+    cur = currency.lower()
+    per = cfg.max_refund.get(cur)
+    daily = cfg.daily_refund_cap.get(cur)
+    if mode == "live" and (per is None or daily is None):
+        raise GuardError(
+            f"Live refunds in {cur.upper()} need max_refund and daily_refund_cap "
+            f"set for '{cur}' in {CONFIG_HINT} (amounts in minor units, "
+            'e.g. {"max_refund": {"usd": 5000}, "daily_refund_cap": {"usd": 20000}}).'
+        )
+    if per is not None and amount > per:
+        raise GuardError(
+            f"Refund {format_minor(amount, cur)} is over max_refund "
+            f"{format_minor(per, cur)}."
+        )
+    if daily is not None and spent_today + amount > daily:
+        raise GuardError(
+            f"Refund {format_minor(amount, cur)} would bring today's refunds to "
+            f"{format_minor(spent_today + amount, cur)}, over daily_refund_cap "
+            f"{format_minor(daily, cur)}."
+        )
+
+
+def _today() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def idempotency_key(method: str, path: str, params: dict, day: str | None = None) -> str:
+    payload = json.dumps(
+        [method.upper(), path, params, day or _today()], sort_keys=True, default=str
+    )
+    return "cli-" + hashlib.sha256(payload.encode()).hexdigest()[:32]
+
+
+class AuditLog:
+    def __init__(self, path: Path):
+        self.path = Path(path)
+
+    def append(self, entry: dict) -> None:
+        row = {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), **entry}
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, default=str) + "\n")
+
+    def read(self, limit: int | None = None) -> list[dict]:
+        if not self.path.is_file():
+            return []
+        rows = [json.loads(line) for line in self.path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        return rows[-limit:] if limit else rows
+
+    def refunded_today(self, currency: str, mode: str) -> int:
+        today = _today()
+        return sum(
+            int(r.get("amount") or 0)
+            for r in self.read()
+            if r.get("action") == "refund.create"
+            and r.get("ok")
+            and r.get("mode") == mode
+            and str(r.get("currency", "")).lower() == currency.lower()
+            and str(r.get("ts", "")).startswith(today)
+        )

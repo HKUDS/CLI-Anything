@@ -132,3 +132,82 @@ def test_get_api_key(monkeypatch):
         get_api_key()
     monkeypatch.setenv("STRIPE_API_KEY", " sk_test_1 ")
     assert get_api_key() == "sk_test_1"
+
+
+# ── guard ────────────────────────────────────────────────────────────
+
+from cli_anything.stripe.core.guard import (  # noqa: E402
+    AuditLog,
+    GuardConfig,
+    GuardError,
+    check_mode,
+    check_refund,
+    idempotency_key,
+    key_mode,
+)
+
+
+def test_key_mode():
+    assert key_mode("sk_test_1") == "test"
+    assert key_mode("rk_live_1") == "live"
+    with pytest.raises(ValueError):
+        key_mode("pk_test_1")
+
+
+def test_check_mode_blocks_live_without_flag():
+    with pytest.raises(GuardError, match="--live"):
+        check_mode("sk_live_1", live_flag=False)
+    assert check_mode("sk_live_1", live_flag=True) == "live"
+    with pytest.raises(GuardError):
+        check_mode("sk_test_1", live_flag=True)
+    assert check_mode("sk_test_1", live_flag=False) == "test"
+
+
+def test_check_refund_live_requires_cap():
+    with pytest.raises(GuardError, match="config"):
+        check_refund(GuardConfig({}, {}), "live", 100, "usd", 0)
+    check_refund(GuardConfig({}, {}), "test", 100, "usd", 0)
+
+
+def test_check_refund_caps():
+    cfg = GuardConfig({"usd": 5000}, {"usd": 8000})
+    check_refund(cfg, "live", 5000, "usd", 0)
+    with pytest.raises(GuardError):
+        check_refund(cfg, "live", 5001, "usd", 0)
+    with pytest.raises(GuardError):
+        check_refund(cfg, "live", 4000, "usd", 4001)
+    # caps also apply in test mode once set
+    with pytest.raises(GuardError):
+        check_refund(cfg, "test", 5001, "usd", 0)
+
+
+def test_guard_config_load(tmp_path):
+    assert GuardConfig.load(tmp_path / "missing.json") == GuardConfig({}, {})
+    p = tmp_path / "config.json"
+    p.write_text('{"max_refund": {"USD": 5000}, "daily_refund_cap": {"usd": 9000}}')
+    cfg = GuardConfig.load(p)
+    assert cfg.max_refund == {"usd": 5000}
+    assert cfg.daily_refund_cap == {"usd": 9000}
+
+
+def test_audit_log_roundtrip_and_daily_sum(tmp_path):
+    log = AuditLog(tmp_path / "a.jsonl")
+    assert log.read() == []
+    log.append({"action": "refund.create", "mode": "live", "amount": 300,
+                "currency": "usd", "ok": True})
+    log.append({"action": "refund.create", "mode": "test", "amount": 999,
+                "currency": "usd", "ok": True})
+    log.append({"action": "refund.create", "mode": "live", "amount": 50,
+                "currency": "usd", "ok": False})
+    assert log.refunded_today("usd", "live") == 300
+    rows = log.read()
+    assert len(rows) == 3 and "ts" in rows[0]
+    assert len(log.read(limit=1)) == 1
+
+
+def test_idempotency_key_stable():
+    a = idempotency_key("POST", "/v1/refunds", {"charge": "ch_1"}, "2026-12-03")
+    assert a == idempotency_key("POST", "/v1/refunds", {"charge": "ch_1"}, "2026-12-03")
+    assert a != idempotency_key("POST", "/v1/refunds", {"charge": "ch_2"}, "2026-12-03")
+    assert a != idempotency_key("POST", "/v1/refunds", {"charge": "ch_1"}, "2026-12-04")
+    assert a.startswith("cli-")
