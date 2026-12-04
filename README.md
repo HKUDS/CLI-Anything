@@ -1364,6 +1364,13 @@ Each application received complete, production-ready CLI interfaces — not demo
 <td align="center">✅ 14</td>
 </tr>
 <tr>
+<td align="center"><strong>📊 <a href="devfinance/agent-harness/">Devfinance</a></strong></td>
+<td>Solo-dev revenue, spend, burn, runway from the Stripe, Hetzner and Porkbun harnesses. Snapshots, user-set FX only, waste finder, Firefly III sync with dry run + audit</td>
+<td><code>cli-anything-devfinance</code></td>
+<td>subprocess over sibling cli-anything harnesses</td>
+<td align="center">✅ 50</td>
+</tr>
+<tr>
 <td align="center"><strong>🗺️ <a href="QGIS/agent-harness/">QGIS</a></strong></td>
 <td>Geospatial Analysis &amp; Mapping</td>
 <td><code>cli-anything-qgis</code></td>
@@ -1383,13 +1390,6 @@ Each application received complete, production-ready CLI interfaces — not demo
 <td><code>cli-anything-tigris</code></td>
 <td>subprocess wrapping the official <code>tigris</code> CLI</td>
 <td align="center">✅ <a href="tigris/agent-harness/">New</a></td>
-</tr>
-<tr>
-<td align="center"><strong>📊 <a href="devfinance/agent-harness/">Devfinance</a></strong></td>
-<td>Solo-dev revenue, spend, burn, runway from the Stripe, Hetzner and Porkbun harnesses. Snapshots, user-set FX only, waste finder, Firefly III sync with dry run + audit</td>
-<td><code>cli-anything-devfinance</code></td>
-<td>subprocess over sibling cli-anything harnesses</td>
-<td align="center">✅ 50</td>
 </tr>
 <tr>
 <td align="center" colspan="4"><strong>Total</strong></td>
