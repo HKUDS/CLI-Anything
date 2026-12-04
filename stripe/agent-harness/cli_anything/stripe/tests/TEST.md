@@ -4,7 +4,7 @@
 
 | File | Count | Needs |
 |---|---|---|
-| `test_core.py` | 57 | nothing. Fake HTTP session, fake client, Click `CliRunner` |
+| `test_core.py` | 62 | nothing. Fake HTTP session, fake client, Click `CliRunner` |
 | `test_full_e2e.py` `TestCLISubprocess` | 5 | installed `cli-anything-stripe` (falls back to `python -m`) |
 | `test_full_e2e.py` `TestStripeTestMode` | 4 | `STRIPE_API_KEY=sk_test_...`. Skipped without it. Live keys never used |
 
@@ -85,6 +85,11 @@ cli_anything/stripe/tests/test_core.py::test_refunded_today_counts_unknown_until
 cli_anything/stripe/tests/test_core.py::test_refund_network_error_audited_as_unknown PASSED
 cli_anything/stripe/tests/test_core.py::test_refund_4xx_audited_as_failed PASSED
 cli_anything/stripe/tests/test_core.py::test_refund_payment_intent_uses_charge_balance PASSED
+cli_anything/stripe/tests/test_core.py::test_refunded_today_full_refund_replay_keeps_reserved_amount PASSED
+cli_anything/stripe/tests/test_core.py::test_refunded_today_pending_and_unknown_same_key_count_once PASSED
+cli_anything/stripe/tests/test_core.py::test_refund_logs_stripe_returned_amount PASSED
+cli_anything/stripe/tests/test_core.py::test_refund_not_sent_when_audit_unwritable PASSED
+cli_anything/stripe/tests/test_core.py::test_retry_after_midnight_reuses_unsettled_key PASSED
 cli_anything/stripe/tests/test_full_e2e.py::TestCLISubprocess::test_help PASSED
 cli_anything/stripe/tests/test_full_e2e.py::TestCLISubprocess::test_dry_run_without_key PASSED
 cli_anything/stripe/tests/test_full_e2e.py::TestCLISubprocess::test_missing_key_error_is_json PASSED
@@ -94,7 +99,7 @@ cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_status SKIP
 cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_sell_flow SKIPPED
 cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_report_mrr SKIPPED
 cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_refund_unknown_payment_intent_fails_cleanly SKIPPED
-======================== 62 passed, 4 skipped in 0.27s =========================
+======================== 67 passed, 4 skipped in 0.30s =========================
 ```
 
 Test-mode run: `STRIPE_API_KEY=sk_test_... python3 -m pytest cli_anything/stripe/tests/test_full_e2e.py -v -s`. Results go here once run with a test key.

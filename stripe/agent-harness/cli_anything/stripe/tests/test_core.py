@@ -623,3 +623,56 @@ def test_refund_payment_intent_uses_charge_balance(fake, home):
     out = json.loads(r.output)
     assert out["amount"] == 400 and out["amount_display"] == "4.00 USD"
     assert fake.calls[0][2] == {"expand": ["latest_charge"]}
+
+
+def test_refunded_today_full_refund_replay_keeps_reserved_amount(tmp_path):
+    log = AuditLog(tmp_path / "a.jsonl")
+    base = {"action": "refund.create", "mode": "live", "currency": "usd", "idempotency_key": "k1"}
+    log.append({**base, "amount": 700, "ok": False, "outcome": "unknown"})
+    # Retry: source now shows 0 refundable, replay logged with amount 0.
+    log.append({**base, "amount": 0, "ok": True, "id": "re_1"})
+    assert log.refunded_today("usd", "live") == 700
+
+
+def test_refunded_today_pending_and_unknown_same_key_count_once(tmp_path):
+    log = AuditLog(tmp_path / "a.jsonl")
+    base = {"action": "refund.create", "mode": "live", "currency": "usd", "idempotency_key": "k1"}
+    log.append({**base, "amount": 500, "ok": False, "outcome": "pending"})
+    log.append({**base, "amount": 500, "ok": False, "outcome": "unknown"})
+    assert log.refunded_today("usd", "live") == 500
+    log.append({**base, "amount": 500, "ok": False, "outcome": "pending"})
+    log.append({**base, "amount": 500, "ok": False, "outcome": "failed"})
+    assert log.refunded_today("usd", "live") == 0
+
+
+def test_refund_logs_stripe_returned_amount(fake, home):
+    fake.queue({"id": "ch_1", "amount": 1000, "amount_refunded": 1000, "currency": "usd"},
+               {"id": "re_1", "amount": 1000, "currency": "usd"})
+    run("refund", "create", "--charge", "ch_1", "--yes")
+    rows = stripe_cli.AuditLog(home / "audit.jsonl").read()
+    assert [r["outcome"] if not r["ok"] else "ok" for r in rows] == ["pending", "ok"]
+    assert rows[-1]["amount"] == 1000
+
+
+def test_refund_not_sent_when_audit_unwritable(fake, home, monkeypatch):
+    fake.queue({"id": "ch_1", "amount": 1000, "amount_refunded": 0, "currency": "usd"})
+
+    def boom(self, entry):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(stripe_cli.AuditLog, "append", boom)
+    r = run("refund", "create", "--charge", "ch_1", "--yes")
+    assert r.exit_code != 0
+    assert [c[0] for c in fake.calls] == ["GET"]  # no POST
+
+
+def test_retry_after_midnight_reuses_unsettled_key(fake, home):
+    log = stripe_cli.AuditLog(home / "audit.jsonl")
+    params = {"charge": "ch_1", "amount": 300}
+    log.append({"action": "refund.create", "mode": "test", "currency": "usd", "amount": 300,
+                "idempotency_key": "cli-yesterday", "ok": False, "outcome": "unknown",
+                "request_id": stripe_cli.request_id("POST", "/v1/refunds", params)})
+    fake.queue({"id": "ch_1", "amount": 1000, "amount_refunded": 0, "currency": "usd"},
+               {"id": "re_1", "amount": 300, "currency": "usd"})
+    run("refund", "create", "--charge", "ch_1", "--amount", "3.00", "--yes")
+    assert fake.calls[-1][3] == "cli-yesterday"

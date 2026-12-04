@@ -125,11 +125,13 @@ class AuditLog:
     def refunded_today(self, currency: str, mode: str) -> int:
         """Sum of today's refunds for the cap.
 
-        - Confirmed refunds count once per refund id (an idempotent replay
-          returns the same id and must not count twice).
-        - Unknown outcomes (network error, 5xx) count too: Stripe may have
-          refunded. They stop counting once a row with the same idempotency
-          key is confirmed or definitely failed.
+        Rows are read in order, grouped by idempotency key:
+        - "pending" (written before the POST) and "unknown" (network error,
+          5xx) reserve their amount. Stripe may have refunded.
+        - A later "failed" row (4xx) for the same key drops the reservation.
+        - A later ok row settles it. It counts max(its amount, reserved
+          amount) once per refund id, so an idempotent replay never counts
+          twice and never counts less than the original attempt.
         """
         today = _today()
         rows = [r for r in self.read()
@@ -137,18 +139,43 @@ class AuditLog:
                 and r.get("mode") == mode
                 and str(r.get("currency", "")).lower() == currency.lower()
                 and str(r.get("ts", "")).startswith(today)]
-        settled_keys = {r.get("idempotency_key") for r in rows
-                        if r.get("ok") or r.get("outcome") == "failed"}
-        total, seen_ids = 0, set()
+        total, seen_ids, reserved = 0, set(), {}
         for r in rows:
+            key, amount = r.get("idempotency_key"), int(r.get("amount") or 0)
             if r.get("ok"):
+                held = reserved.pop(key, 0)
                 if r.get("id") in seen_ids:
                     continue
                 seen_ids.add(r.get("id"))
-                total += int(r.get("amount") or 0)
-            elif r.get("outcome") == "unknown" and r.get("idempotency_key") not in settled_keys:
-                total += int(r.get("amount") or 0)
-        return total
+                total += max(amount, held)
+            elif r.get("outcome") in ("pending", "unknown"):
+                reserved[key] = max(reserved.get(key, 0), amount)
+            elif r.get("outcome") == "failed":
+                reserved.pop(key, None)
+        return total + sum(reserved.values())
+
+    def open_key(self, request_id: str, mode: str) -> str | None:
+        """Idempotency key of an unsettled attempt of this same request, any day.
+
+        A retry after UTC midnight must reuse it, or Stripe sees a new request.
+        """
+        open_keys: dict[str, str] = {}
+        for r in self.read():
+            if r.get("request_id") != request_id or r.get("mode") != mode:
+                continue
+            key = r.get("idempotency_key")
+            if r.get("ok") or r.get("outcome") == "failed":
+                open_keys.pop(key, None)
+            elif r.get("outcome") in ("pending", "unknown") and key:
+                open_keys.pop(key, None)  # move to the end: newest last
+                open_keys[key] = key
+        return next(reversed(open_keys), None) if open_keys else None
+
+
+def request_id(method: str, path: str, params: dict) -> str:
+    """Day-free hash of a request. Links retries of the same write."""
+    payload = json.dumps([method.upper(), path, params], sort_keys=True, default=str)
+    return hashlib.sha256(payload.encode()).hexdigest()[:32]
 
 
 @contextlib.contextmanager

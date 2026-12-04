@@ -24,7 +24,8 @@ export STRIPE_API_KEY=sk_test_...   # or rk_test_... restricted key
 - Live key → command fails unless `--live`. Don't add `--live` on your own. Ask the user.
 - Amounts are human (`--amount 9.99`), not cents. Zero-decimal currencies (JPY, VND, KRW...) take whole numbers.
 - Errors: exit code 1 + `{"error": "...", "type": "..."}` on stdout. `GuardError` = blocked by safety rule. Read the message, don't retry blindly.
-- Retrying the same write the same day is safe. Same idempotency key → Stripe returns the first result.
+- Retrying the same write is safe. Same day, or an earlier attempt that timed out → same idempotency key → Stripe returns the first result.
+- A timed-out refund keeps counting against `daily_refund_cap` until a retry settles it.
 - Want a 2nd identical partial refund the same day on purpose? Pass `--idempotency-key <new-unique-string>`. Otherwise Stripe returns the first refund's id.
 
 ## Commands

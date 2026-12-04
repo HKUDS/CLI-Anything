@@ -29,6 +29,7 @@ from cli_anything.stripe.core.guard import (
     check_mode,
     check_refund,
     idempotency_key,
+    request_id,
     spend_lock,
 )
 from cli_anything.stripe.core.money import format_minor, to_minor
@@ -121,9 +122,19 @@ def _write(st: dict, action: str, method: str, path: str, params: dict, *,
             f"{action}{where} changes real data. Preview with --dry-run, "
             "then re-run with --yes."
         )
-    key = (idem_key or idempotency_key(method, path, params)) if method == "POST" else None
+    rid = request_id(method, path, params) if method == "POST" else None
+    if method == "POST":
+        # Reuse the key of an unsettled attempt (e.g. a timeout before UTC
+        # midnight), so the retry can't become a second write.
+        key = idem_key or _audit().open_key(rid, mode) or idempotency_key(method, path, params)
+    else:
+        key = None
     entry = {"action": action, "mode": mode, "method": method, "path": path,
-             "idempotency_key": key, **extra}
+             "idempotency_key": key, "request_id": rid, **extra}
+    if method == "POST":
+        # Reserve before sending. If the audit log can't be written, nothing
+        # goes to Stripe, so the caps can't be bypassed.
+        _audit().append({**entry, "ok": False, "outcome": "pending"})
     try:
         result = client.request(method, path, params, idempotency_key=key)
     except Exception as e:
@@ -133,7 +144,11 @@ def _write(st: dict, action: str, method: str, path: str, params: dict, *,
         outcome = "failed" if 400 <= status < 500 else "unknown"
         _audit().append({**entry, "ok": False, "outcome": outcome, "error": str(e)})
         raise
-    _audit().append({**entry, "ok": True, "id": result.get("id")})
+    done = {**entry, "ok": True, "id": result.get("id")}
+    if isinstance(result.get("amount"), int) and "amount" in extra:
+        # A replayed POST returns the original object. Log what Stripe did.
+        done["amount"] = result["amount"]
+    _audit().append(done)
     return result
 
 
