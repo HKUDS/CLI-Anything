@@ -30,6 +30,7 @@ from cli_anything.porkbun.core.guard import (
     check_spend,
     spend_lock,
     idempotency_key,
+    request_id,
 )
 from cli_anything.porkbun.core.money import fmt_cents, to_cents
 from cli_anything.porkbun.core.reports import renewal_forecast
@@ -143,8 +144,15 @@ def _purchase(st, client, mode, action: str, path: str, domain: str, body: dict,
             raise GuardError(f"{action} {domain} costs {fmt_cents(cost)}. "
                              "Re-run with --yes to buy, or --dry-run to see the quote.")
         real = {**body, "cost": cost}
-        key = idempotency_key(path, real)
-        entry = {"action": action, "mode": mode, "domain": domain, "cost": cost, "idempotency_key": key}
+        rid = request_id(path, real)
+        # Reuse the key of an unsettled attempt (e.g. a timeout before UTC
+        # midnight), so the retry can't become a second order.
+        key = _audit().open_key(rid, mode) or idempotency_key(path, real)
+        entry = {"action": action, "mode": mode, "domain": domain, "cost": cost,
+                 "idempotency_key": key, "request_id": rid}
+        # Reserve before buying. If the audit log can't be written, nothing
+        # goes to Porkbun, so the daily cap can't be bypassed.
+        _audit().append({**entry, "ok": False, "outcome": "pending"})
         try:
             order = client.call(path, real, idempotency_key=key)
         except Exception as e:

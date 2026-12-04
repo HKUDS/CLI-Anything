@@ -481,7 +481,7 @@ def test_purchase_cap_check_buy_and_audit_inside_lock(fake, home, monkeypatch):
         "buy" if body and not body.get("dryRun") and "create" in path else "net") or real_call(path, body, **k)
     r = run("domain", "register", "x.com", "--yes")
     assert r.exit_code == 0, r.output
-    assert events == ["net", "net", "lock", "cap", "buy", "audit", "unlock"]
+    assert events == ["net", "net", "lock", "cap", "audit", "buy", "audit", "unlock"]
 
 
 def test_whois_privacy_sent_as_boolean(fake):
@@ -534,3 +534,40 @@ def test_spent_today_settles_unknown_and_dedups_orders(tmp_path):
     log.append({**base, "ok": True, "order_id": 7, "idempotency_key": "k1"})
     log.append({**base, "ok": True, "order_id": 7, "idempotency_key": "k1"})  # replay
     assert log.spent_today("live") == 1000
+
+
+def test_purchase_not_sent_when_audit_unwritable(fake, home, monkeypatch):
+    fake.queue(CHECK_OK, QUOTE_OK)
+
+    def boom(self, entry):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(porkbun_cli.AuditLog, "append", boom)
+    r = run("domain", "register", "x.com", "--yes")
+    assert r.exit_code != 0
+    assert all(c[1].get("dryRun") for c in fake.calls[1:])  # quote only, no buy
+
+
+def test_spent_today_pending_and_unknown_same_key_count_once(tmp_path):
+    log = porkbun_cli.AuditLog(tmp_path / "a.jsonl")
+    base = {"action": "domain.renew", "mode": "live", "cost": 1100, "idempotency_key": "k1"}
+    log.append({**base, "ok": False, "outcome": "pending"})
+    log.append({**base, "ok": False, "outcome": "unknown"})
+    assert log.spent_today("live") == 1100
+    log.append({**base, "cost": 0, "ok": True, "order_id": 3})  # settled, keeps reserved cost
+    assert log.spent_today("live") == 1100
+
+
+def test_retry_after_midnight_reuses_unsettled_key(fake, home):
+    fake.queue(CHECK_OK, QUOTE_OK, porkbun_cli.PorkbunError("Could not reach Porkbun", code="NETWORK"))
+    run("domain", "register", "x.com", "--yes")
+    first_key = fake.calls[-1][3]
+    audit = home / "audit.jsonl"
+    rows = [json.loads(x) for x in audit.read_text().splitlines()]
+    for r in rows:  # pretend the timeout happened yesterday
+        r["ts"] = "2000-01-01T23:59:59+00:00"
+    audit.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    fake.queue(CHECK_OK, QUOTE_OK, {"status": "SUCCESS", "orderId": 9})
+    r = run("domain", "register", "x.com", "--yes")
+    assert r.exit_code == 0, r.output
+    assert fake.calls[-1][3] == first_key

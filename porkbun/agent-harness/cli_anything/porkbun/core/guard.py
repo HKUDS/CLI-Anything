@@ -107,27 +107,56 @@ class AuditLog:
     def spent_today(self, mode: str) -> int:
         """Today's spend for the daily cap.
 
-        - Confirmed purchases count once per order id.
-        - Unknown outcomes (network error, 5xx) count too: Porkbun may have
-          charged. They stop counting once a row with the same idempotency
-          key is confirmed or definitely failed.
+        Rows are read in order, grouped by idempotency key:
+        - "pending" (written before the buy call) and "unknown" (network
+          error, 5xx) reserve their cost. Porkbun may have charged.
+        - A later "failed" row for the same key drops the reservation.
+        - A later ok row settles it: max(its cost, reserved cost), once per
+          order id.
         """
         today = _today()
         rows = [r for r in self.read()
                 if r.get("action") in SPEND_ACTIONS and r.get("mode") == mode
                 and str(r.get("ts", "")).startswith(today)]
-        settled = {r.get("idempotency_key") for r in rows if r.get("ok") or r.get("outcome") == "failed"}
-        total, orders = 0, set()
+        total, orders, reserved = 0, set(), {}
         for r in rows:
+            key, cost = r.get("idempotency_key"), int(r.get("cost") or 0)
             if r.get("ok"):
+                held = reserved.pop(key, 0)
                 oid = r.get("order_id")
                 if oid is not None and oid in orders:
                     continue
                 orders.add(oid)
-                total += int(r.get("cost") or 0)
-            elif r.get("outcome") == "unknown" and r.get("idempotency_key") not in settled:
-                total += int(r.get("cost") or 0)
-        return total
+                total += max(cost, held)
+            elif r.get("outcome") in ("pending", "unknown"):
+                reserved[key] = max(reserved.get(key, 0), cost)
+            elif r.get("outcome") == "failed":
+                reserved.pop(key, None)
+        return total + sum(reserved.values())
+
+    def open_key(self, request_id: str, mode: str) -> str | None:
+        """Idempotency key of an unsettled attempt of this same purchase, any day.
+
+        A retry after UTC midnight must reuse it, or Porkbun sees a new order.
+        """
+        open_keys: dict[str, str] = {}
+        for r in self.read():
+            if r.get("request_id") != request_id or r.get("mode") != mode:
+                continue
+            key = r.get("idempotency_key")
+            if r.get("ok") or r.get("outcome") == "failed":
+                open_keys.pop(key, None)
+            elif r.get("outcome") in ("pending", "unknown") and key:
+                open_keys.pop(key, None)  # move to the end: newest last
+                open_keys[key] = key
+        return next(reversed(open_keys), None) if open_keys else None
+
+
+def request_id(path: str, body: dict) -> str:
+    """Day-free hash of a purchase. Links retries of the same order."""
+    clean = {k: v for k, v in body.items() if k not in SECRET_FIELDS}
+    payload = json.dumps([path, clean], sort_keys=True, default=str)
+    return hashlib.sha256(payload.encode()).hexdigest()[:32]
 
 
 @contextlib.contextmanager

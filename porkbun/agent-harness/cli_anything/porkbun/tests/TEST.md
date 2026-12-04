@@ -4,7 +4,7 @@
 
 | File | Count | Needs |
 |---|---|---|
-| `test_core.py` | 49 | nothing. Fake HTTP session, fake client, Click `CliRunner` |
+| `test_core.py` | 52 | nothing. Fake HTTP session, fake client, Click `CliRunner` |
 | `test_full_e2e.py` `TestCLISubprocess` | 4 | installed `cli-anything-porkbun` |
 | `test_full_e2e.py` `TestPublicPricing` | 1 | network. Real public `/pricing/get`, no keys |
 | `test_full_e2e.py` `TestSandbox` | 1 | `PORKBUN_API_KEY=pk1_sb_...` sandbox key. Skipped without it. Live keys never used |
@@ -77,13 +77,16 @@ cli_anything/porkbun/tests/test_core.py::test_live_buy_without_caps_refused PASS
 cli_anything/porkbun/tests/test_core.py::test_network_error_purchase_counts_as_unknown PASSED
 cli_anything/porkbun/tests/test_core.py::test_4xx_purchase_counts_as_failed PASSED
 cli_anything/porkbun/tests/test_core.py::test_spent_today_settles_unknown_and_dedups_orders PASSED
+cli_anything/porkbun/tests/test_core.py::test_purchase_not_sent_when_audit_unwritable PASSED
+cli_anything/porkbun/tests/test_core.py::test_spent_today_pending_and_unknown_same_key_count_once PASSED
+cli_anything/porkbun/tests/test_core.py::test_retry_after_midnight_reuses_unsettled_key PASSED
 cli_anything/porkbun/tests/test_full_e2e.py::TestCLISubprocess::test_help PASSED
 cli_anything/porkbun/tests/test_full_e2e.py::TestCLISubprocess::test_missing_keys PASSED
 cli_anything/porkbun/tests/test_full_e2e.py::TestCLISubprocess::test_live_key_refused_before_network PASSED
 cli_anything/porkbun/tests/test_full_e2e.py::TestCLISubprocess::test_auto_renew_dry_run_offline PASSED
 cli_anything/porkbun/tests/test_full_e2e.py::TestPublicPricing::test_price_list_com PASSED
 cli_anything/porkbun/tests/test_full_e2e.py::TestSandbox::test_buy_flow SKIPPED
-======================== 54 passed, 1 skipped in 1.36s =========================
+======================== 57 passed, 1 skipped in 0.30s =========================
 ```
 
 Sandbox run: `PORKBUN_API_KEY=pk1_sb_... PORKBUN_SECRET_API_KEY=sk1_sb_... python3 -m pytest cli_anything/porkbun/tests/test_full_e2e.py -v -s`. Results go here once run.

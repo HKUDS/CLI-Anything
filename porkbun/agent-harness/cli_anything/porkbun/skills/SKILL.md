@@ -26,7 +26,7 @@ export PORKBUN_SECRET_API_KEY=sk1_sb_...
 - Live key → fails without `--live`. Don't add `--live` yourself. Ask.
 - `domain check` limit: 10 per 10 s. Batch ideas, don't loop fast.
 - Errors: exit 1 + `{"error", "type", "code", "retryable"}`. `retryable: true` → wait, retry. `GuardError` → safety rule, read message, don't retry.
-- Same purchase same day = same idempotency key. Retry won't double-charge.
+- Same purchase same day, or retry of a purchase that timed out (any day) = same idempotency key. Retry won't double-charge.
 
 ## Commands
 
