@@ -102,9 +102,25 @@ def _gen_render_settings(project: Dict[str, Any]) -> List[str]:
     render = project.get("render", {})
     engine = render.get("engine", "CYCLES")
 
+    # EEVEE's engine identifier changed across Blender versions:
+    # 'BLENDER_EEVEE_NEXT' in Blender 4.2, 'BLENDER_EEVEE' in 4.3+. This
+    # harness requires Blender >= 4.2, where the legacy 'BLENDER_EEVEE'
+    # no longer exists, so emitting it makes the generated render script
+    # fail with an invalid-enum error and produce no output. Resolve the
+    # identifier at runtime so the script works on any supported build.
+    if engine == "EEVEE":
+        engine_stmt = (
+            "scene.render.engine = next("
+            "(e for e in ('BLENDER_EEVEE_NEXT', 'BLENDER_EEVEE') "
+            "if e in {it.identifier for it in "
+            "scene.render.bl_rna.properties['engine'].enum_items}), 'CYCLES')"
+        )
+    else:
+        engine_stmt = f"scene.render.engine = '{_engine_to_bpy(engine)}'"
+
     lines = [
         "# ── Render Settings ─────────────────────────────────────────",
-        f"scene.render.engine = '{_engine_to_bpy(engine)}'",
+        engine_stmt,
         f"scene.render.resolution_x = {render.get('resolution_x', 1920)}",
         f"scene.render.resolution_y = {render.get('resolution_y', 1080)}",
         f"scene.render.resolution_percentage = {render.get('resolution_percentage', 100)}",
@@ -562,7 +578,9 @@ def _engine_to_bpy(engine: str) -> str:
     """Convert engine name to bpy enum value."""
     mapping = {
         "CYCLES": "CYCLES",
-        "EEVEE": "BLENDER_EEVEE",
+        # Default to EEVEE Next (Blender 4.2+). _gen_render_settings
+        # resolves the exact id at runtime for cross-version safety.
+        "EEVEE": "BLENDER_EEVEE_NEXT",
         "WORKBENCH": "BLENDER_WORKBENCH",
     }
     return mapping.get(engine, "CYCLES")
