@@ -471,7 +471,7 @@ def test_purchase_cap_check_buy_and_audit_inside_lock(fake, home, monkeypatch):
     monkeypatch.setattr(porkbun_cli, "spend_lock", tracking_lock)
     real_spent = porkbun_cli.AuditLog.spent_today
     monkeypatch.setattr(porkbun_cli.AuditLog, "spent_today",
-                        lambda self, m: events.append("cap") or real_spent(self, m))
+                        lambda self, m, **k: events.append("cap") or real_spent(self, m, **k))
     real_append = porkbun_cli.AuditLog.append
     monkeypatch.setattr(porkbun_cli.AuditLog, "append",
                         lambda self, e: events.append("audit") or real_append(self, e))
@@ -558,16 +558,59 @@ def test_spent_today_pending_and_unknown_same_key_count_once(tmp_path):
     assert log.spent_today("live") == 1100
 
 
-def test_retry_after_midnight_reuses_unsettled_key(fake, home):
-    fake.queue(CHECK_OK, QUOTE_OK, porkbun_cli.PorkbunError("Could not reach Porkbun", code="NETWORK"))
-    run("domain", "register", "x.com", "--yes")
-    first_key = fake.calls[-1][3]
+def _age_audit(home, hours):
+    from datetime import datetime, timedelta, timezone
+    ts = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat(timespec="seconds")
     audit = home / "audit.jsonl"
     rows = [json.loads(x) for x in audit.read_text().splitlines()]
-    for r in rows:  # pretend the timeout happened yesterday
-        r["ts"] = "2000-01-01T23:59:59+00:00"
+    for r in rows:
+        r["ts"] = ts
     audit.write_text("".join(json.dumps(r) + "\n" for r in rows))
-    fake.queue(CHECK_OK, QUOTE_OK, {"status": "SUCCESS", "orderId": 9})
+
+
+def test_retry_after_midnight_replays_original_body_and_key(fake, home):
+    fake.queue(CHECK_OK, QUOTE_OK, porkbun_cli.PorkbunError("Could not reach Porkbun", code="NETWORK"))
+    run("domain", "register", "x.com", "--yes")
+    first_path, first_body, _, first_key = fake.calls[-1]
+    _age_audit(home, 2)  # e.g. 23:30 -> 01:30, another UTC day
+    taken = {"status": "SUCCESS", "response": {**CHECK_OK["response"], "avail": "no"}}
+    fake.queue(taken, {"status": "SUCCESS", "orderId": 9})  # first try went through  # no new quote, price may differ
     r = run("domain", "register", "x.com", "--yes")
     assert r.exit_code == 0, r.output
-    assert fake.calls[-1][3] == first_key
+    assert fake.calls[-1] == (first_path, first_body, True, first_key)
+    assert not any(c[1].get("dryRun") for c in fake.calls[3:])
+
+
+def test_stale_open_purchase_blocks_retry(fake, home):
+    fake.queue(CHECK_OK, QUOTE_OK, porkbun_cli.PorkbunError("Could not reach Porkbun", code="NETWORK"))
+    run("domain", "register", "x.com", "--yes")
+    key = fake.calls[-1][3]
+    _age_audit(home, 30)
+    n = len(fake.calls)
+    fake.queue(CHECK_OK)
+    r = run("domain", "register", "x.com", "--yes")
+    assert r.exit_code == 1 and f"audit resolve --key {key}" in r.output
+    assert all(c[1].get("dryRun") or "checkDomain" in c[0] for c in fake.calls[n:])
+    r = run("audit", "resolve", "--key", key, "--outcome", "failed")
+    assert r.exit_code == 0, r.output
+    assert porkbun_cli.AuditLog(home / "audit.jsonl").open_attempt(
+        porkbun_cli.AuditLog(home / "audit.jsonl").read()[-1]["request_id"], "sandbox") is None
+
+
+def test_replay_not_counted_twice_against_cap(fake, home):
+    (home / "config.json").write_text(json.dumps({"daily_spend_cap_cents": 973}))
+    fake.queue(CHECK_OK, QUOTE_OK, porkbun_cli.PorkbunError("Could not reach Porkbun", code="NETWORK"))
+    run("domain", "register", "x.com", "--yes")
+    fake.queue(CHECK_OK, {"status": "SUCCESS", "orderId": 9})
+    r = run("domain", "register", "x.com", "--yes")
+    assert r.exit_code == 0, r.output
+    assert porkbun_cli.AuditLog(home / "audit.jsonl").spent_today("sandbox") == 973
+
+
+@pytest.mark.parametrize("err,outcome", [
+    (porkbun_cli.PorkbunError("Porkbun returned HTTP 200 with no JSON body", http_status=200), "unknown"),
+    (porkbun_cli.PorkbunError("in use", code="IDEMPOTENCY_KEY_IN_USE", http_status=409), "unknown"),
+    (porkbun_cli.PorkbunError("bad", code="INSUFFICIENT_FUNDS", http_status=402), "failed"),
+])
+def test_purchase_error_outcome(err, outcome):
+    assert porkbun_cli._outcome(err) == outcome

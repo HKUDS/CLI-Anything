@@ -30,6 +30,7 @@ from cli_anything.porkbun.core.guard import (
     check_spend,
     spend_lock,
     idempotency_key,
+    is_stale,
     request_id,
 )
 from cli_anything.porkbun.core.money import fmt_cents, to_cents
@@ -108,29 +109,50 @@ def _yesno(v) -> bool:
 
 def _purchase(st, client, mode, action: str, path: str, domain: str, body: dict,
               guess: int, max_price: str | None, dry_run: bool, yes: bool):
-    """Quote with server dryRun, check guards, then buy. Returns order or None."""
-    quote = client.call(path, {**body, "cost": guess, "dryRun": True})
-    if not quote.get("wouldSucceed") and quote.get("cost") and quote["cost"] != guess:
-        quote = client.call(path, {**body, "cost": quote["cost"], "dryRun": True})
-    cost = int(quote.get("cost") or guess)
-    summary = {
-        "dry_run": True, "mode": mode, "action": action, "domain": domain,
-        "cost": cost, "cost_display": fmt_cents(cost),
-        "would_succeed": bool(quote.get("wouldSucceed")),
-        "balance": quote.get("balance"),
-        "sufficient_funds": quote.get("sufficientFunds"),
-        "within_monthly_spend_limit": quote.get("withinMonthlySpendLimit"),
-        "message": quote.get("message"),
-    }
-    if not quote.get("wouldSucceed"):
-        raise PorkbunError(f"Porkbun says {action} would fail: {quote.get('message') or 'no reason given'}")
+    """Quote with server dryRun, check guards, then buy. Returns order or None.
+
+    An earlier attempt with no known outcome is replayed instead: same body,
+    same cost, same Idempotency-Key, no new quote. Porkbun replays a stored
+    response only for an identical body, within 24 hours.
+    """
+    rid = request_id(path, body)
+    att = _audit().open_attempt(rid, mode)
+    if att and is_stale(att["ts"]):
+        raise GuardError(
+            f"An earlier {action} {domain} has no known outcome since {att['ts']} "
+            f"(key {att['key']}). Porkbun keeps idempotency keys 24h, so a retry now could "
+            "charge twice. Check `domain list` or the Porkbun account, then run "
+            f"`audit resolve --key {att['key']} --outcome ok|failed`.")
+    if att:
+        cost, key = int(att["row"].get("cost") or 0), att["key"]
+        summary = {"dry_run": True, "mode": mode, "action": action, "domain": domain,
+                   "cost": cost, "cost_display": fmt_cents(cost), "retry_of": key,
+                   "message": "Replays an earlier attempt with no known outcome. "
+                              "Same body and key, so Porkbun won't charge twice."}
+    else:
+        quote = client.call(path, {**body, "cost": guess, "dryRun": True})
+        if not quote.get("wouldSucceed") and quote.get("cost") and quote["cost"] != guess:
+            quote = client.call(path, {**body, "cost": quote["cost"], "dryRun": True})
+        cost, key = int(quote.get("cost") or guess), None
+        summary = {
+            "dry_run": True, "mode": mode, "action": action, "domain": domain,
+            "cost": cost, "cost_display": fmt_cents(cost),
+            "would_succeed": bool(quote.get("wouldSucceed")),
+            "balance": quote.get("balance"),
+            "sufficient_funds": quote.get("sufficientFunds"),
+            "within_monthly_spend_limit": quote.get("withinMonthlySpendLimit"),
+            "message": quote.get("message"),
+        }
+        if not quote.get("wouldSucceed"):
+            raise PorkbunError(f"Porkbun says {action} would fail: {quote.get('message') or 'no reason given'}")
     if max_price is not None and cost > to_cents(max_price):
         raise GuardError(f"Quote {fmt_cents(cost)} is over --max-price {fmt_cents(to_cents(max_price))}.")
     cfg = GuardConfig.load(_home() / "config.json")
     # Lock so a parallel purchase can't read the same daily total before ours is logged.
     with spend_lock(_home() / "spend.lock"):
         try:
-            check_spend(cfg, mode, cost, _audit().spent_today(mode))
+            # A replay of an open attempt can't charge twice: don't count it twice.
+            check_spend(cfg, mode, cost, _audit().spent_today(mode, exclude_key=key))
             blocked = None
         except GuardError as e:
             if not dry_run:
@@ -144,10 +166,7 @@ def _purchase(st, client, mode, action: str, path: str, domain: str, body: dict,
             raise GuardError(f"{action} {domain} costs {fmt_cents(cost)}. "
                              "Re-run with --yes to buy, or --dry-run to see the quote.")
         real = {**body, "cost": cost}
-        rid = request_id(path, real)
-        # Reuse the key of an unsettled attempt (e.g. a timeout before UTC
-        # midnight), so the retry can't become a second order.
-        key = _audit().open_key(rid, mode) or idempotency_key(path, real)
+        key = key or idempotency_key(path, real)
         entry = {"action": action, "mode": mode, "domain": domain, "cost": cost,
                  "idempotency_key": key, "request_id": rid}
         # Reserve before buying. If the audit log can't be written, nothing
@@ -156,15 +175,21 @@ def _purchase(st, client, mode, action: str, path: str, domain: str, body: dict,
         try:
             order = client.call(path, real, idempotency_key=key)
         except Exception as e:
-            # Network error or 5xx: Porkbun may have charged. "unknown" keeps it
-            # in the daily cap until a retry with the same key settles it.
-            definite = (isinstance(e, PorkbunError) and e.code != "NETWORK"
-                        and e.http_status is not None and e.http_status < 500)
-            _audit().append({**entry, "ok": False, "outcome": "failed" if definite else "unknown",
-                             "error": str(e)})
+            _audit().append({**entry, "ok": False, "outcome": _outcome(e), "error": str(e)})
             raise
         _audit().append({**entry, "ok": True, "order_id": order.get("orderId")})
         return order
+
+
+def _outcome(e: Exception) -> str:
+    """failed = Porkbun answered with a structured rejection, nothing charged.
+    unknown = anything else: network error, 5xx, non-JSON reply (even HTTP 200),
+    or the same key still in flight. Porkbun may have charged."""
+    if not isinstance(e, PorkbunError) or e.code in (None, "NETWORK", "IDEMPOTENCY_KEY_IN_USE"):
+        return "unknown"
+    if e.http_status is None or e.http_status >= 500:
+        return "unknown"
+    return "failed"
 
 
 dry_run_opt = click.option("--dry-run", is_flag=True, help="Get Porkbun's quote, buy nothing.")
@@ -285,14 +310,18 @@ def domain_register(st, name, max_price, whois_privacy, dry_run, yes):
     """Buy a domain. Needs --yes. Uses account credit. Premium names refused."""
     client, mode = _connect(st)
     name = name.lower()
-    chk = _check(client, name)
-    if not _yesno(chk.get("avail")):
-        raise PorkbunError(f"{name} is not available.")
-    if _yesno(chk.get("premium")):
-        raise PorkbunError(f"{name} is a premium name. Porkbun's API can't register premium names.")
-    guess = to_cents(chk["price"]) * int(chk.get("minDuration") or 1)
+    path = f"/domain/create/{name}"
     body = {"agreeToTerms": "yes", "whoisPrivacy": whois_privacy}
-    order = _purchase(st, client, mode, "domain.register", f"/domain/create/{name}", name,
+    chk = _check(client, name)
+    # An earlier attempt with no known outcome may have registered it already:
+    # then "not available" is expected, and _purchase replays that attempt.
+    replay = _audit().open_attempt(request_id(path, body), mode) is not None
+    if not replay and not _yesno(chk.get("avail")):
+        raise PorkbunError(f"{name} is not available.")
+    if not replay and _yesno(chk.get("premium")):
+        raise PorkbunError(f"{name} is a premium name. Porkbun's API can't register premium names.")
+    guess = to_cents(chk.get("price") or "0") * int(chk.get("minDuration") or 1)
+    order = _purchase(st, client, mode, "domain.register", path, name,
                       body, guess, max_price, dry_run, yes)
     if order is not None:
         _out(st, order, f"Registered {name} for {fmt_cents(order.get('cost', guess))}")
@@ -382,6 +411,31 @@ def audit_list(st, limit):
     _out(st, {"data": rows, "count": len(rows)}, columns=["ts", "action", "mode", "domain", "cost", "ok"])
 
 
+@audit.command("resolve")
+@click.option("--key", required=True, help="idempotency_key of the open attempt (see audit list).")
+@click.option("--outcome", required=True, type=click.Choice(["ok", "failed"]),
+              help="ok = Porkbun charged (check the account). failed = it did not.")
+@click.option("--order-id", help="Porkbun order id when outcome is ok.")
+@click.pass_obj
+@handle_error
+def audit_resolve(st, key, outcome, order_id):
+    """Settle a purchase with no known outcome, after checking Porkbun yourself."""
+    last = _audit().last_row(key)
+    if last is None:
+        raise ValueError(f"No audit row with idempotency_key {key}.")
+    if last.get("ok") or last.get("outcome") == "failed":
+        raise ValueError(f"{key} is already settled.")
+    keep = {k: last[k] for k in ("action", "mode", "domain", "cost", "idempotency_key", "request_id")
+            if k in last}
+    row = {**keep, "ok": outcome == "ok", "resolved_by": "user"}
+    if outcome == "ok":
+        row["order_id"] = order_id or f"manual:{key}"
+    else:
+        row["outcome"] = "failed"
+    _audit().append(row)
+    _out(st, row, f"Settled {key} as {outcome}.")
+
+
 # ── REPL ─────────────────────────────────────────────────────────────
 
 
@@ -405,7 +459,7 @@ def repl(st):
         "domain renew NAME": "Renew (guarded, needs --yes)",
         "domain auto-renew NAME on|off": "Toggle auto-renew",
         "report renewals [--days N]": "Upcoming renewal cost",
-        "audit list": "Local write log",
+        "audit list|resolve": "Local write log",
         "help": "This list",
         "quit": "Exit",
     }

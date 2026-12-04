@@ -16,6 +16,9 @@ Phase 2 (domains) of [HKUDS/CLI-Anything#791](https://github.com/HKUDS/CLI-Anyth
 
 ## Purchase flow (`_purchase` in `porkbun_cli.py`)
 
+0. Open attempt of the same order (a `pending` / `unknown` audit row, same path and body minus cost, never settled)?
+   - Older than 23h → refuse. Porkbun keeps idempotency keys 24h, so a retry could be a 2nd order. Check the account, then `audit resolve --key K --outcome ok|failed`.
+   - Newer → replay it: original cost, original `Idempotency-Key`, no quote, no availability check (the first try may have registered the name). Porkbun replays a stored response only for an identical body. Its reservation isn't counted again in step 5.
 1. `checkDomain` → available? premium? price, `minDuration`, renewal price.
 2. Guess cost: register = price × minDuration, renew = renewal price.
 3. Same call with `dryRun: true`. If server cost ≠ guess, quote again with server cost. `wouldSucceed` false → stop with server `message`.
@@ -23,8 +26,8 @@ Phase 2 (domains) of [HKUDS/CLI-Anything#791](https://github.com/HKUDS/CLI-Anyth
 5. `check_spend`: `max_order_cents`, `daily_spend_cap_cents` from `~/.cli-anything-porkbun/config.json`. Live + cap missing → refuse. Today's spend = audit rows grouped by idempotency key. `pending` / `unknown` reserve the cost, a later `failed` drops it, a later ok counts max(its cost, reserved cost) once per order id. Cap check, buy and audit run under a file lock.
 6. `--dry-run` → print quote with `allowed` + `blocked_by`, stop. Exit 0 even when caps block it, so you can see the price before setting caps.
 7. No `--yes` → refuse, show cost.
-8. `pending` audit row, then real call with quoted cost + `Idempotency-Key` (hash of path, body minus keys, UTC day). Log not writable → error, nothing bought. Earlier attempt of the same order with no known outcome (any day) → its key is reused, so a retry after UTC midnight can't buy twice.
-9. Audit line with the idempotency key. Error outcome: `failed` (Porkbun answered 4xx, nothing charged) or `unknown` (network error or 5xx, maybe charged). `unknown` keeps counting toward the daily cap until a retry with the same key succeeds or fails for sure. A crash between `pending` and the result keeps the cost reserved for the rest of the day. Fails closed.
+8. `pending` audit row, then real call with quoted cost + `Idempotency-Key` (hash of path, body minus keys, UTC day). Log not writable → error, nothing bought. Step 0 replay → its key and body are reused, so a retry after UTC midnight can't buy twice.
+9. Audit line with the idempotency key. Error outcome: `failed` (Porkbun answered a structured JSON error below 500, nothing charged) or `unknown` (network error, 5xx, non-JSON reply even with HTTP 200, `IDEMPOTENCY_KEY_IN_USE`: maybe charged). `unknown` keeps counting toward the daily cap until a retry with the same key succeeds or fails for sure. A crash between `pending` and the result keeps the cost reserved for the rest of the day. Fails closed.
 
 Porkbun rejects a `cost` that doesn't match its price (`COST_MISMATCH`), so a stale price can't overcharge. Step 3 avoids that error in the normal case.
 
