@@ -200,6 +200,8 @@ cli-anything-zotero --json item attachments REG12345
 cli-anything-zotero --json item file REG12345
 ```
 
+Linked files stored with an `attachments:` prefix use the active profile's **Linked Attachment Base Directory**. If it is unset, the CLI returns the stored path and a `null` `resolvedPath`.
+
 Typical use:
 
 - read the papers under a collection

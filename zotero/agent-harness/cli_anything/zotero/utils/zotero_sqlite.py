@@ -511,7 +511,9 @@ def fetch_item_attachments(sqlite_path: Path | str, ref: str | int) -> list[dict
     return [child for child in children if child["typeName"] == "attachment"]
 
 
-def resolve_attachment_real_path(item: dict[str, Any], data_dir: Path | str) -> Optional[str]:
+def resolve_attachment_real_path(
+    item: dict[str, Any], data_dir: Path | str, *, base_attachment_path: Path | str | None = None,
+) -> Optional[str]:
     raw_path = item.get("attachmentPath")
     if not raw_path:
         return None
@@ -520,6 +522,14 @@ def resolve_attachment_real_path(item: dict[str, Any], data_dir: Path | str) -> 
     if raw_path.startswith("storage:"):
         filename = raw_path.split(":", 1)[1]
         return str((data_dir / "storage" / item["key"] / filename).resolve())
+    if raw_path.startswith("attachments:"):
+        if not base_attachment_path:
+            return None
+        base = Path(base_attachment_path)
+        relative = Path(raw_path.removeprefix("attachments:").replace("\\", "/"))
+        if not base.is_absolute() or not relative.parts or relative.anchor:
+            return None
+        return str((base / relative).resolve())
     if raw_path.startswith("file://"):
         parsed = urlparse(raw_path)
         decoded_path = unquote(parsed.path)
