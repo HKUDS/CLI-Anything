@@ -123,7 +123,7 @@ class TestSpend:
             listed = _json(["server", "list", "--label-selector", "cli-anything-e2e=1"], tmp_path)
             assert created["id"] in [s["id"] for s in listed["data"]]
         finally:
-            gone = _json(["server", "delete", str(created["id"]), "--yes"], tmp_path)
+            gone = _json(["server", "delete", "--id", str(created["id"]), "--yes"], tmp_path)
             assert gone["id"] == created["id"]
         actions = [e["action"] for e in _json(["audit", "list"], tmp_path)["data"]]
         assert actions == ["server.create", "server.delete"]

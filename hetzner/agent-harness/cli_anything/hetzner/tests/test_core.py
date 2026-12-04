@@ -407,6 +407,7 @@ def test_delete_by_name_dry_run(monkeypatch, home):
 
 def test_delete_needs_yes_then_deletes(monkeypatch, home):
     routes = {("GET", "/servers/7"): {"server": server(7, "old")}, ("GET", "/pricing"): PRICING,
+              ("LIST", "/servers"): [],
               ("DELETE", "/servers/7"): {"action": {"id": 3, "status": "running"}}}
     c = make(monkeypatch, routes)
     r = run("server", "delete", "7")
@@ -481,3 +482,46 @@ def test_create_dry_run_allowed_flag(monkeypatch, budget):
     make(monkeypatch, create_routes())
     out = json.loads(run(*CREATE, "--dry-run").output)
     assert out["allowed"] is True and out["blocked_by"] is None
+
+
+def test_delete_numeric_name_that_is_another_id_refused(monkeypatch, home):
+    routes = {("LIST", "/servers"): [server(12, "7")], ("GET", "/servers/7"): {"server": server(7, "db")},
+              ("GET", "/pricing"): PRICING}
+    c = make(monkeypatch, routes)
+    r = run("server", "delete", "7", "--yes")
+    assert r.exit_code == 1 and "--id" in r.output and c.writes() == []
+
+
+def test_delete_numeric_name_without_id_clash_uses_name(monkeypatch, home):
+    routes = {("LIST", "/servers"): [server(12, "7")],
+              ("GET", "/servers/7"): hetzner_cli.HetznerError("not found", code="not_found", status=404),
+              ("GET", "/pricing"): PRICING, ("DELETE", "/servers/12"): {"action": {"id": 3}}}
+    c = make(monkeypatch, routes)
+    r = run("server", "delete", "7", "--yes")
+    assert r.exit_code == 0, r.output
+    assert c.writes() == [("DELETE", "/servers/12", None, None)]
+
+
+def test_delete_by_id_flag_is_exact(monkeypatch, home):
+    routes = {("GET", "/servers/7"): {"server": server(7, "db")}, ("GET", "/pricing"): PRICING,
+              ("DELETE", "/servers/7"): {"action": {"id": 3}}}
+    c = make(monkeypatch, routes)
+    r = run("server", "delete", "--id", "7", "--yes")
+    assert r.exit_code == 0, r.output
+    assert ("LIST", "/servers", {"name": "7"}, None) not in c.calls
+    assert c.writes() == [("DELETE", "/servers/7", None, None)]
+
+
+def test_create_without_ssh_key_refused_if_password_cant_be_saved(monkeypatch, budget, home):
+    (home / "secrets").write_text("not a dir")  # mkdir fails
+    c = make(monkeypatch, create_routes())
+    r = run(*CREATE, "--yes")
+    assert r.exit_code == 1 and "root password" in r.output and c.writes() == []
+
+
+def test_create_with_ssh_key_skips_password_preflight(monkeypatch, budget, home):
+    (home / "secrets").write_text("not a dir")
+    c = make(monkeypatch, create_routes())
+    r = run(*CREATE, "--ssh-key", "me", "--yes")
+    assert r.exit_code == 0, r.output
+    assert len(c.writes()) == 1

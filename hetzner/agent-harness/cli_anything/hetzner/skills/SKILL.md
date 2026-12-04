@@ -22,7 +22,7 @@ export HCLOUD_TOKEN=...
 - `allowed: false` in dry run → read `blocked_by`. Budget missing → ask the user for limits, don't invent them.
 - Pass `--max-monthly` with the price the user agreed to.
 - Prefer `--ssh-key`. Without it the root password lands in a 0600 file, path in `root_password_file`. Don't print or copy that file's contents.
-- `server delete` destroys the disk. Dry run first, confirm the name with the user.
+- `server delete` destroys the disk. Dry run first, confirm the name with the user. Have the id → use `--id N`, not a bare number.
 - Powered-off servers still bill. `report cost` → `off_but_billed`. Suggest delete, not power off, to save money.
 - Create failed with "already exists" → check `server list` before retrying. An earlier attempt may have worked.
 - Errors: exit 1 + `{"error", "type", "code", "status"}`.
@@ -37,7 +37,7 @@ cli-anything-hetzner --json image list [--arch x86|arm]
 cli-anything-hetzner --json ssh-key list
 cli-anything-hetzner --json server list [--label-selector env=prod]
 cli-anything-hetzner --json server create NAME --type cx22 --image ubuntu-24.04 --location nbg1 [--ssh-key laptop]... [--label k=v]... [--max-monthly 6.00] [--dry-run] [--yes]
-cli-anything-hetzner --json server delete ID_OR_NAME [--dry-run] [--yes]
+cli-anything-hetzner --json server delete NAME | --id N [--dry-run] [--yes]
 cli-anything-hetzner --json report cost
 cli-anything-hetzner --json audit list [--limit 50]
 ```

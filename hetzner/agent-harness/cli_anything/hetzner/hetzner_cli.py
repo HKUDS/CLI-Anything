@@ -22,7 +22,7 @@ import click
 
 from cli_anything.hetzner import __version__
 from cli_anything.hetzner.core.client import HetznerClient, HetznerError, get_token
-from cli_anything.hetzner.core.guard import AuditLog, Budget, GuardError, check_create, save_secret
+from cli_anything.hetzner.core.guard import AuditLog, Budget, GuardError, check_create, check_secret_dir, save_secret
 from cli_anything.hetzner.core.pricing import fleet_cost, fmt, ipv4_price, type_price
 
 _repl_mode = False
@@ -338,6 +338,9 @@ def server_create(st, name, type_name, image_name, location_name, ssh_keys, labe
         raise GuardError(f"Creating {name} starts billing: up to {fmt(new, currency)}/month. "
                          "Re-run with --yes, or --dry-run to preview.")
 
+    if not ssh_keys:
+        check_secret_dir(_home(), name)  # root password is shown once, be sure we can store it
+
     entry = {"action": "server.create", "name": name, "type": type_name,
              "location": location_name, "monthly_gross": _d2(new), "currency": currency}
     try:
@@ -350,8 +353,14 @@ def server_create(st, name, type_name, image_name, location_name, ssh_keys, labe
                                code=e.code, status=e.status) from e
         raise
     srv = res.get("server") or {}
-    pw_file = save_secret(_home(), name, res["root_password"]) if res.get("root_password") else None
     _audit().append({**entry, "ok": True, "server_id": srv.get("id")})
+    try:
+        pw_file = save_secret(_home(), name, res["root_password"]) if res.get("root_password") else None
+    except OSError as e:
+        raise HetznerError(
+            f"Server {name} (id {srv.get('id')}) was created and is billing, but its root password "
+            f"could not be saved: {e}. Reset it in the Hetzner Console (Rescue > Reset root password) "
+            f"or delete it with `server delete --id {srv.get('id')} --yes`.") from e
     _out(st, {"id": srv.get("id"), "name": srv.get("name"), "status": srv.get("status"),
               "ipv4": (((srv.get("public_net") or {}).get("ipv4")) or {}).get("ip"),
               "monthly_gross": _d2(new), "currency": currency,
@@ -359,25 +368,45 @@ def server_create(st, name, type_name, image_name, location_name, ssh_keys, labe
          f"Created {name}. Billing started.")
 
 
-def _resolve_server(client, ref: str) -> dict:
+def _resolve_server(client, ref: str | None, by_id: int | None) -> dict:
+    """--id is exact. A bare REF is a name, or an id when no server has that name.
+    A numeric REF that is both a name and another server's id is refused."""
+    if by_id is not None:
+        if ref:
+            raise ValueError("Pass REF or --id, not both.")
+        return client.request("GET", f"/servers/{by_id}")["server"]
+    if not ref:
+        raise ValueError("Pass a server name, or --id N.")
+    named = client.list_all("/servers", "servers", {"name": ref})
+    if named and ref.isdigit() and str(named[0].get("id")) != ref:
+        try:
+            other = client.request("GET", f"/servers/{ref}").get("server")
+        except HetznerError as e:
+            if e.status != 404:
+                raise
+            other = None
+        if other:
+            raise ValueError(
+                f"{ref!r} is the name of server {named[0]['id']} and the id of server "
+                f"{other.get('name')!r}. Pass --id N to pick one.")
+    if named:
+        return named[0]
     if ref.isdigit():
         return client.request("GET", f"/servers/{ref}")["server"]
-    found = client.list_all("/servers", "servers", {"name": ref})
-    if not found:
-        raise ValueError(f"No server named {ref!r}. See `server list`.")
-    return found[0]
+    raise ValueError(f"No server named {ref!r}. See `server list`.")
 
 
 @server.command("delete")
-@click.argument("ref")
+@click.argument("ref", required=False)
+@click.option("--id", "by_id", type=int, help="Server id. Exact, never read as a name.")
 @click.option("--dry-run", is_flag=True)
 @click.option("--yes", is_flag=True, help="Confirm. Deletes the disk too.")
 @click.pass_obj
 @handle_error
-def server_delete(st, ref, dry_run, yes):
-    """Delete a server by id or name. Disk data is gone after this."""
+def server_delete(st, ref, by_id, dry_run, yes):
+    """Delete a server by name (REF) or --id. Disk data is gone after this."""
     client = _client()
-    srv = _resolve_server(client, ref)
+    srv = _resolve_server(client, ref, by_id)
     pricing = _currency(client)
     row = fleet_cost([srv], pricing)["servers"][0]
     currency = pricing.get("currency") or ""

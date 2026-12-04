@@ -4,7 +4,7 @@
 
 | File | Count | Needs |
 |---|---|---|
-| `test_core.py` | 41 | nothing. Fake HTTP session, route-based fake client, Click `CliRunner` |
+| `test_core.py` | 46 | nothing. Fake HTTP session, route-based fake client, Click `CliRunner` |
 | `test_full_e2e.py` `TestCLISubprocess` | 3 | installed `cli-anything-hetzner` |
 | `test_full_e2e.py` `TestReadOnly` | 4 | `HCLOUD_TOKEN`. Read-only real API |
 | `test_full_e2e.py` `TestSpend` | 1 | `HCLOUD_TOKEN` + `CLI_ANYTHING_HETZNER_E2E_SPEND=1`. Real server, about 0.01 EUR |
@@ -68,6 +68,11 @@ cli_anything/hetzner/tests/test_core.py::test_simple_lists PASSED
 cli_anything/hetzner/tests/test_core.py::test_audit_list PASSED
 cli_anything/hetzner/tests/test_core.py::test_create_dry_run_without_budget_shows_block PASSED
 cli_anything/hetzner/tests/test_core.py::test_create_dry_run_allowed_flag PASSED
+cli_anything/hetzner/tests/test_core.py::test_delete_numeric_name_that_is_another_id_refused PASSED
+cli_anything/hetzner/tests/test_core.py::test_delete_numeric_name_without_id_clash_uses_name PASSED
+cli_anything/hetzner/tests/test_core.py::test_delete_by_id_flag_is_exact PASSED
+cli_anything/hetzner/tests/test_core.py::test_create_without_ssh_key_refused_if_password_cant_be_saved PASSED
+cli_anything/hetzner/tests/test_core.py::test_create_with_ssh_key_skips_password_preflight PASSED
 cli_anything/hetzner/tests/test_full_e2e.py::TestCLISubprocess::test_help PASSED
 cli_anything/hetzner/tests/test_full_e2e.py::TestCLISubprocess::test_missing_token PASSED
 cli_anything/hetzner/tests/test_full_e2e.py::TestCLISubprocess::test_bad_label_before_network PASSED
@@ -76,7 +81,7 @@ cli_anything/hetzner/tests/test_full_e2e.py::TestReadOnly::test_server_types_sor
 cli_anything/hetzner/tests/test_full_e2e.py::TestReadOnly::test_catalog SKIPPED
 cli_anything/hetzner/tests/test_full_e2e.py::TestReadOnly::test_report_cost SKIPPED
 cli_anything/hetzner/tests/test_full_e2e.py::TestSpend::test_create_list_delete SKIPPED
-======================== 44 passed, 5 skipped in 0.17s =========================
+======================== 49 passed, 5 skipped in 0.30s =========================
 ```
 
 Real API runs: commands in [README](../README.md#tests). Results go here once run.

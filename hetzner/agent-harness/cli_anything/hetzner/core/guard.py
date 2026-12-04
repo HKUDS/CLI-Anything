@@ -84,6 +84,25 @@ class AuditLog:
         return rows[-limit:] if limit else rows
 
 
+def check_secret_dir(home: Path, server_name: str) -> Path:
+    """Preflight for save_secret. Run before a create that returns a root
+    password: Hetzner shows it once, so a failed save after the create loses it."""
+    if not SAFE_NAME.match(server_name) or ".." in server_name:
+        raise ValueError(f"Unsafe server name for a file path: {server_name!r}")
+    d = Path(home) / "secrets"
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+        os.chmod(d, 0o700)
+        probe = d / f".probe-{os.getpid()}"
+        fd = os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        os.close(fd)
+        probe.unlink()
+    except OSError as e:
+        raise GuardError(f"Can't write the root password file in {d}: {e}. "
+                         "Fix the folder, or pass --ssh-key so no password is needed.") from e
+    return d
+
+
 def save_secret(home: Path, server_name: str, value: str) -> Path:
     if not SAFE_NAME.match(server_name) or ".." in server_name:
         raise ValueError(f"Unsafe server name for a file path: {server_name!r}")
