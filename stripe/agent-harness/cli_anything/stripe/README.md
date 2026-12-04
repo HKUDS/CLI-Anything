@@ -62,8 +62,8 @@ No args → REPL.
   {"max_refund": {"usd": 5000}, "daily_refund_cap": {"usd": 20000}}
   ```
   Live refunds refused until caps set for that currency.
-- Same command, same day → same idempotency key → no double refund on retry. `refund create --idempotency-key KEY` for an intended 2nd identical refund.
-- Every write logged to `~/.cli-anything-stripe/audit.jsonl`. Read with `audit list`.
+- Retry after a timeout or 5xx → reuses that attempt's idempotency key → no double refund. Open attempt older than 23h → refund refused until `audit resolve`.
+- Every write logged to `~/.cli-anything-stripe/audit.jsonl`. Read with `audit list`, settle an unknown outcome with `audit resolve`.
 - `CLI_ANYTHING_STRIPE_HOME` moves config + audit log.
 
 ## Tests
