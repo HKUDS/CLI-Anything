@@ -229,10 +229,15 @@ class CliEntrypointTests(unittest.TestCase):
         self.assertIn("Sample Title", result.stdout)
 
     def test_linked_file_uses_profile_attachment_base(self):
-        base = Path(self.tmpdir.name) / "Linked papers"
+        base = Path(self.tmpdir.name) / r"DOMAIN\user" / "Linked papers"
         pdf = base / "reading" / "draft #1%20.pdf"
         pdf.parent.mkdir(parents=True)
         pdf.write_bytes(sample_pdf_bytes("linked"))
+        if os.name == "posix":
+            # Splitting the native directory name would silently select another PDF.
+            decoy = Path(self.tmpdir.name) / "DOMAIN" / "user" / "Linked papers" / pdf.relative_to(base)
+            decoy.parent.mkdir(parents=True)
+            decoy.write_bytes(sample_pdf_bytes("other paper"))
         stored = r"attachments:reading\draft #1%20.pdf"
         with closing(sqlite3.connect(self.env_paths["sqlite_path"])) as conn:
             conn.execute("UPDATE itemAttachments SET path = ? WHERE itemID = 8", (stored,))

@@ -525,7 +525,7 @@ def resolve_attachment_real_path(
     if raw_path.startswith("attachments:"):
         if not base_attachment_path:
             return None
-        base = Path(str(base_attachment_path).replace("\\", "/"))
+        base = Path(base_attachment_path)
         relative = Path(raw_path.removeprefix("attachments:").replace("\\", "/"))
         if not base.is_absolute() or not relative.parts or relative.anchor:
             return None
