@@ -201,32 +201,38 @@ def _signal_process_group(process, signum):
         pass
 
 
-def _posix_descendant_pids(root_pid):
-    """Snapshot descendants so cleanup can also signal children that called setsid."""
-    if not isinstance(root_pid, int):
-        return []
+def _posix_process_snapshot():
+    """Read each process's parent and start time for cleanup."""
     try:
         result = subprocess.run(
-            ["ps", "-eo", "pid=,ppid="],
+            ["ps", "-eo", "pid=,ppid=,lstart="],
             check=False,
             capture_output=True,
             text=True,
             timeout=3,
         )
     except (OSError, subprocess.SubprocessError):
-        return []
+        return {}
     if result.returncode != 0:
-        return []
+        return {}
 
-    children_by_parent = {}
+    snapshot = {}
     for line in result.stdout.splitlines():
-        fields = line.split()
-        if len(fields) != 2:
+        fields = line.split(None, 2)
+        if len(fields) != 3:
             continue
         try:
-            child_pid, parent_pid = map(int, fields)
+            pid, parent_pid = map(int, fields[:2])
         except ValueError:
             continue
+        snapshot[pid] = (parent_pid, fields[2])
+    return snapshot
+
+
+def _posix_descendant_pids(root_pid, snapshot):
+    """Find descendants, including children that started a new session."""
+    children_by_parent = {}
+    for child_pid, (parent_pid, _) in snapshot.items():
         children_by_parent.setdefault(parent_pid, []).append(child_pid)
 
     descendants = []
@@ -250,7 +256,8 @@ def _terminate_process_tree(process):
         )
         return
 
-    descendants = _posix_descendant_pids(process.pid)
+    snapshot = _posix_process_snapshot()
+    descendants = _posix_descendant_pids(process.pid, snapshot)
     for pid in reversed(descendants):
         try:
             os.kill(pid, signal.SIGTERM)
@@ -266,7 +273,12 @@ def _terminate_process_tree(process):
     except subprocess.TimeoutExpired:
         pass
 
+    current = _posix_process_snapshot() if descendants else {}
     for pid in reversed(descendants):
+        # Reparenting is normal after the installer exits. A different start time
+        # means the PID now belongs to another process.
+        if pid not in current or current[pid][1] != snapshot[pid][1]:
+            continue
         try:
             os.kill(pid, signal.SIGKILL)
         except OSError:
