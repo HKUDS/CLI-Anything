@@ -1371,6 +1371,13 @@ Each application received complete, production-ready CLI interfaces — not demo
 <td align="center">✅ 22</td>
 </tr>
 <tr>
+<td align="center"><strong>🖥️ <a href="hetzner/agent-harness/">Hetzner Cloud</a></strong></td>
+<td>Servers: compare prices, create, list, delete, fleet cost vs budget. Budget required before create, root passwords to 0600 files, audit log</td>
+<td><code>cli-anything-hetzner</code></td>
+<td>Hetzner Cloud API</td>
+<td align="center">✅ 49</td>
+</tr>
+<tr>
 <td align="center"><strong>🔩 <a href="3MF/agent-harness/">3MF</a></strong></td>
 <td>Mesh geometry editor for 3D printing</td>
 <td><code>cli-anything-3mf</code></td>
@@ -1383,13 +1390,6 @@ Each application received complete, production-ready CLI interfaces — not demo
 <td><code>cli-anything-tigris</code></td>
 <td>subprocess wrapping the official <code>tigris</code> CLI</td>
 <td align="center">✅ <a href="tigris/agent-harness/">New</a></td>
-</tr>
-<tr>
-<td align="center"><strong>🖥️ <a href="hetzner/agent-harness/">Hetzner Cloud</a></strong></td>
-<td>Servers: compare prices, create, list, delete, fleet cost vs budget. Budget required before create, root passwords to 0600 files, audit log</td>
-<td><code>cli-anything-hetzner</code></td>
-<td>Hetzner Cloud API</td>
-<td align="center">✅ 49</td>
 </tr>
 <tr>
 <td align="center" colspan="4"><strong>Total</strong></td>
