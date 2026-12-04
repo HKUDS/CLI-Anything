@@ -5,7 +5,8 @@
   daily_spend_cap_cents from config.json. Live purchases with either
   cap unset are refused.
 - Every executed write lands in an append-only JSONL audit log.
-- Writes carry a deterministic Idempotency-Key (path + body + UTC day).
+- Each new write gets a random Idempotency-Key. A retry of a purchase with
+  no known outcome reuses that attempt's key and body (open_attempt).
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -82,10 +84,10 @@ def _today() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
-def idempotency_key(path: str, body: dict, day: str | None = None) -> str:
-    clean = {k: v for k, v in body.items() if k not in SECRET_FIELDS}
-    payload = json.dumps([path, clean, day or _today()], sort_keys=True, default=str)
-    return "cli-" + hashlib.sha256(payload.encode()).hexdigest()[:32]
+def new_key() -> str:
+    """Fresh key for a new write. Random, so two purchases the user meant as
+    separate (e.g. renew twice) never collide in Porkbun's 24h replay store."""
+    return "cli-" + uuid.uuid4().hex
 
 
 class AuditLog:
@@ -107,7 +109,7 @@ class AuditLog:
     def spent_today(self, mode: str, exclude_key: str | None = None) -> int:
         """Today's spend for the daily cap.
 
-        Rows are read in order, grouped by idempotency key:
+        Rows are read in order, grouped by (idempotency key, request_id):
         - "pending" (written before the buy call) and "unknown" (network
           error, 5xx) reserve their cost. Porkbun may have charged.
         - A later "failed" row for the same key drops the reservation.
@@ -122,7 +124,12 @@ class AuditLog:
                 and str(r.get("ts", "")).startswith(today)]
         total, orders, reserved = 0, set(), {}
         for r in rows:
-            key, cost = r.get("idempotency_key"), int(r.get("cost") or 0)
+            # Settle by key AND request: a row for another request that reused
+            # the key says nothing about this one.
+            key = (r.get("idempotency_key"), r.get("request_id"))
+            cost = int(r.get("cost") or 0)
+            if exclude_key is not None and key[0] == exclude_key:
+                continue  # the purchase about to be sent replays this key
             if r.get("ok"):
                 held = reserved.pop(key, 0)
                 oid = r.get("order_id")
@@ -131,8 +138,7 @@ class AuditLog:
                 orders.add(oid)
                 total += max(cost, held)
             elif r.get("outcome") in ("pending", "unknown"):
-                if exclude_key is None or key != exclude_key:
-                    reserved[key] = max(reserved.get(key, 0), cost)
+                reserved[key] = max(reserved.get(key, 0), cost)
             elif r.get("outcome") == "failed":
                 reserved.pop(key, None)
         return total + sum(reserved.values())

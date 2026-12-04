@@ -26,7 +26,8 @@ export PORKBUN_SECRET_API_KEY=sk1_sb_...
 - Live key → fails without `--live`. Don't add `--live` yourself. Ask.
 - `domain check` limit: 10 per 10 s. Batch ideas, don't loop fast.
 - Errors: exit 1 + `{"error", "type", "code", "retryable"}`. `retryable: true` → wait, retry. `GuardError` → safety rule, read message, don't retry.
-- Same purchase same day, or retry within 23h of a purchase that timed out = same idempotency key and body. Retry won't double-charge.
+- Purchase failed with a network error / 5xx / timeout → re-run the exact same command within 23h. It replays that attempt's key and body, so no double charge.
+- Purchase succeeded → don't re-run it. A re-run buys again (e.g. a 2nd renewal year).
 - Error says `audit resolve --key K`: an old purchase has no known outcome. Ask the user to check their Porkbun account. Run `audit resolve --key K --outcome ok|failed` only with their answer.
 
 ## Commands

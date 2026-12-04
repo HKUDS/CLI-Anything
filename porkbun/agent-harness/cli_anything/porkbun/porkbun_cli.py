@@ -29,8 +29,8 @@ from cli_anything.porkbun.core.guard import (
     check_mode,
     check_spend,
     spend_lock,
-    idempotency_key,
     is_stale,
+    new_key,
     request_id,
 )
 from cli_anything.porkbun.core.money import fmt_cents, to_cents
@@ -166,7 +166,7 @@ def _purchase(st, client, mode, action: str, path: str, domain: str, body: dict,
             raise GuardError(f"{action} {domain} costs {fmt_cents(cost)}. "
                              "Re-run with --yes to buy, or --dry-run to see the quote.")
         real = {**body, "cost": cost}
-        key = key or idempotency_key(path, real)
+        key = key or new_key()
         entry = {"action": action, "mode": mode, "domain": domain, "cost": cost,
                  "idempotency_key": key, "request_id": rid}
         # Reserve before buying. If the audit log can't be written, nothing
@@ -366,7 +366,7 @@ def domain_auto_renew(st, name, state, dry_run, yes):
         raise GuardError("Live mode: re-run with --yes to change auto-renew.")
     entry = {"action": "domain.auto_renew", "mode": mode, "domain": name, "state": state}
     try:
-        r = client.call(path, body, idempotency_key=idempotency_key(path, body))
+        r = client.call(path, body, idempotency_key=new_key())
     except Exception as e:
         _audit().append({**entry, "ok": False, "error": str(e)})
         raise

@@ -4,7 +4,7 @@
 
 | File | Count | Needs |
 |---|---|---|
-| `test_core.py` | 57 | nothing. Fake HTTP session, fake client, Click `CliRunner` |
+| `test_core.py` | 59 | nothing. Fake HTTP session, fake client, Click `CliRunner` |
 | `test_full_e2e.py` `TestCLISubprocess` | 4 | installed `cli-anything-porkbun` |
 | `test_full_e2e.py` `TestPublicPricing` | 1 | network. Real public `/pricing/get`, no keys |
 | `test_full_e2e.py` `TestSandbox` | 1 | `PORKBUN_API_KEY=pk1_sb_...` sandbox key. Skipped without it. Live keys never used |
@@ -44,7 +44,7 @@ cli_anything/porkbun/tests/test_core.py::test_guard_config_load PASSED
 cli_anything/porkbun/tests/test_core.py::test_check_spend_live_needs_caps PASSED
 cli_anything/porkbun/tests/test_core.py::test_check_spend_caps PASSED
 cli_anything/porkbun/tests/test_core.py::test_audit_spent_today PASSED
-cli_anything/porkbun/tests/test_core.py::test_idempotency_key_ignores_secrets PASSED
+cli_anything/porkbun/tests/test_core.py::test_new_key_random PASSED
 cli_anything/porkbun/tests/test_core.py::test_renewal_forecast PASSED
 cli_anything/porkbun/tests/test_core.py::test_missing_keys_json_error PASSED
 cli_anything/porkbun/tests/test_core.py::test_live_key_blocked PASSED
@@ -85,13 +85,15 @@ cli_anything/porkbun/tests/test_core.py::test_replay_not_counted_twice_against_c
 cli_anything/porkbun/tests/test_core.py::test_purchase_error_outcome[err0-unknown] PASSED
 cli_anything/porkbun/tests/test_core.py::test_purchase_error_outcome[err1-unknown] PASSED
 cli_anything/porkbun/tests/test_core.py::test_purchase_error_outcome[err2-failed] PASSED
+cli_anything/porkbun/tests/test_core.py::test_second_renew_after_success_gets_new_key PASSED
+cli_anything/porkbun/tests/test_core.py::test_failed_row_for_other_request_keeps_reservation PASSED
 cli_anything/porkbun/tests/test_full_e2e.py::TestCLISubprocess::test_help PASSED
 cli_anything/porkbun/tests/test_full_e2e.py::TestCLISubprocess::test_missing_keys PASSED
 cli_anything/porkbun/tests/test_full_e2e.py::TestCLISubprocess::test_live_key_refused_before_network PASSED
 cli_anything/porkbun/tests/test_full_e2e.py::TestCLISubprocess::test_auto_renew_dry_run_offline PASSED
 cli_anything/porkbun/tests/test_full_e2e.py::TestPublicPricing::test_price_list_com PASSED
 cli_anything/porkbun/tests/test_full_e2e.py::TestSandbox::test_buy_flow SKIPPED
-======================== 62 passed, 1 skipped in 0.30s =========================
+======================== 64 passed, 1 skipped in 0.30s =========================
 ```
 
 Sandbox run: `PORKBUN_API_KEY=pk1_sb_... PORKBUN_SECRET_API_KEY=sk1_sb_... python3 -m pytest cli_anything/porkbun/tests/test_full_e2e.py -v -s`. Results go here once run.

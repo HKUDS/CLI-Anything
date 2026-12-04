@@ -123,7 +123,7 @@ from cli_anything.porkbun.core.guard import (  # noqa: E402
     GuardError,
     check_mode,
     check_spend,
-    idempotency_key,
+    new_key,
     key_mode,
 )
 
@@ -180,11 +180,9 @@ def test_audit_spent_today(tmp_path):
     assert len(log.read(limit=2)) == 2 and "ts" in log.read()[0]
 
 
-def test_idempotency_key_ignores_secrets():
-    a = idempotency_key("/domain/create/x.com", {"cost": 973, "apikey": "1", "secretapikey": "2"}, "2026-12-03")
-    b = idempotency_key("/domain/create/x.com", {"cost": 973, "apikey": "9", "secretapikey": "9"}, "2026-12-03")
-    c = idempotency_key("/domain/create/x.com", {"cost": 974}, "2026-12-03")
-    assert a == b != c and a.startswith("cli-")
+def test_new_key_random():
+    a, b = new_key(), new_key()
+    assert a != b and a.startswith("cli-")
 
 
 # ── reports ──────────────────────────────────────────────────────────
@@ -614,3 +612,21 @@ def test_replay_not_counted_twice_against_cap(fake, home):
 ])
 def test_purchase_error_outcome(err, outcome):
     assert porkbun_cli._outcome(err) == outcome
+
+
+def test_second_renew_after_success_gets_new_key(fake, home):
+    renew_ok = {"status": "SUCCESS", "orderId": 1, "expirationDate": "2028-01-01"}
+    quote = {**QUOTE_OK, "cost": 1108}
+    for _ in range(2):
+        fake.queue(CHECK_OK, quote, renew_ok)
+        assert run("domain", "renew", "x.com", "--yes").exit_code == 0
+    keys = [c[3] for c in fake.calls if c[3]]
+    assert len(keys) == 2 and keys[0] != keys[1]
+
+
+def test_failed_row_for_other_request_keeps_reservation(tmp_path):
+    log = porkbun_cli.AuditLog(tmp_path / "a.jsonl")
+    base = {"action": "domain.renew", "mode": "live", "idempotency_key": "K"}
+    log.append({**base, "request_id": "r1", "cost": 1100, "ok": False, "outcome": "unknown"})
+    log.append({**base, "request_id": "r2", "cost": 900, "ok": False, "outcome": "failed"})
+    assert log.spent_today("live") == 1100
