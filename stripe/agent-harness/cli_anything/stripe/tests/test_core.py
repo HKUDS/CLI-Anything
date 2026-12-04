@@ -142,7 +142,7 @@ from cli_anything.stripe.core.guard import (  # noqa: E402
     GuardError,
     check_mode,
     check_refund,
-    idempotency_key,
+    new_key,
     key_mode,
 )
 
@@ -205,12 +205,9 @@ def test_audit_log_roundtrip_and_daily_sum(tmp_path):
     assert len(log.read(limit=1)) == 1
 
 
-def test_idempotency_key_stable():
-    a = idempotency_key("POST", "/v1/refunds", {"charge": "ch_1"}, "2026-12-03")
-    assert a == idempotency_key("POST", "/v1/refunds", {"charge": "ch_1"}, "2026-12-03")
-    assert a != idempotency_key("POST", "/v1/refunds", {"charge": "ch_2"}, "2026-12-03")
-    assert a != idempotency_key("POST", "/v1/refunds", {"charge": "ch_1"}, "2026-12-04")
-    assert a.startswith("cli-")
+def test_new_key_random():
+    a, b = new_key(), new_key()
+    assert a != b and a.startswith("cli-")
 
 
 # ── reports ──────────────────────────────────────────────────────────
@@ -729,3 +726,51 @@ def test_delete_write_logged_pending_first(fake, home, monkeypatch):
     fake.queue({"id": "sub_1", "status": "canceled"})
     r = run("subscription", "cancel", "sub_1", "--yes")
     assert r.exit_code != 0 and fake.calls == []
+
+
+def test_new_command_after_success_gets_new_key(fake, home):
+    for rid in ("re_1", "re_2"):
+        fake.queue({"id": "ch_1", "amount": 1000, "amount_refunded": 0, "currency": "usd"},
+                   {"id": rid, "amount": 300, "currency": "usd"})
+        assert run("refund", "create", "--charge", "ch_1", "--amount", "3.00", "--yes").exit_code == 0
+    assert fake.calls[1][3] != fake.calls[3][3]
+
+
+def test_explicit_key_used_for_other_request_refused(fake, home):
+    stripe_cli.AuditLog(home / "audit.jsonl").append({
+        "action": "refund.create", "mode": "test", "currency": "usd", "amount": 300,
+        "idempotency_key": "K", "request_id": "other", "ok": False, "outcome": "unknown"})
+    fake.queue({"id": "ch_1", "amount": 1000, "amount_refunded": 0, "currency": "usd"})
+    r = run("refund", "create", "--charge", "ch_1", "--amount", "2.00", "--idempotency-key", "K", "--yes")
+    assert r.exit_code == 1 and "different request" in r.output
+    assert [c[0] for c in fake.calls] == ["GET"]
+
+
+def test_explicit_stale_key_refused(fake, home):
+    _open_refund(home, "2000-01-01T00:00:00+00:00")
+    fake.queue({"id": "ch_1", "amount": 1000, "amount_refunded": 0, "currency": "usd"})
+    r = run("refund", "create", "--charge", "ch_1", "--amount", "3.00",
+            "--idempotency-key", "cli-old", "--yes")
+    assert r.exit_code == 1 and "audit resolve" in r.output
+
+
+def test_failed_row_for_other_request_keeps_reservation(tmp_path):
+    log = AuditLog(tmp_path / "a.jsonl")
+    base = {"action": "refund.create", "mode": "live", "currency": "usd", "idempotency_key": "K"}
+    log.append({**base, "request_id": "r1", "amount": 500, "ok": False, "outcome": "unknown"})
+    log.append({**base, "request_id": "r2", "amount": 200, "ok": False, "outcome": "failed"})
+    assert log.refunded_today("usd", "live") == 500
+
+
+def test_explicit_key_replay_of_success_not_counted_twice(fake, home):
+    (home / "config.json").write_text(json.dumps({"daily_refund_cap": {"usd": 300}}))
+    params = {"charge": "ch_1", "amount": 300}
+    stripe_cli.AuditLog(home / "audit.jsonl").append({
+        "action": "refund.create", "mode": "test", "currency": "usd", "amount": 300,
+        "idempotency_key": "K", "ok": True, "id": "re_1",
+        "request_id": stripe_cli.request_id("POST", "/v1/refunds", params)})
+    fake.queue({"id": "ch_1", "amount": 1000, "amount_refunded": 300, "currency": "usd"},
+               {"id": "re_1", "amount": 300, "currency": "usd"})
+    r = run("refund", "create", "--charge", "ch_1", "--amount", "3.00", "--idempotency-key", "K", "--yes")
+    assert r.exit_code == 0, r.output
+    assert stripe_cli.AuditLog(home / "audit.jsonl").refunded_today("usd", "test") == 300

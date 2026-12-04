@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -99,11 +100,11 @@ def _today() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
-def idempotency_key(method: str, path: str, params: dict, day: str | None = None) -> str:
-    payload = json.dumps(
-        [method.upper(), path, params, day or _today()], sort_keys=True, default=str
-    )
-    return "cli-" + hashlib.sha256(payload.encode()).hexdigest()[:32]
+def new_key() -> str:
+    """Fresh idempotency key for a new write. Random, so two writes the user
+    meant as separate never collide. A retry of an attempt with no known
+    outcome reuses that attempt's key instead (see AuditLog.open_attempt)."""
+    return "cli-" + uuid.uuid4().hex
 
 
 class AuditLog:
@@ -125,15 +126,16 @@ class AuditLog:
     def refunded_today(self, currency: str, mode: str, exclude_key: str | None = None) -> int:
         """Sum of today's refunds for the cap.
 
-        Rows are read in order, grouped by idempotency key:
+        Rows are read in order, grouped by (idempotency key, request_id):
         - "pending" (written before the POST) and "unknown" (network error,
           5xx) reserve their amount. Stripe may have refunded.
         - A later "failed" row (4xx) for the same key drops the reservation.
         - A later ok row settles it. It counts max(its amount, reserved
           amount) once per refund id, so an idempotent replay never counts
           twice and never counts less than the original attempt.
-        - exclude_key: the open attempt a retry is about to replay. Its
-          reservation is not counted, since the retry adds the same amount.
+        - exclude_key: the key the next write will send. Its rows are left
+          out (open or ok): Stripe replays that key, so the caller adds the
+          amount once.
         """
         today = _today()
         rows = [r for r in self.read()
@@ -143,7 +145,12 @@ class AuditLog:
                 and str(r.get("ts", "")).startswith(today)]
         total, seen_ids, reserved = 0, set(), {}
         for r in rows:
-            key, amount = r.get("idempotency_key"), int(r.get("amount") or 0)
+            # A settling row must match key AND request: a 4xx for a different
+            # request that reused the key says nothing about this one.
+            key = (r.get("idempotency_key"), r.get("request_id"))
+            amount = int(r.get("amount") or 0)
+            if exclude_key is not None and key[0] == exclude_key:
+                continue  # the write about to be sent replays this key
             if r.get("ok"):
                 held = reserved.pop(key, 0)
                 if r.get("id") in seen_ids:
@@ -151,8 +158,7 @@ class AuditLog:
                 seen_ids.add(r.get("id"))
                 total += max(amount, held)
             elif r.get("outcome") in ("pending", "unknown"):
-                if exclude_key is None or key != exclude_key:
-                    reserved[key] = max(reserved.get(key, 0), amount)
+                reserved[key] = max(reserved.get(key, 0), amount)
             elif r.get("outcome") == "failed":
                 reserved.pop(key, None)
         return total + sum(reserved.values())
@@ -174,6 +180,10 @@ class AuditLog:
                 first = open_.pop(key, {}).get("ts", r.get("ts"))
                 open_[key] = {"key": key, "ts": first, "row": r}  # newest last
         return next(reversed(open_.values()), None) if open_ else None
+
+    def key_requests(self, key: str) -> set:
+        """request_ids that already used this idempotency key."""
+        return {r.get("request_id") for r in self.read() if r.get("idempotency_key") == key}
 
     def last_row(self, key: str) -> dict | None:
         rows = [r for r in self.read() if r.get("idempotency_key") == key]

@@ -13,7 +13,11 @@ Other harnesses edit files. Undo exists. This one moves money. A wrong refund ca
 1. `--dry-run` → print method, path, params, mode. Send nothing. Works without a key, except `refund create`: it reads the payment first (GET) to know currency and refundable amount, so it needs a key.
 2. Live key without `--live` → refuse before any network call.
 3. `refund create`, `subscription cancel` → need `--yes`. In live mode every write needs `--yes`.
-4. POST → `Idempotency-Key` = hash(method, path, params, UTC day). Agent retries same command same day → Stripe returns first result, no duplicate. An earlier attempt with no known outcome → its key is reused, so a retry after UTC midnight can't make a 2nd write. That attempt older than 23h → Stripe may have pruned the key (kept at least 24h). Refunds then refuse until you check Stripe and run `audit resolve --key K --outcome ok|failed`; other writes get a fresh key. `refund create --idempotency-key` overrides it for an intended 2nd identical partial refund.
+4. POST → `Idempotency-Key`. The audit log decides which:
+   - Earlier attempt of the same request (method, path, params) with no known outcome (timeout, 5xx, crash) → reuse its key. Stripe replays it, no 2nd write, even after UTC midnight.
+   - That attempt older than 23h → Stripe may have pruned the key (kept at least 24h). Refunds refuse until you check Stripe and run `audit resolve --key K --outcome ok|failed`. Other writes get a new key.
+   - Otherwise a new random key. A new command after a success is a new write.
+   - `refund create --idempotency-key K` sets it by hand. Refused if K was logged for a different request, or is a stale open attempt.
 5. Before any write (POST or DELETE), a `pending` row goes into `~/.cli-anything-stripe/audit.jsonl`. Log not writable → error, nothing sent. After the call, one more row: `ok`, `failed` (4xx) or `unknown` (network error, 5xx).
 
 Refunds add a cap check (`core/guard.py: check_refund`):
@@ -23,7 +27,7 @@ Refunds add a cap check (`core/guard.py: check_refund`):
   {"max_refund": {"usd": 5000}, "daily_refund_cap": {"usd": 20000}}
   ```
 - Live mode + no cap for that currency → refused.
-- Daily total = today's audit rows, grouped by idempotency key:
+- Daily total = today's audit rows, grouped by (idempotency key, request). A row for another request that reused the key settles nothing:
   - `pending` / `unknown` → amount reserved. Stripe may have refunded. A retry that replays that same key doesn't count it twice.
   - later `failed` → reservation dropped.
   - later `ok` → counts max(Stripe's refund amount, reserved amount), once per refund id.

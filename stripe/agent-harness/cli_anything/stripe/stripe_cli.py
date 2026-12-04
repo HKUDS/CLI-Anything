@@ -28,8 +28,8 @@ from cli_anything.stripe.core.guard import (
     GuardError,
     check_mode,
     check_refund,
-    idempotency_key,
     is_stale,
+    new_key,
     request_id,
     spend_lock,
 )
@@ -125,7 +125,7 @@ def _write(st: dict, action: str, method: str, path: str, params: dict, *,
         )
     rid = request_id(method, path, params) if method == "POST" else None
     key = (idem_key or _pick_key(action, method, path, params, mode, money=False)
-           if method == "POST" else None)
+           if method == "POST" else None)  # refund passes the key it already picked
     entry = {"action": action, "mode": mode, "method": method, "path": path,
              "idempotency_key": key, "request_id": rid, **extra}
     # Log before sending. If the audit log can't be written, nothing goes to
@@ -149,16 +149,27 @@ def _write(st: dict, action: str, method: str, path: str, params: dict, *,
 
 
 def _pick_key(action: str, method: str, path: str, params: dict, mode: str,
-              money: bool) -> str:
+              money: bool, explicit: str | None = None) -> str:
     """Idempotency key for a POST.
 
-    Open attempt (timeout, 5xx, crash) of the same request -> reuse its key, so
-    the retry replays it, even after UTC midnight. Open attempt older than
-    KEY_TTL_HOURS -> Stripe may have pruned the key. Money writes refuse until
-    the user settles it; other writes get a fresh key.
+    - Open attempt (timeout, 5xx, crash) of this same request -> reuse its key,
+      so the retry replays it, even after UTC midnight.
+    - Open attempt older than KEY_TTL_HOURS -> Stripe may have pruned the key.
+      Money writes refuse until `audit resolve`; other writes get a new key.
+    - Otherwise a new random key: a new command is a new write.
+    - explicit (--idempotency-key) gets the same checks, and can't reuse a
+      key logged for a different request.
     """
-    att = _audit().open_attempt(request_id(method, path, params), mode)
-    if att and not is_stale(att["ts"]):
+    rid = request_id(method, path, params)
+    att = _audit().open_attempt(rid, mode)
+    stale = bool(att) and is_stale(att["ts"])
+    if explicit:
+        if _audit().key_requests(explicit) - {rid}:
+            raise GuardError(f"Idempotency key {explicit} was already used for a different "
+                             "request. Pick a new key.")
+        if not (stale and money and att["key"] == explicit):
+            return explicit
+    if att and not stale:
         return att["key"]
     if att and money:
         raise GuardError(
@@ -166,7 +177,7 @@ def _pick_key(action: str, method: str, path: str, params: dict, mode: str,
             f"{att['ts']} (key {att['key']}). Stripe may have dropped that key, so a "
             "retry could pay out twice. Check Stripe (e.g. `refund list`), then run "
             f"`audit resolve --key {att['key']} --outcome ok|failed`.")
-    return idempotency_key(method, path, params)
+    return new_key()
 
 
 def _list(st: dict, path: str, params: dict, limit: int | None):
@@ -452,7 +463,7 @@ def refund():
 @click.option("--amount", help="Partial refund, human amount. Omit for full refund.")
 @click.option("--reason", type=click.Choice(["duplicate", "fraudulent", "requested_by_customer"]))
 @click.option("--idempotency-key", "idem_key",
-              help="Override the default key. Needed for a 2nd identical partial refund the same day.")
+              help="Set the Idempotency-Key yourself. Normally not needed: a retry after an error reuses the open attempt's key.")
 @dry_run_opt
 @yes_opt
 @click.pass_obj
@@ -486,7 +497,8 @@ def refund_create(st, payment_intent, charge, amount, reason, idem_key, dry_run,
     cfg = GuardConfig.load(_home() / "config.json")
     # Lock so a parallel refund can't read the same daily total before ours is logged.
     with spend_lock(_home() / "spend.lock"):
-        key = idem_key or _pick_key("refund.create", "POST", "/v1/refunds", params, mode, money=True)
+        key = _pick_key("refund.create", "POST", "/v1/refunds", params, mode, money=True,
+                        explicit=idem_key)
         # A retry of an open attempt replays it: don't count its reservation twice.
         spent = _audit().refunded_today(currency, mode, exclude_key=key)
         check_refund(cfg, mode, minor, currency, spent)
