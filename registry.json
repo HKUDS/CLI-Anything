@@ -1439,6 +1439,25 @@
       ]
     },
     {
+      "name": "porkbun",
+      "display_name": "Porkbun",
+      "version": "1.0.0",
+      "description": "Check, register and renew domains on Porkbun from the shell, plus renewal spend forecast. Sandbox keys by default, live needs --live, purchases quoted by Porkbun first, capped and audited",
+      "requires": "PORKBUN_API_KEY + PORKBUN_SECRET_API_KEY (pk1_sb_ sandbox keys for testing)",
+      "homepage": "https://porkbun.com",
+      "source_url": null,
+      "install_cmd": "pip install git+https://github.com/HKUDS/CLI-Anything.git#subdirectory=porkbun/agent-harness",
+      "entry_point": "cli-anything-porkbun",
+      "skill_md": "skills/cli-anything-porkbun/SKILL.md",
+      "category": "web",
+      "contributors": [
+        {
+          "name": "SaitamaCoderVN",
+          "url": "https://github.com/SaitamaCoderVN"
+        }
+      ]
+    },
+    {
       "name": "tinyfish",
       "display_name": "TinyFish Web Agent",
       "version": "0.1.1",
@@ -1511,25 +1530,6 @@
         {
           "name": "workcr",
           "url": "https://github.com/workcr"
-        }
-      ]
-    },
-    {
-      "name": "porkbun",
-      "display_name": "Porkbun",
-      "version": "1.0.0",
-      "description": "Check, register and renew domains on Porkbun from the shell, plus renewal spend forecast. Sandbox keys by default, live needs --live, purchases quoted by Porkbun first, capped and audited",
-      "requires": "PORKBUN_API_KEY + PORKBUN_SECRET_API_KEY (pk1_sb_ sandbox keys for testing)",
-      "homepage": "https://porkbun.com",
-      "source_url": null,
-      "install_cmd": "pip install git+https://github.com/HKUDS/CLI-Anything.git#subdirectory=porkbun/agent-harness",
-      "entry_point": "cli-anything-porkbun",
-      "skill_md": "skills/cli-anything-porkbun/SKILL.md",
-      "category": "web",
-      "contributors": [
-        {
-          "name": "SaitamaCoderVN",
-          "url": "https://github.com/SaitamaCoderVN"
         }
       ]
     }
