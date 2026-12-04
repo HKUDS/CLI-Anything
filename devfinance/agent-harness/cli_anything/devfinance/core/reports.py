@@ -1,0 +1,94 @@
+"""Month, burn, runway. Pure functions over Line records.
+
+fx[CUR] = base units per 1 CUR, set by the user. A currency without a rate
+is reported in missing_fx and the base-currency total is None. No guessing.
+"""
+
+from __future__ import annotations
+
+from decimal import ROUND_HALF_UP, Decimal
+
+from cli_anything.devfinance.core.model import Line
+from cli_anything.devfinance.core.money import d2
+
+
+def totals(lines: list[Line]) -> dict:
+    out: dict = {"revenue": {}, "spend": {}}
+    for x in lines:
+        bucket = out[x.kind]
+        bucket[x.currency] = bucket.get(x.currency, Decimal(0)) + x.amount
+    return out
+
+
+def to_base(per_cur: dict, base: str, fx: dict):
+    total, missing = Decimal(0), []
+    for cur, amt in sorted(per_cur.items()):
+        if cur == base:
+            total += amt
+        elif cur in fx:
+            total += amt * fx[cur]
+        else:
+            missing.append(cur)
+    return (None if missing else total), missing
+
+
+def _strs(d: dict) -> dict:
+    return {k: d2(v) for k, v in sorted(d.items())}
+
+
+def month_report(lines: list[Line], base: str, fx: dict) -> dict:
+    t = totals(lines)
+    rev, miss_r = to_base(t["revenue"], base, fx)
+    spend, miss_s = to_base(t["spend"], base, fx)
+    missing = sorted(set(miss_r) | set(miss_s))
+    by_source: dict = {}
+    for src in sorted({x.source for x in lines}):
+        st = totals([x for x in lines if x.source == src])
+        by_source[src] = {"revenue": _strs(st["revenue"]), "spend": _strs(st["spend"])}
+    return {
+        "base_currency": base,
+        "revenue": _strs(t["revenue"]),
+        "spend": _strs(t["spend"]),
+        "revenue_base": None if missing else d2(rev),
+        "spend_base": None if missing else d2(spend),
+        "net_base": None if missing else d2(rev - spend),
+        "missing_fx": missing,
+        "estimate": any(x.estimate for x in lines),
+        "by_source": by_source,
+    }
+
+
+def burn(month_snaps: dict, months: int, base: str, fx: dict) -> dict:
+    """Average over the last N months. A month whose snapshot has source errors
+    is left out (listed in incomplete_months): a missing spend source would
+    read as zero spend and overstate runway."""
+    window = sorted(month_snaps)[-months:] if months > 0 else []
+    incomplete = {m: sorted(month_snaps[m].get("errors") or {}) for m in window
+                  if month_snaps[m].get("errors")}
+    used = [m for m in window if m not in incomplete]
+    revs, spends, missing = [], [], set()
+    for m in used:
+        t = totals([Line.from_dict(d) for d in month_snaps[m]["lines"]])
+        r, mr = to_base(t["revenue"], base, fx)
+        s, ms = to_base(t["spend"], base, fx)
+        missing |= set(mr) | set(ms)
+        revs.append(r)
+        spends.append(s)
+    ok = bool(used) and not missing
+    avg = (lambda xs: sum(xs) / len(xs)) if ok else None
+    return {
+        "base_currency": base,
+        "months_used": used,
+        "incomplete_months": incomplete,
+        "avg_revenue_base": d2(avg(revs)) if ok else None,
+        "avg_spend_base": d2(avg(spends)) if ok else None,
+        "avg_net_base": d2(avg(revs) - avg(spends)) if ok else None,
+        "missing_fx": sorted(missing),
+    }
+
+
+def runway(cash_base: Decimal, avg_net_base: Decimal) -> dict:
+    if avg_net_base >= 0:
+        return {"months": None, "status": "profitable"}
+    months = (cash_base / -avg_net_base).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+    return {"months": str(months), "status": "burning"}
