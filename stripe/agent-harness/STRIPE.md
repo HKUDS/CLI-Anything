@@ -13,8 +13,8 @@ Other harnesses edit files. Undo exists. This one moves money. A wrong refund ca
 1. `--dry-run` → print method, path, params, mode. Send nothing. Works without a key, except `refund create`: it reads the payment first (GET) to know currency and refundable amount, so it needs a key.
 2. Live key without `--live` → refuse before any network call.
 3. `refund create`, `subscription cancel` → need `--yes`. In live mode every write needs `--yes`.
-4. POST → `Idempotency-Key` = hash(method, path, params, UTC day). Agent retries same command same day → Stripe returns first result, no duplicate. An earlier attempt with no known outcome (any day) → its key is reused, so a retry after UTC midnight can't make a 2nd write. `refund create --idempotency-key` overrides it for an intended 2nd identical partial refund.
-5. Before a POST, a `pending` row goes into `~/.cli-anything-stripe/audit.jsonl`. Log not writable → error, nothing sent. After the call, one more row: `ok`, `failed` (4xx) or `unknown` (network error, 5xx).
+4. POST → `Idempotency-Key` = hash(method, path, params, UTC day). Agent retries same command same day → Stripe returns first result, no duplicate. An earlier attempt with no known outcome → its key is reused, so a retry after UTC midnight can't make a 2nd write. That attempt older than 23h → Stripe may have pruned the key (kept at least 24h). Refunds then refuse until you check Stripe and run `audit resolve --key K --outcome ok|failed`; other writes get a fresh key. `refund create --idempotency-key` overrides it for an intended 2nd identical partial refund.
+5. Before any write (POST or DELETE), a `pending` row goes into `~/.cli-anything-stripe/audit.jsonl`. Log not writable → error, nothing sent. After the call, one more row: `ok`, `failed` (4xx) or `unknown` (network error, 5xx).
 
 Refunds add a cap check (`core/guard.py: check_refund`):
 
@@ -24,7 +24,7 @@ Refunds add a cap check (`core/guard.py: check_refund`):
   ```
 - Live mode + no cap for that currency → refused.
 - Daily total = today's audit rows, grouped by idempotency key:
-  - `pending` / `unknown` → amount reserved. Stripe may have refunded.
+  - `pending` / `unknown` → amount reserved. Stripe may have refunded. A retry that replays that same key doesn't count it twice.
   - later `failed` → reservation dropped.
   - later `ok` → counts max(Stripe's refund amount, reserved amount), once per refund id.
   - A crash between the `pending` row and the result keeps the amount reserved for the rest of the day. Fails closed.

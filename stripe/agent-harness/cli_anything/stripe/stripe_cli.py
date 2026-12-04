@@ -29,6 +29,7 @@ from cli_anything.stripe.core.guard import (
     check_mode,
     check_refund,
     idempotency_key,
+    is_stale,
     request_id,
     spend_lock,
 )
@@ -123,18 +124,13 @@ def _write(st: dict, action: str, method: str, path: str, params: dict, *,
             "then re-run with --yes."
         )
     rid = request_id(method, path, params) if method == "POST" else None
-    if method == "POST":
-        # Reuse the key of an unsettled attempt (e.g. a timeout before UTC
-        # midnight), so the retry can't become a second write.
-        key = idem_key or _audit().open_key(rid, mode) or idempotency_key(method, path, params)
-    else:
-        key = None
+    key = (idem_key or _pick_key(action, method, path, params, mode, money=False)
+           if method == "POST" else None)
     entry = {"action": action, "mode": mode, "method": method, "path": path,
              "idempotency_key": key, "request_id": rid, **extra}
-    if method == "POST":
-        # Reserve before sending. If the audit log can't be written, nothing
-        # goes to Stripe, so the caps can't be bypassed.
-        _audit().append({**entry, "ok": False, "outcome": "pending"})
+    # Log before sending. If the audit log can't be written, nothing goes to
+    # Stripe: no unrecorded write, and money caps can't be bypassed.
+    _audit().append({**entry, "ok": False, "outcome": "pending"})
     try:
         result = client.request(method, path, params, idempotency_key=key)
     except Exception as e:
@@ -150,6 +146,27 @@ def _write(st: dict, action: str, method: str, path: str, params: dict, *,
         done["amount"] = result["amount"]
     _audit().append(done)
     return result
+
+
+def _pick_key(action: str, method: str, path: str, params: dict, mode: str,
+              money: bool) -> str:
+    """Idempotency key for a POST.
+
+    Open attempt (timeout, 5xx, crash) of the same request -> reuse its key, so
+    the retry replays it, even after UTC midnight. Open attempt older than
+    KEY_TTL_HOURS -> Stripe may have pruned the key. Money writes refuse until
+    the user settles it; other writes get a fresh key.
+    """
+    att = _audit().open_attempt(request_id(method, path, params), mode)
+    if att and not is_stale(att["ts"]):
+        return att["key"]
+    if att and money:
+        raise GuardError(
+            f"An earlier {action} with the same params has no known outcome since "
+            f"{att['ts']} (key {att['key']}). Stripe may have dropped that key, so a "
+            "retry could pay out twice. Check Stripe (e.g. `refund list`), then run "
+            f"`audit resolve --key {att['key']} --outcome ok|failed`.")
+    return idempotency_key(method, path, params)
 
 
 def _list(st: dict, path: str, params: dict, limit: int | None):
@@ -469,10 +486,13 @@ def refund_create(st, payment_intent, charge, amount, reason, idem_key, dry_run,
     cfg = GuardConfig.load(_home() / "config.json")
     # Lock so a parallel refund can't read the same daily total before ours is logged.
     with spend_lock(_home() / "spend.lock"):
-        check_refund(cfg, mode, minor, currency, _audit().refunded_today(currency, mode))
+        key = idem_key or _pick_key("refund.create", "POST", "/v1/refunds", params, mode, money=True)
+        # A retry of an open attempt replays it: don't count its reservation twice.
+        spent = _audit().refunded_today(currency, mode, exclude_key=key)
+        check_refund(cfg, mode, minor, currency, spent)
         res = _write(st, "refund.create", "POST", "/v1/refunds", params,
                      dry_run=dry_run, yes=yes, needs_yes=True, mode=mode, client=client,
-                     idem_key=idem_key,
+                     idem_key=key,
                      extra={"amount": minor, "currency": currency,
                             "amount_display": format_minor(minor, currency)})
     if res is not None:
@@ -544,6 +564,32 @@ def audit_list(st, limit):
     _out(st, _rows(_audit().read(limit=limit)), columns=["ts", "action", "mode", "ok", "id"])
 
 
+@audit.command("resolve")
+@click.option("--key", required=True, help="idempotency_key of the open attempt (see audit list).")
+@click.option("--outcome", required=True, type=click.Choice(["ok", "failed"]),
+              help="ok = Stripe did it (check the dashboard). failed = it did not.")
+@click.option("--id", "object_id", help="Stripe object id when outcome is ok, e.g. re_123.")
+@click.pass_obj
+@handle_error
+def audit_resolve(st, key, outcome, object_id):
+    """Settle a write with no known outcome, after checking Stripe yourself."""
+    last = _audit().last_row(key)
+    if last is None:
+        raise ValueError(f"No audit row with idempotency_key {key}.")
+    if last.get("ok") or last.get("outcome") == "failed":
+        raise ValueError(f"{key} is already settled.")
+    keep = {k: last[k] for k in ("action", "mode", "method", "path", "idempotency_key",
+                                 "request_id", "amount", "currency", "amount_display")
+            if k in last}
+    row = {**keep, "ok": outcome == "ok", "resolved_by": "user"}
+    if outcome == "ok":
+        row["id"] = object_id or f"manual:{key}"
+    else:
+        row["outcome"] = "failed"
+    _audit().append(row)
+    _out(st, row, f"Settled {key} as {outcome}.")
+
+
 # ── REPL ─────────────────────────────────────────────────────────────
 
 
@@ -568,7 +614,7 @@ def repl(st):
         "invoice list": "Invoices",
         "refund create|list": "Refunds (guarded)",
         "report mrr|churn": "Revenue numbers",
-        "audit list": "Local write log",
+        "audit list|resolve": "Local write log",
         "help": "This list",
         "quit": "Exit",
     }

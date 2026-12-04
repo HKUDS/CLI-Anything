@@ -26,6 +26,7 @@ export STRIPE_API_KEY=sk_test_...   # or rk_test_... restricted key
 - Errors: exit code 1 + `{"error": "...", "type": "..."}` on stdout. `GuardError` = blocked by safety rule. Read the message, don't retry blindly.
 - Retrying the same write is safe. Same day, or an earlier attempt that timed out → same idempotency key → Stripe returns the first result.
 - A timed-out refund keeps counting against `daily_refund_cap` until a retry settles it.
+- Error says `audit resolve --key K`: an old refund has no known outcome. Ask the user to check the Stripe dashboard. Run `audit resolve --key K --outcome ok|failed` only with their answer.
 - Want a 2nd identical partial refund the same day on purpose? Pass `--idempotency-key <new-unique-string>`. Otherwise Stripe returns the first refund's id.
 
 ## Commands
@@ -61,6 +62,7 @@ cli-anything-stripe --json report mrr                 # {"mrr": {"usd": 150000},
 cli-anything-stripe --json report churn --days 30     # {"canceled", "active", "rate", "lost_mrr", ...}
 
 cli-anything-stripe --json audit list [--limit 50]
+cli-anything-stripe --json audit resolve --key KEY --outcome ok|failed [--id re_123]
 ```
 
 Global flags: `--json`, `--live`. Every write takes `--dry-run`. List commands take `--limit` (default 20).

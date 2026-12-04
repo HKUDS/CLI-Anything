@@ -544,7 +544,7 @@ def test_refund_cap_check_and_post_inside_lock(fake, home, monkeypatch):
     monkeypatch.setattr(stripe_cli, "spend_lock", tracking_lock)
     real_read = stripe_cli.AuditLog.refunded_today
     monkeypatch.setattr(stripe_cli.AuditLog, "refunded_today",
-                        lambda self, c, m: events.append("cap") or real_read(self, c, m))
+                        lambda self, c, m, **k: events.append("cap") or real_read(self, c, m, **k))
     fake.queue(
         {"id": "pi_1", "amount": 1000, "amount_received": 1000, "currency": "usd"},
         {"id": "re_1", "amount": 1000, "currency": "usd", "status": "succeeded"},
@@ -676,3 +676,56 @@ def test_retry_after_midnight_reuses_unsettled_key(fake, home):
                {"id": "re_1", "amount": 300, "currency": "usd"})
     run("refund", "create", "--charge", "ch_1", "--amount", "3.00", "--yes")
     assert fake.calls[-1][3] == "cli-yesterday"
+
+
+
+def _open_refund(home, ts, key="cli-old", amount=300):
+    params = {"charge": "ch_1", "amount": amount}
+    stripe_cli.AuditLog(home / "audit.jsonl").append({
+        "action": "refund.create", "mode": "test", "currency": "usd", "amount": amount,
+        "idempotency_key": key, "ok": False, "outcome": "unknown",
+        "request_id": stripe_cli.request_id("POST", "/v1/refunds", params)})
+    audit = home / "audit.jsonl"
+    rows = [json.loads(x) for x in audit.read_text().splitlines()]
+    rows[-1]["ts"] = ts
+    audit.write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
+def test_stale_open_refund_blocks_retry(fake, home):
+    _open_refund(home, "2000-01-01T00:00:00+00:00")
+    fake.queue({"id": "ch_1", "amount": 1000, "amount_refunded": 0, "currency": "usd"})
+    r = run("refund", "create", "--charge", "ch_1", "--amount", "3.00", "--yes")
+    assert r.exit_code == 1 and "audit resolve --key cli-old" in r.output
+    assert [c[0] for c in fake.calls] == ["GET"]
+
+
+def test_audit_resolve_unblocks_stale_refund(fake, home):
+    _open_refund(home, "2000-01-01T00:00:00+00:00")
+    r = run("audit", "resolve", "--key", "cli-old", "--outcome", "failed")
+    assert r.exit_code == 0, r.output
+    fake.queue({"id": "ch_1", "amount": 1000, "amount_refunded": 0, "currency": "usd"},
+               {"id": "re_2", "amount": 300, "currency": "usd"})
+    r = run("refund", "create", "--charge", "ch_1", "--amount", "3.00", "--yes")
+    assert r.exit_code == 0, r.output
+    assert fake.calls[-1][3] != "cli-old"
+
+
+def test_same_key_retry_not_counted_twice_against_cap(fake, home):
+    from datetime import datetime, timezone
+    (home / "config.json").write_text(json.dumps({"daily_refund_cap": {"usd": 300}}))
+    _open_refund(home, datetime.now(timezone.utc).isoformat(timespec="seconds"))
+    fake.queue({"id": "ch_1", "amount": 1000, "amount_refunded": 0, "currency": "usd"},
+               {"id": "re_1", "amount": 300, "currency": "usd"})
+    r = run("refund", "create", "--charge", "ch_1", "--amount", "3.00", "--yes")
+    assert r.exit_code == 0, r.output
+    assert fake.calls[-1][3] == "cli-old"
+
+
+def test_delete_write_logged_pending_first(fake, home, monkeypatch):
+    def boom(self, entry):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(stripe_cli.AuditLog, "append", boom)
+    fake.queue({"id": "sub_1", "status": "canceled"})
+    r = run("subscription", "cancel", "sub_1", "--yes")
+    assert r.exit_code != 0 and fake.calls == []

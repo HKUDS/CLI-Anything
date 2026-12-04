@@ -122,7 +122,7 @@ class AuditLog:
         rows = [json.loads(line) for line in self.path.read_text(encoding="utf-8").splitlines() if line.strip()]
         return rows[-limit:] if limit else rows
 
-    def refunded_today(self, currency: str, mode: str) -> int:
+    def refunded_today(self, currency: str, mode: str, exclude_key: str | None = None) -> int:
         """Sum of today's refunds for the cap.
 
         Rows are read in order, grouped by idempotency key:
@@ -132,6 +132,8 @@ class AuditLog:
         - A later ok row settles it. It counts max(its amount, reserved
           amount) once per refund id, so an idempotent replay never counts
           twice and never counts less than the original attempt.
+        - exclude_key: the open attempt a retry is about to replay. Its
+          reservation is not counted, since the retry adds the same amount.
         """
         today = _today()
         rows = [r for r in self.read()
@@ -149,27 +151,43 @@ class AuditLog:
                 seen_ids.add(r.get("id"))
                 total += max(amount, held)
             elif r.get("outcome") in ("pending", "unknown"):
-                reserved[key] = max(reserved.get(key, 0), amount)
+                if exclude_key is None or key != exclude_key:
+                    reserved[key] = max(reserved.get(key, 0), amount)
             elif r.get("outcome") == "failed":
                 reserved.pop(key, None)
         return total + sum(reserved.values())
 
-    def open_key(self, request_id: str, mode: str) -> str | None:
-        """Idempotency key of an unsettled attempt of this same request, any day.
+    def open_attempt(self, request_id: str, mode: str) -> dict | None:
+        """Newest unsettled attempt (pending/unknown, any day) of this request.
 
-        A retry after UTC midnight must reuse it, or Stripe sees a new request.
+        Returns {"key", "ts", "row"}: ts = first row with that key, row = its
+        latest row. None when every attempt is settled.
         """
-        open_keys: dict[str, str] = {}
+        open_: dict[str, dict] = {}
         for r in self.read():
             if r.get("request_id") != request_id or r.get("mode") != mode:
                 continue
             key = r.get("idempotency_key")
             if r.get("ok") or r.get("outcome") == "failed":
-                open_keys.pop(key, None)
+                open_.pop(key, None)
             elif r.get("outcome") in ("pending", "unknown") and key:
-                open_keys.pop(key, None)  # move to the end: newest last
-                open_keys[key] = key
-        return next(reversed(open_keys), None) if open_keys else None
+                first = open_.pop(key, {}).get("ts", r.get("ts"))
+                open_[key] = {"key": key, "ts": first, "row": r}  # newest last
+        return next(reversed(open_.values()), None) if open_ else None
+
+    def last_row(self, key: str) -> dict | None:
+        rows = [r for r in self.read() if r.get("idempotency_key") == key]
+        return rows[-1] if rows else None
+
+
+# Stripe keeps idempotency keys at least 24h, then may prune them. A retry
+# with a pruned key is a new request, so older open attempts are not replayed.
+KEY_TTL_HOURS = 23
+
+
+def is_stale(ts: str, now: datetime | None = None) -> bool:
+    now = now or datetime.now(timezone.utc)
+    return (now - datetime.fromisoformat(ts)).total_seconds() > KEY_TTL_HOURS * 3600
 
 
 def request_id(method: str, path: str, params: dict) -> str:
