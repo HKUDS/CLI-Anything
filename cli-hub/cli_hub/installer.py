@@ -1,19 +1,24 @@
 """Install, uninstall, and manage CLIs and matrices."""
 
 import json
+import locale
+import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 from datetime import datetime
 from pathlib import Path
 
-from cli_hub.registry import get_cli
 from cli_hub.matrix import get_matrix, resolve_install_scope, unmanaged_providers
 from cli_hub.matrix_skill import render_matrix_skill_file
+from cli_hub.registry import get_cli
 
 INSTALLED_FILE = Path.home() / ".cli-hub" / "installed.json"
 MATRIX_STATE_FILE = Path.home() / ".cli-hub" / "matrix_state.json"
+INSTALL_TIMEOUT_SECONDS = 600
 
 
 def _load_installed():
@@ -67,7 +72,224 @@ _UV_INSTALL_HINT = (
 _SHELL_METACHARACTERS = ("|", "&&", "||", ";", "$(", "`")
 
 
-def _run_command(cmd):
+def _run_process(command, *, shell=False, timeout=None):
+    """Run a package-manager process and turn common failures into results."""
+    try:
+        if timeout is None:
+            return subprocess.run(command, shell=shell, text=True, capture_output=True, check=False)
+        return _run_timed_process(command, shell=shell, timeout=timeout)
+    except FileNotFoundError as exc:
+        parts = shlex.split(command) if isinstance(command, str) else command
+        missing = exc.filename or (parts[0] if parts else "unknown command")
+        return subprocess.CompletedProcess(command, 127, "", f"Command not found: {missing}")
+
+
+def _run_timed_process(command, *, shell, timeout):
+    process = None
+    received_signal = None
+    cleaning_up = False
+
+    def handle_termination_signal(signum, _frame):
+        nonlocal received_signal
+        if received_signal is None:
+            received_signal = signum
+        if process is not None and not cleaning_up:
+            raise SystemExit(128 + received_signal)
+
+    def handle_interrupt_signal(_signum, _frame):
+        if not cleaning_up:
+            raise KeyboardInterrupt
+
+    def handle_suspend_signal(signum, _frame):
+        if cleaning_up:
+            return
+        if process is not None:
+            _signal_process_group(process, signum)
+        os.kill(os.getpid(), signal.SIGSTOP)
+
+    def handle_resume_signal(_signum, _frame):
+        if process is not None and not cleaning_up:
+            _signal_process_group(process, signal.SIGCONT)
+
+    # A detached process group no longer receives the parent's terminal
+    # signals. Turn their default actions into exits that run our cleanup first.
+    original_handlers = {}
+    if threading.current_thread() is threading.main_thread():
+        interrupt_signal = getattr(signal, "SIGINT", None)
+        if (
+            interrupt_signal is not None
+            and signal.getsignal(interrupt_signal) == signal.default_int_handler
+        ):
+            original_handlers[interrupt_signal] = signal.default_int_handler
+            signal.signal(interrupt_signal, handle_interrupt_signal)
+        for signum in (
+            getattr(signal, "SIGHUP", None),
+            getattr(signal, "SIGTERM", None),
+            getattr(signal, "SIGQUIT", None),
+        ):
+            if signum is not None and signal.getsignal(signum) == signal.SIG_DFL:
+                original_handlers[signum] = signal.SIG_DFL
+                signal.signal(signum, handle_termination_signal)
+        suspend_signal = getattr(signal, "SIGTSTP", None)
+        if suspend_signal is not None and signal.getsignal(suspend_signal) == signal.SIG_DFL:
+            original_handlers[suspend_signal] = signal.SIG_DFL
+            signal.signal(suspend_signal, handle_suspend_signal)
+        continue_signal = getattr(signal, "SIGCONT", None)
+        if continue_signal is not None and signal.getsignal(continue_signal) == signal.SIG_DFL:
+            original_handlers[continue_signal] = signal.SIG_DFL
+            signal.signal(continue_signal, handle_resume_signal)
+
+    try:
+        try:
+            process = subprocess.Popen(
+                command, shell=shell, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                start_new_session=os.name != "nt",
+            )
+            if received_signal is not None:
+                raise SystemExit(128 + received_signal)
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            cleaning_up = True
+            _terminate_process_tree(process)
+            stdout, stderr = _communicate_after_termination(process)
+            message = f"Command timed out after {timeout} seconds."
+            return subprocess.CompletedProcess(command, 124, stdout, f"{message}\n{stderr}" if stderr else message)
+        except BaseException:
+            if process is not None:
+                cleaning_up = True
+                _terminate_process_tree(process)
+                _communicate_after_termination(process)
+            raise
+        return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+    finally:
+        for signum, handler in original_handlers.items():
+            signal.signal(signum, handler)
+
+
+def _communicate_after_termination(process):
+    """Drain output for a bounded time after killing an installer process tree."""
+    try:
+        return process.communicate(timeout=5)
+    except subprocess.TimeoutExpired as exc:
+        encoding = locale.getpreferredencoding(False)
+
+        def as_text(value):
+            if value is None:
+                return ""
+            if isinstance(value, bytes):
+                return value.decode(encoding, errors="replace")
+            return value
+
+        stdout = as_text(exc.output)
+        stderr = as_text(exc.stderr)
+        for stream in (getattr(process, "stdout", None), getattr(process, "stderr", None)):
+            if stream is not None:
+                stream.close()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        return stdout, stderr
+
+
+def _signal_process_group(process, signum):
+    if os.name == "nt":
+        return
+    try:
+        os.killpg(process.pid, signum)
+    except ProcessLookupError:
+        pass
+
+
+def _posix_process_snapshot():
+    """Read each process's parent and start time for cleanup."""
+    try:
+        result = subprocess.run(
+            ["ps", "-eo", "pid=,ppid=,lstart="],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    if result.returncode != 0:
+        return {}
+
+    snapshot = {}
+    for line in result.stdout.splitlines():
+        fields = line.split(None, 2)
+        if len(fields) != 3:
+            continue
+        try:
+            pid, parent_pid = map(int, fields[:2])
+        except ValueError:
+            continue
+        snapshot[pid] = (parent_pid, fields[2])
+    return snapshot
+
+
+def _posix_descendant_pids(root_pid, snapshot):
+    """Find descendants, including children that started a new session."""
+    children_by_parent = {}
+    for child_pid, (parent_pid, _) in snapshot.items():
+        children_by_parent.setdefault(parent_pid, []).append(child_pid)
+
+    descendants = []
+    pending = [root_pid]
+    while pending:
+        parent_pid = pending.pop()
+        children = children_by_parent.get(parent_pid, [])
+        descendants.extend(children)
+        pending.extend(children)
+    return descendants
+
+
+def _terminate_process_tree(process):
+    """Stop a timed-out installer and any processes it started."""
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(process.pid)],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return
+
+    snapshot = _posix_process_snapshot()
+    descendants = _posix_descendant_pids(process.pid, snapshot)
+    for pid in reversed(descendants):
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+
+    current = _posix_process_snapshot() if descendants else {}
+    for pid in reversed(descendants):
+        # Reparenting is normal after the installer exits. A different start time
+        # means the PID now belongs to another process.
+        if pid not in current or current[pid][1] != snapshot[pid][1]:
+            continue
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def _run_command(cmd, timeout=None):
     """Run a command string.
 
     Uses shell=True when the command contains shell operators (pipes, &&, etc.)
@@ -75,21 +297,11 @@ def _run_command(cmd):
     Commands come from the trusted registry, not from user input.
     """
     use_shell = any(c in cmd for c in _SHELL_METACHARACTERS)
-    try:
-        return subprocess.run(
-            cmd if use_shell else shlex.split(cmd),
-            capture_output=True,
-            text=True,
-            shell=use_shell,
-        )
-    except FileNotFoundError as exc:
-        missing = exc.filename or shlex.split(cmd)[0]
-        return subprocess.CompletedProcess(
-            args=cmd,
-            returncode=127,
-            stdout="",
-            stderr=f"Command not found: {missing}",
-        )
+    return _run_process(
+        cmd if use_shell else shlex.split(cmd),
+        shell=use_shell,
+        timeout=timeout,
+    )
 
 
 def _command_exists(cmd):
@@ -123,10 +335,11 @@ def _generic_install(cli):
     install_cmd = cli.get("install_cmd")
     if not install_cmd:
         return False, f"No install command is defined for {cli['display_name']}."
-    result = _run_command(install_cmd)
+    result = _run_command(install_cmd, timeout=INSTALL_TIMEOUT_SECONDS)
     if result.returncode == 0:
         return True, f"Installed {cli['display_name']} ({cli['entry_point']})"
-    return False, f"Install failed:\n{result.stderr or result.stdout}"
+    error = result.stderr or result.stdout or f"Command exited with status {result.returncode}."
+    return False, f"Install failed:\n{error}"
 
 
 def _generic_uninstall(cli):
@@ -183,13 +396,14 @@ def _bundled_update(cli):
 
 def _pip_install(cli):
     install_cmd = cli["install_cmd"]
-    result = subprocess.run(
+    result = _run_process(
         [sys.executable, "-m", "pip", "install"] + install_cmd.replace("pip install ", "").split(),
-        capture_output=True, text=True
+        timeout=INSTALL_TIMEOUT_SECONDS,
     )
     if result.returncode == 0:
         return True, f"Installed {cli['display_name']} ({cli['entry_point']})"
-    return False, f"pip install failed:\n{result.stderr}"
+    error = result.stderr or result.stdout or f"Command exited with status {result.returncode}."
+    return False, f"pip install failed:\n{error}"
 
 
 def _pip_uninstall(cli):
@@ -221,10 +435,11 @@ def _pip_update(cli):
 def _uv_install(cli):
     if _find_uv() is None:
         return False, _UV_INSTALL_HINT
-    result = _run_command(cli["install_cmd"])
+    result = _run_command(cli["install_cmd"], timeout=INSTALL_TIMEOUT_SECONDS)
     if result.returncode == 0:
         return True, f"Installed {cli['display_name']} ({cli['entry_point']})"
-    return False, f"uv install failed:\n{result.stderr or result.stdout}"
+    error = result.stderr or result.stdout or f"Command exited with status {result.returncode}."
+    return False, f"uv install failed:\n{error}"
 
 
 def _uv_uninstall(cli):
@@ -263,13 +478,14 @@ def _npm_install(cli):
             "  Linux: curl -fsSL https://deb.nodesource.com/setup_lts.x | sudo -E bash - && sudo apt-get install -y nodejs\n"
             "  Windows: Download from https://nodejs.org"
         )
-    result = subprocess.run(
+    result = _run_process(
         [npm, "install", "-g", cli["npm_package"]],
-        capture_output=True, text=True
+        timeout=INSTALL_TIMEOUT_SECONDS,
     )
     if result.returncode == 0:
         return True, f"Installed {cli['display_name']} ({cli['entry_point']})"
-    return False, f"npm install failed:\n{result.stderr}"
+    error = result.stderr or result.stdout or f"Command exited with status {result.returncode}."
+    return False, f"npm install failed:\n{error}"
 
 
 def _npm_uninstall(cli):
