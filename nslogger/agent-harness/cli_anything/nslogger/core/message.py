@@ -71,6 +71,7 @@ class LogMessage:
     os_name: str = ""
     os_version: str = ""
     machine: str = ""
+    _timestamp_includes_fraction: bool = dataclasses.field(default=False, init=False, repr=False, compare=False)
 
     @property
     def level_name(self) -> str:
