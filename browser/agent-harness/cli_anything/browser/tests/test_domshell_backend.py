@@ -711,6 +711,104 @@ def test_grep_rooted_emits_three_call_sequence(mock_call):
     ]
 
 
+@pytest.mark.parametrize(
+    ("operation", "expected_command"),
+    [
+        (lambda session: backend.ls("/main", session=session), "ls"),
+        (lambda session: backend.cat("/main", session=session), "cat main"),
+        (lambda session: backend.click("/main", session=session), "click main"),
+        (lambda session: backend.grep("Login", path="/main", session=session), "grep -r Login"),
+    ],
+)
+@patch.object(backend, "_call_execute", new_callable=AsyncMock)
+def test_absolute_operation_restores_cwd_after_backend_exception(
+    mock_call, operation, expected_command,
+):
+    session = _make_session(working_dir="/original")
+
+    async def execute(command, *args, **kwargs):
+        if command == expected_command:
+            raise RuntimeError("backend disconnected")
+        return _make_result("[lane: 1]")
+
+    mock_call.side_effect = execute
+    with pytest.raises(RuntimeError, match="backend disconnected"):
+        operation(session)
+    commands = [entry.args[0] for entry in mock_call.call_args_list]
+    assert len(commands) == 3
+    assert commands[0].startswith("cd %here%")
+    assert commands[1:] == [expected_command, "cd %here%/original"]
+
+
+@pytest.mark.parametrize("failed_command", ["focus main/input", "type text"])
+@patch.object(backend, "_call_execute", new_callable=AsyncMock)
+def test_absolute_type_restores_cwd_after_backend_exception(mock_call, failed_command):
+    session = _make_session(working_dir="/original")
+
+    async def execute(command, *args, **kwargs):
+        if command == failed_command:
+            raise RuntimeError("backend disconnected")
+        return _make_result("[lane: 1]")
+
+    mock_call.side_effect = execute
+    with pytest.raises(RuntimeError, match="backend disconnected"):
+        backend.type_text("/main/input", "text", session=session)
+    commands = [entry.args[0] for entry in mock_call.call_args_list]
+    assert commands[-1] == "cd %here%/original"
+    if failed_command.startswith("focus"):
+        assert "type text" not in commands
+
+
+@pytest.mark.parametrize(
+    ("operation", "failed_command"),
+    [
+        (lambda session: backend.ls("/main", session=session), "ls"),
+        (lambda session: backend.cat("/main", session=session), "cat main"),
+        (lambda session: backend.click("/main", session=session), "click main"),
+        (lambda session: backend.grep("Login", path="/main", session=session), "grep -r Login"),
+        (lambda session: backend.type_text("/main/input", "text", session=session), "focus main/input"),
+        (lambda session: backend.type_text("/main/input", "text", session=session), "type text"),
+    ],
+)
+@patch.object(backend, "_call_execute", new_callable=AsyncMock)
+def test_operation_error_survives_restore_error(mock_call, operation, failed_command, caplog):
+    session = _make_session(working_dir="/original")
+    restore_command = "cd %here%/original"
+
+    async def execute(command, *args, **kwargs):
+        if command == failed_command:
+            raise RuntimeError("operation timed out")
+        if command == restore_command:
+            raise RuntimeError("restore connection refused")
+        return _make_result("[lane: 1]")
+
+    mock_call.side_effect = execute
+    with pytest.raises(RuntimeError, match="operation timed out"):
+        operation(session)
+    commands = [entry.args[0] for entry in mock_call.call_args_list]
+    assert commands[-1] == restore_command
+    assert "restore connection refused" in caplog.text
+    if failed_command.startswith("focus"):
+        assert "type text" not in commands
+
+
+@patch.object(backend, "_call_execute", new_callable=AsyncMock)
+def test_restore_error_after_success_is_not_suppressed(mock_call):
+    session = _make_session(working_dir="/original")
+
+    async def execute(command, *args, **kwargs):
+        if command == "cd %here%/original":
+            raise RuntimeError("restore connection refused")
+        return _make_result("[lane: 1]")
+
+    mock_call.side_effect = execute
+    with pytest.raises(RuntimeError, match="restore connection refused"):
+        backend.ls("/main", session=session)
+    assert [entry.args[0] for entry in mock_call.call_args_list] == [
+        "cd %here%/main", "ls", "cd %here%/original",
+    ]
+
+
 @patch.object(backend, "_call_execute", new_callable=AsyncMock)
 def test_grep_rooted_quotes_path_with_spaces(mock_call):
     """Absolute paths with whitespace are quoted as `cd '%here%/path with spaces'`.

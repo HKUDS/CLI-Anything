@@ -25,6 +25,7 @@ import shlex
 import subprocess
 import shutil
 import threading
+from contextlib import contextmanager, nullcontext
 from typing import Any, Optional
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -676,6 +677,21 @@ def daemon_started() -> bool:
 # `domshell_execute`. The public Python API is unchanged from the
 # pre-2.0.0 per-tool wrappers.
 
+@contextmanager
+def _restore_after_operation(command: str, use_daemon: bool, session: Any):
+    """Restore cwd while keeping an operation error if cleanup also fails."""
+    try:
+        yield
+    except BaseException:
+        try:
+            asyncio.run(_call_execute(command, use_daemon, session=session))
+        except Exception:
+            log.warning("DOMShell cwd restore failed after operation error", exc_info=True)
+        raise
+    else:
+        asyncio.run(_call_execute(command, use_daemon, session=session))
+
+
 def ls(path: str = "/", use_daemon: bool = False, *, session: Any = None) -> dict:
     """List directory contents in the accessibility tree.
 
@@ -715,13 +731,9 @@ def ls(path: str = "/", use_daemon: bool = False, *, session: Any = None) -> dic
         ))
         if _is_error(anchor):
             return _parse_execute_result(anchor, "ls")
-        op = asyncio.run(_call_execute("ls", use_daemon, session=session))
-        # Best-effort restore — ls already ran; restore failure is
-        # cosmetic (next harness cd corrects any drift).
-        asyncio.run(_call_execute(
-            _restore_cwd_cmd(session), use_daemon, session=session,
-        ))
-        return _parse_execute_result(op, "ls")
+        with _restore_after_operation(_restore_cwd_cmd(session), use_daemon, session):
+            op = asyncio.run(_call_execute("ls", use_daemon, session=session))
+            return _parse_execute_result(op, "ls")
     if translated:
         op = asyncio.run(_call_execute(
             f"ls {_q(translated)}", use_daemon, session=session,
@@ -802,13 +814,11 @@ def cat(path: str, use_daemon: bool = False, *, session: Any = None) -> dict:
         ))
         if _is_error(anchor):
             return _parse_execute_result(anchor, "cat")
-        op = asyncio.run(_call_execute(
-            command, use_daemon, session=session,
-        ))
-        asyncio.run(_call_execute(
-            _restore_cwd_cmd(session), use_daemon, session=session,
-        ))
-        return _parse_execute_result(op, "cat")
+        with _restore_after_operation(_restore_cwd_cmd(session), use_daemon, session):
+            op = asyncio.run(_call_execute(
+                command, use_daemon, session=session,
+            ))
+            return _parse_execute_result(op, "cat")
     op = asyncio.run(_call_execute(
         command, use_daemon, session=session,
     ))
@@ -922,11 +932,11 @@ def grep(
         return _parse_execute_result(anchor, "grep")
     # `-r` preserves the pre-migration recursive default (see unrooted
     # branch above for the full rationale).
-    op = asyncio.run(_call_execute(
-        f"grep -r {_q(pattern)}", use_daemon, session=session,
-    ))
-    asyncio.run(_call_execute(restore_cmd, use_daemon, session=session))
-    return _parse_execute_result(op, "grep")
+    with _restore_after_operation(restore_cmd, use_daemon, session):
+        op = asyncio.run(_call_execute(
+            f"grep -r {_q(pattern)}", use_daemon, session=session,
+        ))
+        return _parse_execute_result(op, "grep")
 
 
 def click(path: str, use_daemon: bool = False, *, session: Any = None) -> dict:
@@ -960,13 +970,11 @@ def click(path: str, use_daemon: bool = False, *, session: Any = None) -> dict:
         ))
         if _is_error(anchor):
             return _parse_execute_result(anchor, "click")
-        op = asyncio.run(_call_execute(
-            f"click {_q(translated)}", use_daemon, session=session,
-        ))
-        asyncio.run(_call_execute(
-            _restore_cwd_cmd(session), use_daemon, session=session,
-        ))
-        return _parse_execute_result(op, "click")
+        with _restore_after_operation(_restore_cwd_cmd(session), use_daemon, session):
+            op = asyncio.run(_call_execute(
+                f"click {_q(translated)}", use_daemon, session=session,
+            ))
+            return _parse_execute_result(op, "click")
     op = asyncio.run(_call_execute(
         f"click {_q(translated)}", use_daemon, session=session,
     ))
@@ -1151,32 +1159,21 @@ def type_text(
             # Anchor failed — we never moved, so no restore is needed.
             return _parse_execute_result(anchor_result, "focus")
 
-    focus_result = asyncio.run(_call_execute(
-        f"focus {_q(translated_path)}", use_daemon, session=session,
-    ))
-    if _is_error(focus_result):
-        # Focus failed — restore cwd before returning so the lane
-        # doesn't stay parked at the anchor (only relevant when we
-        # actually moved, i.e. the absolute path branch).
-        if is_absolute:
-            asyncio.run(_call_execute(
-                _restore_cwd_cmd(session), use_daemon, session=session,
-            ))
-        return _parse_execute_result(focus_result, "focus")
-
-    type_result = asyncio.run(_call_execute(
-        f"type {_q(text)}", use_daemon, session=session,
-    ))
-
-    if is_absolute:
-        # Best-effort restore — type already succeeded, so a restore
-        # failure is cosmetic. The next harness cd will correct any
-        # drift.
-        asyncio.run(_call_execute(
-            _restore_cwd_cmd(session), use_daemon, session=session,
+    restore = (
+        _restore_after_operation(_restore_cwd_cmd(session), use_daemon, session)
+        if is_absolute else nullcontext()
+    )
+    with restore:
+        focus_result = asyncio.run(_call_execute(
+            f"focus {_q(translated_path)}", use_daemon, session=session,
         ))
+        if _is_error(focus_result):
+            return _parse_execute_result(focus_result, "focus")
 
-    return _parse_execute_result(type_result, "type")
+        type_result = asyncio.run(_call_execute(
+            f"type {_q(text)}", use_daemon, session=session,
+        ))
+        return _parse_execute_result(type_result, "type")
 
 
 # ── Daemon control functions ───────────────────────────────────────────
