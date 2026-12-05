@@ -8,7 +8,7 @@ trim offsets within the source.
 
 import os
 import wave
-from typing import Dict, Any, List, Optional
+from typing import Callable, Dict, Any, List, Optional
 
 
 def import_audio(path: str) -> Dict[str, Any]:
@@ -144,8 +144,10 @@ def trim_clip(
     clip_index: int,
     trim_start: Optional[float] = None,
     trim_end: Optional[float] = None,
+    *,
+    before_apply: Optional[Callable[[], None]] = None,
 ) -> Dict[str, Any]:
-    """Trim a clip's start and/or end within its source."""
+    """Trim a clip, calling before_apply only just before a validated edit."""
     tracks = project.get("tracks", [])
     if track_index < 0 or track_index >= len(tracks):
         raise IndexError(f"Track index {track_index} out of range")
@@ -155,25 +157,30 @@ def trim_clip(
 
     clip = clips[clip_index]
 
-    new_trim_start = clip["trim_start"] if trim_start is None else trim_start
-    new_trim_end = clip["trim_end"] if trim_end is None else trim_end
+    old_trim_start = clip["trim_start"]
+    new_trim_start = old_trim_start if trim_start is None else trim_start
+    new_trim_end = clip.get("trim_end") if trim_end is None else trim_end
     if new_trim_start < 0:
         raise ValueError("trim_start must be >= 0")
+    if new_trim_end is None:
+        # Legacy projects can leave the end unspecified. Use the existing
+        # timeline span to infer the bound without rewriting the stored field.
+        new_trim_end = old_trim_start + (clip["end_time"] - clip["start_time"])
     if new_trim_end < new_trim_start:
         raise ValueError("trim_end must be >= trim_start")
 
+    updates = {}
     if trim_start is not None:
-        old_trim_start = clip["trim_start"]
-        delta = trim_start - old_trim_start
-        clip["trim_start"] = trim_start
-        clip["start_time"] = clip["start_time"] + delta
-
+        updates["trim_start"] = trim_start
+        updates["start_time"] = clip["start_time"] + (trim_start - old_trim_start)
     if trim_end is not None:
-        old_duration = clip["end_time"] - clip["start_time"]
-        new_duration = trim_end - clip["trim_start"]
-        clip["trim_end"] = trim_end
-        clip["end_time"] = clip["start_time"] + new_duration
+        updates["trim_end"] = trim_end
+        updates["end_time"] = updates.get("start_time", clip["start_time"]) + (trim_end - new_trim_start)
 
+    if updates:
+        if before_apply is not None:
+            before_apply()
+        clip.update(updates)
     return clip
 
 
