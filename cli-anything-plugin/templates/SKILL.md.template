@@ -11,10 +11,10 @@ description: >-
 
 ## Installation
 
-This CLI is installed as part of the cli-anything-{{ software_name }} package:
+This CLI is installed as part of the {{ distribution }} package:
 
 ```bash
-pip install cli-anything-{{ software_name }}
+pip install {{ distribution }}
 ```
 
 **Prerequisites:**
@@ -30,16 +30,16 @@ pip install cli-anything-{{ software_name }}
 
 ```bash
 # Show help
-cli-anything-{{ software_name }} --help
+{{ executable }} --help
 
 # Start interactive REPL mode
-cli-anything-{{ software_name }}
+{{ executable }}
 
 # Create a new project
-cli-anything-{{ software_name }} project new -o project.json
+{{ executable }} project new -o project.json
 
 # Run with JSON output (for agent consumption)
-cli-anything-{{ software_name }} --json project info -p project.json
+{{ executable }} --json project info -p project.json
 ```
 
 ### REPL Mode
@@ -47,7 +47,7 @@ cli-anything-{{ software_name }} --json project info -p project.json
 When invoked without a subcommand, the CLI enters an interactive REPL session:
 
 ```bash
-cli-anything-{{ software_name }}
+{{ executable }}
 # Enter commands interactively with tab-completion and history
 ```
 
@@ -96,10 +96,10 @@ All commands support dual output modes:
 
 ```bash
 # Human output
-cli-anything-{{ software_name }} project info -p project.json
+{{ executable }} project info -p project.json
 
 # JSON output for agents
-cli-anything-{{ software_name }} --json project info -p project.json
+{{ executable }} --json project info -p project.json
 ```
 
 ## For AI Agents
