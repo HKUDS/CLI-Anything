@@ -67,3 +67,43 @@ def test_probe_finds_video_regardless_of_audio_codec_and_stream_order(
     assert metadata["framerate"] not in (None, "0/0")
     assert 0 < metadata["duration_seconds"] < 1
     assert metadata["size_bytes"] == sample.stat().st_size
+
+
+def test_probe_ignores_audio_cover_art(tmp_path: Path) -> None:
+    ffmpeg = shutil.which("ffmpeg")
+    ffprobe = shutil.which("ffprobe")
+    assert ffmpeg and ffprobe, "Install ffmpeg (including ffprobe) to run probe E2E tests"
+    cover = tmp_path / "cover.png"
+    sample = tmp_path / "audio-with-cover.mp3"
+    subprocess.run(
+        [ffmpeg, "-v", "error", "-f", "lavfi", "-i", "color=black:s=32x24",
+         "-frames:v", "1", "-threads", "1", str(cover)],
+        capture_output=True, text=True, timeout=30, check=True,
+    )
+    subprocess.run(
+        [ffmpeg, "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono",
+         "-i", str(cover), "-map", "0:a:0", "-map", "1:v:0", "-t", "0.4",
+         "-c:a", "libmp3lame", "-c:v", "copy", "-id3v2_version", "3",
+         "-disposition:v:0", "attached_pic", str(sample)],
+        capture_output=True, text=True, timeout=30, check=True,
+    )
+    raw = subprocess.run(
+        [ffprobe, "-v", "error", "-show_entries",
+         "stream=codec_type:stream_disposition=attached_pic:format=duration,size",
+         "-of", "json", str(sample)],
+        capture_output=True, text=True, timeout=10, check=True,
+    )
+    fixture = json.loads(raw.stdout)
+    assert [(s["codec_type"], s["disposition"]["attached_pic"])
+            for s in fixture["streams"]] == [("audio", 0), ("video", 1)]
+
+    result = subprocess.run(
+        [*_resolve_cli(), "probe", str(sample), "--json"],
+        capture_output=True, text=True, timeout=10, check=True,
+    )
+    metadata = json.loads(result.stdout)
+    assert {k: metadata[k] for k in ("codec", "width", "height", "framerate")} == {
+        "codec": None, "width": None, "height": None, "framerate": None,
+    }
+    assert metadata["duration_seconds"] == round(float(fixture["format"]["duration"]), 2)
+    assert metadata["size_bytes"] == int(fixture["format"]["size"]) == sample.stat().st_size
