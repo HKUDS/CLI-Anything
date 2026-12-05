@@ -376,10 +376,10 @@ def clip_remove(track_index, clip_index):
 def clip_trim(track_index, clip_index, trim_start, trim_end):
     """Trim a clip's start and/or end."""
     sess = get_session()
-    sess.snapshot(f"Trim clip {clip_index} on track {track_index}")
     result = clip_mod.trim_clip(
         sess.get_project(), track_index, clip_index,
         trim_start=trim_start, trim_end=trim_end,
+        before_apply=lambda: sess.snapshot(f"Trim clip {clip_index} on track {track_index}"),
     )
     output(result, "Clip trimmed")
     autosave_session_if_needed()
@@ -776,7 +776,7 @@ def repl(project_path):
     _repl_mode = True
 
     from cli_anything.audacity.utils.repl_skin import ReplSkin
-    skin = ReplSkin("audacity", version="1.0.0")
+    skin = ReplSkin("audacity", version="1.0.1")
 
     if project_path:
         sess = get_session()

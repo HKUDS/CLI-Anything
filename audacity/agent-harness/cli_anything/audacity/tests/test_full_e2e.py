@@ -10,6 +10,7 @@ RMS levels, peak values). Uses numpy only for analysis/verification.
 import json
 import math
 import os
+import re
 import sys
 import struct
 import tempfile
@@ -722,6 +723,64 @@ def _resolve_cli(name):
     return [sys.executable, "-m", module]
 
 
+@pytest.mark.parametrize("with_redo", [False, True])
+def test_repl_rejected_trim_preserves_edit_history(tmp_path, sine_wav, monkeypatch, with_redo):
+    from click.testing import CliRunner
+    from cli_anything.audacity import audacity_cli
+    from cli_anything.audacity.utils.repl_skin import ReplSkin
+
+    project_path = tmp_path / "session.json"
+    project = create_project(channels=1)
+    add_track(project)
+    add_clip(project, 0, sine_wav)
+    save_project(project, str(project_path))
+
+    # Exercise the real REPL loop with its built-in plain input path.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setattr(ReplSkin, "create_prompt_session", lambda self: None)
+    monkeypatch.setattr(audacity_cli, "_session", None)
+    monkeypatch.setattr(audacity_cli, "_repl_mode", False)
+    monkeypatch.setattr(audacity_cli, "_json_output", False)
+    monkeypatch.setattr(audacity_cli, "_dry_run", False)
+    commands = []
+    if with_redo:
+        commands += [
+            "--json clip trim 0 0 --trim-start 0.25 --trim-end 0.75",
+            "--json session status",
+            "--json session undo",
+        ]
+    commands += [
+        "--json session status",
+        "--json clip trim 0 0 --trim-start 2",
+        "--json session status",
+    ]
+    if with_redo:
+        commands += ["--json session redo", "--json session status"]
+    result = CliRunner().invoke(audacity_cli.cli, ["repl", "--project", str(project_path)],
+                                input="\n".join(commands + ["exit", ""]))
+    assert result.exit_code == 0, result.output
+    assert "trim_end must be >= trim_start" in result.output
+    decoder = json.JSONDecoder()
+    statuses = [
+        decoder.raw_decode(result.output, match.start())[0]
+        for match in re.finditer(r'\{\n  "has_project":', result.output)
+    ]
+    if with_redo:
+        edited, before, after, redone = statuses
+        assert (edited["undo_count"], edited["redo_count"]) == (1, 0)
+        assert (before["undo_count"], before["redo_count"]) == (0, 1)
+        assert before == after
+        assert (redone["undo_count"], redone["redo_count"]) == (1, 0)
+        clip = audacity_cli.get_session().get_project()["tracks"][0]["clips"][0]
+        assert (clip["trim_start"], clip["trim_end"]) == (0.25, 0.75)
+    else:
+        before, after = statuses
+        assert before == after
+        assert not after["modified"]
+        assert (after["undo_count"], after["redo_count"]) == (0, 0)
+
+
 class TestCLISubprocess:
     CLI_BASE = _resolve_cli("cli-anything-audacity")
 
@@ -773,6 +832,81 @@ class TestCLISubprocess:
         with open(project_path, "r", encoding="utf-8") as handle:
             payload = json.load(handle)
         assert len(payload["tracks"][0]["clips"]) == 1
+
+    @pytest.mark.parametrize("bounds", [
+        ["--trim-start", "2"],
+        ["--trim-start", "0.75", "--trim-end", "0.5"],
+    ])
+    def test_cli_invalid_trim_preserves_project(self, tmp_dir, sine_wav, bounds):
+        project_path = os.path.join(tmp_dir, "trim.json")
+        project = create_project(channels=1)
+        add_track(project)
+        add_clip(project, 0, sine_wav)
+        save_project(project, project_path)
+        with open(project_path, "rb") as handle:
+            before = handle.read()
+
+        result = self._run_cli([
+            "--json", "--project", project_path, "clip", "trim", "0", "0", *bounds,
+        ])
+        assert result.returncode == 1, result.stdout
+        assert json.loads(result.stdout)["type"] == "ValueError"
+        with open(project_path, "rb") as handle:
+            assert handle.read() == before
+
+    @pytest.mark.parametrize("missing_end", ["absent", "null"])
+    @pytest.mark.parametrize("valid_range", [False, True])
+    def test_cli_start_only_trim_with_unspecified_end(self, tmp_path, sine_wav, missing_end, valid_range):
+        project_path = tmp_path / "trim.json"
+        project = create_project(channels=1)
+        add_track(project)
+        clip = add_clip(project, 0, sine_wav, start_time=2.0, trim_start=0.125)
+        if missing_end == "absent":
+            del clip["trim_end"]
+        else:
+            clip["trim_end"] = None
+        save_project(project, str(project_path))
+
+        prefix = ["--json", "--project", str(project_path), "clip", "trim", "0", "0"]
+        before = project_path.read_bytes()
+        result = self._run_cli(prefix + ["--trim-start", "0.375" if valid_range else "1.125"])
+        if not valid_range:
+            assert result.returncode == 1
+            assert '"error": "trim_end must be >= trim_start"' in result.stdout, result.stderr
+            assert project_path.read_bytes() == before
+            return
+
+        assert result.returncode == 0, result.stderr
+        updated = open_project(str(project_path))["tracks"][0]["clips"][0]
+        assert updated["trim_start"] == 0.375
+        assert updated["start_time"] == 2.25
+        assert updated["end_time"] == 2.875
+        assert ("trim_end" in updated) == (missing_end == "null")
+        assert updated.get("trim_end") is None
+
+    def test_cli_valid_trim_persists_and_renders(self, tmp_dir, sine_wav):
+        project_path = os.path.join(tmp_dir, "trim.json")
+        project = create_project(channels=1)
+        add_track(project)
+        add_clip(project, 0, sine_wav)
+        save_project(project, project_path)
+
+        result = self._run_cli([
+            "--json", "--project", project_path, "clip", "trim", "0", "0",
+            "--trim-start", "0.25", "--trim-end", "0.75",
+        ])
+        assert result.returncode == 0, result.stderr
+        clip = open_project(project_path)["tracks"][0]["clips"][0]
+        assert clip["start_time"] == clip["trim_start"] == 0.25
+        assert clip["end_time"] == clip["trim_end"] == 0.75
+
+        output_path = os.path.join(tmp_dir, "trimmed.wav")
+        result = self._run_cli([
+            "--project", project_path, "export", "render", output_path,
+        ])
+        assert result.returncode == 0, result.stderr
+        with wave.open(output_path, "rb") as rendered:
+            assert rendered.getnframes() / rendered.getframerate() == 0.75
 
 
 # ── True Backend E2E Tests (requires SoX installed) ──────────────
