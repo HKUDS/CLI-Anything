@@ -115,7 +115,7 @@ def probe(input_path: Path, json_mode: bool) -> None:
 
     cmd = [
         "ffprobe", "-v", "error",
-        "-select_streams", "v:0",
+        "-select_streams", "V:0",
         "-show_entries", "stream=codec_name,width,height,r_frame_rate",
         "-show_entries", "format=duration,bit_rate,size",
         "-of", "json",
