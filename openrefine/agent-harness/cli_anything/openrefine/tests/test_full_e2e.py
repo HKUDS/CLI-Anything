@@ -283,6 +283,74 @@ def test_e2e_cli_error_for_missing_project_is_json(cli_base, tmp_path, base_url)
     assert "No project selected" in payload["error"]
 
 
+@pytest.mark.parametrize("command", [
+    ["project", "open", "9999999999999"],
+    ["data", "rows", "--project-id", "9999999999999"],
+])
+def test_e2e_cli_rejects_server_error_without_changing_session(
+    backend, cli_base, tmp_path, base_url, command,
+):
+    assert "9999999999999" not in backend.list_projects().get("projects", {})
+    session = tmp_path / "session.json"
+    original = json.dumps({"project_id": "existing-selection", "project_name": "Keep me"})
+    session.write_text(original, encoding="utf-8")
+
+    result = _run(cli_base, [
+        "--json", "--base-url", base_url, "--session", str(session), *command,
+    ], check=False)
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    payload = json.loads(result.stderr)
+    assert payload["ok"] is False
+    assert "Failed to find project id #9999999999999" in payload["error"]
+    assert session.read_text(encoding="utf-8") == original
+
+
+def test_e2e_cli_rejected_apply_preserves_session_and_project(
+    backend, cli_base, sample_csv, tmp_path, base_url,
+):
+    session = tmp_path / "session.json"
+    command = ["--json", "--base-url", base_url, "--session", str(session)]
+    imported = _run(cli_base, [*command, "project", "import", str(sample_csv)])
+    project_id = _project_id(json.loads(imported.stdout))
+    try:
+        operations = [{
+            "op": "core/column-rename",
+            "description": "Rename an absent column",
+            "oldColumnName": "MissingColumn",
+            "newColumnName": "Renamed",
+        }]
+        recipe = tmp_path / "rejected.json"
+        recipe.write_text(json.dumps(operations), encoding="utf-8")
+        session_before = session.read_bytes()
+        rows_before = backend.get_rows(project_id)
+        history_before = backend.get_history(project_id)
+
+        # Confirm this release returns an application error, not an HTTP error.
+        response = backend.session.post(
+            f"{base_url.rstrip('/')}/command/core/apply-operations",
+            params={"csrf_token": backend.get_csrf_token()},
+            data={"project": project_id, "operations": json.dumps(operations)},
+            timeout=15,
+        )
+        assert response.status_code == 200
+        error = response.json()
+        assert error["code"] == "error"
+        assert "MissingColumn" in error["message"]
+
+        result = _run(cli_base, [*command, "data", "apply", str(recipe)], check=False)
+
+        assert backend.get_rows(project_id) == rows_before
+        assert backend.get_history(project_id) == history_before
+        assert result.returncode == 1
+        assert result.stdout == ""
+        assert json.loads(result.stderr) == {"ok": False, "error": error["message"]}
+        assert session.read_bytes() == session_before
+    finally:
+        _cleanup(backend, project_id)
+
+
 def test_e2e_recovery_delete_project_removes_from_listing(backend, sample_csv):
     created = backend.create_project(sample_csv, name="cli-anything-e2e-delete")
     project_id = _project_id(created)
