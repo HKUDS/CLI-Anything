@@ -244,6 +244,7 @@ def _parse_nsloggerdata(path: str) -> Iterator[LogMessage]:
             if ts is not None:
                 try:
                     msg.timestamp = datetime.fromtimestamp(float(ts), tz=timezone.utc)
+                    msg._timestamp_includes_fraction = True
                     frac = float(ts) - int(float(ts))
                     msg.timestamp_ms = int(frac * 1000)
                 except (TypeError, ValueError):

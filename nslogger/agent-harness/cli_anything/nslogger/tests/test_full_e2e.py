@@ -2,13 +2,14 @@
 from __future__ import annotations
 import json
 import os
+import plistlib
 import subprocess
 import sys
 import tempfile
 
 import pytest
 
-from cli_anything.nslogger.utils.generate import generate_sample_file
+from cli_anything.nslogger.utils.generate import encode_message, generate_sample_file
 from cli_anything.nslogger.core.parser import parse_raw_file
 from cli_anything.nslogger.core.filter import filter_messages
 from cli_anything.nslogger.core.stats import compute_stats
@@ -356,6 +357,49 @@ class TestBlocksCommand:
 # ---------------------------------------------------------------------------
 
 class TestMergeCommand:
+    def test_merge_keeps_millisecond_order_across_files(self, tmp_path):
+        later = tmp_path / "later.rawnsloggerdata"
+        earlier = tmp_path / "earlier.rawnsloggerdata"
+        later.write_bytes(encode_message(sequence=0, timestamp=1700000000.875, text="later"))
+        earlier.write_bytes(encode_message(sequence=1, timestamp=1700000000.125, text="earlier"))
+
+        result = run_cli("merge", str(later), str(earlier), "--format", "json")
+
+        assert [message["text"] for message in json.loads(result.stdout)] == ["earlier", "later"]
+
+    @pytest.mark.parametrize("reverse_paths", [False, True])
+    @pytest.mark.parametrize(
+        ("raw_time", "plist_time", "expected"),
+        [
+            (1700000000.875, 1700000000.125, ["plist", "raw"]),
+            (1700000000.125, 1700000000.875, ["raw", "plist"]),
+            (1700000000.125, 1700000000.1259765625, ["raw", "plist"]),
+            (1700000000.125, 1700000000.125, ["plist", "raw"]),
+            (1700000001.125, 1700000000.9999998, ["plist", "raw"]),
+        ],
+        ids=["plist-earlier", "raw-earlier", "sub-ms-plist", "sequence-tie", "rounded-plist"],
+    )
+    def test_merge_compares_raw_and_plist_timestamps(
+        self, tmp_path, reverse_paths, raw_time, plist_time, expected,
+    ):
+        raw = tmp_path / "events.rawnsloggerdata"
+        raw.write_bytes(encode_message(sequence=9, timestamp=raw_time, text="raw"))
+        plist = tmp_path / "events.nsloggerdata"
+        plist.write_bytes(plistlib.dumps(
+            {"messages": [{"timestamp": plist_time, "message": "plist"}]},
+            fmt=plistlib.FMT_BINARY,
+        ))
+        paths = [str(raw), str(plist)]
+        if reverse_paths:
+            paths.reverse()
+        merged = json.loads(run_cli("merge", *paths, "--format", "json").stdout)
+        assert [message["text"] for message in merged] == expected
+
+        # Merging changes order only, not either format's serialized fields.
+        for path in (raw, plist):
+            original = json.loads(run_cli("read", str(path), "--json").stdout)[0]
+            assert original == next(msg for msg in merged if msg["text"] == original["text"])
+
     def test_merge_two_files(self, tmp_path):
         a = str(tmp_path / "a.rawnsloggerdata")
         b = str(tmp_path / "b.rawnsloggerdata")
