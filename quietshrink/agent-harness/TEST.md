@@ -28,10 +28,12 @@ Install `ffmpeg` and `ffprobe` on `PATH`, then run:
 CLI_ANYTHING_FORCE_INSTALLED=1 python -m pytest cli_anything/quietshrink/tests/ -v
 ```
 
-This runs all 15 harness tests plus three real probe regressions. The E2E tests
+This runs all 15 harness tests plus four real probe checks. The E2E tests
 generate tiny FFV1 videos with PCM or FLAC audio, verify their stream order, and
 invoke the installed CLI with the real ffprobe backend. Audio-first and
-video-first files must report the video codec and dimensions. These tests need
+video-first files must report the video codec and dimensions. An MP3 with attached
+cover art must report no video metadata while retaining duration and size. The
+cover-art fixture needs the libmp3lame encoder. These tests need
 neither the standalone quietshrink compressor nor an Apple hardware encoder.
 
 ## Bash CLI tests (upstream)
