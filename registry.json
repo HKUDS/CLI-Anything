@@ -1513,6 +1513,25 @@
           "url": "https://github.com/workcr"
         }
       ]
+    },
+    {
+      "name": "diggermedia",
+      "display_name": "diggermedia",
+      "version": "2.12.0",
+      "description": "Multilingual B2B content production and channel publishing - signal to topic to outline to draft, a compliance gate before dispatch, and lead write-back; ships a browser self-test workbench, an MCP server (9 tools), and a machine-readable CLI contract",
+      "requires": "Python 3.11+ (standard library only, zero third-party dependencies)",
+      "homepage": "https://golddigger.gold/pages/diggermedia.html",
+      "source_url": "https://github.com/SassumiX/diggermedia",
+      "install_cmd": "pip install git+https://github.com/SassumiX/diggermedia.git",
+      "entry_point": "diggermedia",
+      "skill_md": "https://github.com/SassumiX/diggermedia/blob/main/skills/diggermedia/SKILL.md",
+      "category": "generation",
+      "contributors": [
+        {
+          "name": "SassumiX",
+          "url": "https://github.com/SassumiX"
+        }
+      ]
     }
   ]
 }
