@@ -69,6 +69,9 @@ check_package() {
 
 MISSING_PACKAGES=()
 
+if ! python3 -c "import tomllib" 2>/dev/null; then
+    check_package "tomli" || MISSING_PACKAGES+=("tomli")
+fi
 check_package "click" || MISSING_PACKAGES+=("click")
 check_package "pytest" || MISSING_PACKAGES+=("pytest")
 

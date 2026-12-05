@@ -41,7 +41,7 @@ The result: A stateful CLI with REPL mode, JSON output, undo/redo, and full test
 
 ## Prerequisites
 
-- Python 3.10+
+- Python 3.10+ (on Python 3.10, install `tomli` to read harness `pyproject.toml` metadata)
 - `click` - CLI framework
 - `pytest` - Testing framework
 - HARNESS.md (included in this plugin at `~/.claude/plugins/cli-anything/HARNESS.md`)
