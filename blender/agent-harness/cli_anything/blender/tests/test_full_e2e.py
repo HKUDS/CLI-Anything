@@ -1261,3 +1261,37 @@ print('Render complete')
         size = os.path.getsize(actual_output)
         assert size > 0
         print(f"\n  Minimal render: {actual_output} ({size:,} bytes)")
+
+
+class TestBooleanOperandOrderE2E:
+    def test_boolean_cuts_with_operand_added_later(self, tmp_dir):
+        """A boolean whose cutter is added after the target must still cut in Blender."""
+        from cli_anything.blender.utils.blender_backend import find_blender
+
+        proj = create_scene(name="bool_order", engine="WORKBENCH", samples=1)
+        set_render_settings(proj, resolution_x=64, resolution_y=64, engine="WORKBENCH", samples=1)
+        add_object(proj, mesh_type="cube", name="Box", location=[0, 0, 0])
+        add_object(proj, mesh_type="sphere", name="Cutter", location=[1, -1, 1])
+        add_modifier(proj, "boolean", 0, params={"operation": "DIFFERENCE",
+                                                  "operand_object": "Cutter"})
+        add_camera(proj, name="Cam", location=[5, -5, 3], rotation=[63, 0, 46], set_active=True)
+
+        report = os.path.join(tmp_dir, "report.json")
+        script = generate_full_script(proj, os.path.join(tmp_dir, "out.png")) + f"""
+import json
+box = bpy.data.objects['Box']
+mod = box.modifiers[0]
+mesh = box.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+json.dump({{"operand": mod.object.name if mod.object else None,
+           "verts": len(mesh.vertices)}}, open({report!r}, "w"))
+"""
+        script_path = os.path.join(tmp_dir, "bool.py")
+        with open(script_path, "w") as f:
+            f.write(script)
+        subprocess.run([find_blender(), "--background", "--factory-startup", "--python", script_path],
+                       capture_output=True, text=True, timeout=180, check=True)
+
+        with open(report) as f:
+            result = json.load(f)
+        assert result["operand"] == "Cutter"
+        assert result["verts"] > 8  # an uncut cube has 8 vertices

@@ -118,3 +118,21 @@ def _excerpt(err: SyntaxError, script: str) -> str:
         marker = " >>> " if i == lineno else "     "
         result += f"{marker}{i}: {line}\n"
     return result
+
+
+class TestModifierObjectReferences:
+    """Modifiers that point at another object must run after that object exists."""
+
+    def test_boolean_operand_created_after_target(self) -> None:
+        from cli_anything.blender.core.scene import create_scene
+        from cli_anything.blender.core.objects import add_object
+        from cli_anything.blender.core.modifiers import add_modifier
+
+        proj = create_scene(name="bool")
+        add_object(proj, mesh_type="cube", name="Box")
+        add_object(proj, mesh_type="sphere", name="Cutter")  # created after Box
+        add_modifier(proj, "boolean", 0, params={"operand_object": "Cutter"})
+        script = generate_full_script(proj, "/tmp/out.png")
+
+        assigned = script.index("mod.object = bpy.data.objects.get('Cutter')")
+        assert script.index("obj.name = 'Cutter'") < assigned

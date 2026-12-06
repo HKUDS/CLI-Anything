@@ -59,6 +59,10 @@ def generate_full_script(
     lines.extend(_gen_objects(project))
     lines.append("")
 
+    # Modifiers (after all objects, so boolean operands etc. already exist)
+    lines.extend(_gen_modifiers(project))
+    lines.append("")
+
     # Object parenting
     lines.extend(_gen_object_parenting(project))
     lines.append("")
@@ -266,12 +270,29 @@ def _gen_objects(project: Dict[str, Any]) -> List[str]:
             lines.append(f"if 'mat_{var_name}' in dir():")
             lines.append(f"    obj.data.materials.append(mat_{var_name})")
 
-        # Add modifiers
-        for mod in obj.get("modifiers", []):
-            lines.extend(_gen_modifier(mod))
-
         lines.append("")
 
+    return lines
+
+
+def _gen_modifiers(project: Dict[str, Any]) -> List[str]:
+    """Generate modifier stacks once every object exists.
+
+    Modifiers can reference other objects (boolean operand); emitting them
+    right after their own object made a later-created operand resolve to None.
+    """
+    objects = project.get("objects", [])
+    with_mods = [(i, o) for i, o in enumerate(objects) if o.get("modifiers")]
+    if not with_mods:
+        return ["# ── Modifiers ──────────────────────────────────────────────", "# (none)"]
+
+    lines = ["# ── Modifiers ──────────────────────────────────────────────"]
+    for i, obj in with_mods:
+        lines.append(f"obj = bpy.data.objects.get('{obj.get('name', f'Object_{i}')}')")
+        lines.append("if obj:")  # objects with an unknown mesh type were never created
+        for mod in obj["modifiers"]:
+            lines.extend(f"    {line}" for line in _gen_modifier(mod))
+        lines.append("")
     return lines
 
 
