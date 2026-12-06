@@ -1140,13 +1140,19 @@ class TestFilters:
     def test_set_volume_envelope(self, session_with_clip):
         result = filt_mod.set_volume_envelope(
             session_with_clip,
-            [("00:00:00.000", "1.0"), ("00:00:03.000", "0.25"), ("00:00:04.000", "1.0")],
+            [("00:00:00.000", "1.0"), ("00:00:03.000", "0.25"), ("00:00:04.000", "0")],
             track_index=1,
         )
         assert result["action"] == "set_volume_envelope"
         filters = filt_mod.list_filters(session_with_clip, track_index=1)
         assert filters[0]["service"] == "volume"
-        assert filters[0]["params"]["level"].count("=") == 3
+        # MLT's volume `level` is in dB: linear 1.0 / 0.25 / 0 -> 0 / -12.04 / floor
+        levels = [p.split("=")[1] for p in filters[0]["params"]["level"].split(";")]
+        assert levels == ["0.00", "-12.04", "-100.00"]
+
+    def test_set_volume_envelope_rejects_negative_level(self, session_with_clip):
+        with pytest.raises(ValueError):
+            filt_mod.set_volume_envelope(session_with_clip, [("00:00:00.000", "-1")], track_index=1)
 
     def test_duck_volume(self, session_with_clip):
         result = filt_mod.duck_volume(
@@ -1158,7 +1164,9 @@ class TestFilters:
         )
         assert result["action"] == "duck_volume"
         filters = filt_mod.list_filters(session_with_clip, track_index=1)
-        assert "0.3" in filters[0]["params"]["level"]
+        level = filters[0]["params"]["level"]
+        assert "=-10.46" in level  # 20*log10(0.3)
+        assert "=0.00" in level
 
     def test_duck_window_dotdot_split(self):
         windows_cli = ["00:00:01.000..00:00:03.000"]

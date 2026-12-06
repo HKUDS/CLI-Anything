@@ -1,5 +1,6 @@
 """Filter management: apply, remove, configure filters on clips and tracks."""
 
+import math
 from typing import Optional
 import xml.etree.ElementTree as ET
 
@@ -945,6 +946,18 @@ def _find_filter_index(target: ET.Element, service: str) -> tuple[int | None, ET
     return None, None
 
 
+_SILENCE_DB = -100.0
+
+
+def _linear_to_db(level) -> str:
+    """Linear gain (1.0 = unchanged) -> dB, the unit of MLT volume's `level`."""
+    gain = float(level)
+    if gain < 0:
+        raise ValueError(f"Volume level must be >= 0 (linear gain), got {level}")
+    db = 20 * math.log10(gain) if gain > 0 else _SILENCE_DB
+    return f"{max(db, _SILENCE_DB):.2f}"
+
+
 def set_volume_envelope(
     session: Session,
     points: list[tuple[str, str]],
@@ -955,13 +968,14 @@ def set_volume_envelope(
     if not points:
         raise ValueError("At least one time=level point is required")
 
-    session.checkpoint()
     fps_num, fps_den = int(session.get_profile()["frame_rate_num"]), int(session.get_profile()["frame_rate_den"])
 
+    # The CLI takes linear levels; MLT's volume filter reads `level` in dB.
     normalized: dict[int, str] = {}
     for timecode, level in points:
-        float(level)
-        normalized[parse_time_input(timecode, fps_num, fps_den)] = str(level)
+        normalized[parse_time_input(timecode, fps_num, fps_den)] = _linear_to_db(level)
+
+    session.checkpoint()
 
     envelope = ";".join(
         f"{frames_to_timecode(frame, fps_num, fps_den)}={level}"

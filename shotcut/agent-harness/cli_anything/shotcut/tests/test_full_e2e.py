@@ -1107,6 +1107,14 @@ class TestMeltRenderE2E:
         subprocess.run(["ffmpeg", "-v", "error", "-y", *args], check=True,
                        capture_output=True, text=True, timeout=120)
 
+    @staticmethod
+    def _rms_db(path, start, length):
+        out = subprocess.run(
+            ["ffmpeg", "-v", "info", "-ss", str(start), "-t", str(length), "-i", path,
+             "-af", "astats", "-f", "null", "-"],
+            capture_output=True, text=True, timeout=120).stderr
+        return float(re.findall(r"RMS level dB:\s*(-?[\d.]+)", out)[-1])
+
     def test_render_transition_overlaps_instead_of_repeating(self, session):
         """An N-frame transition shortens the timeline by N frames (no replayed frames)."""
         if shutil.which("ffmpeg") is None:
@@ -1137,6 +1145,22 @@ class TestMeltRenderE2E:
                 capture_output=True, text=True, check=True).stdout.strip())
             assert abs(n_frames - (clip_frames - 15)) <= 1, (n_frames, clip_frames)
 
+    def test_render_duck_lowers_volume(self, session):
+        """duck_level=0.25 must attenuate by ~12 dB in the rendered audio."""
+        if shutil.which("ffmpeg") is None:
+            pytest.skip("ffmpeg is required")
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tone = os.path.join(tmp_dir, "tone.wav")
+            self._ffmpeg("-f", "lavfi", "-i", "sine=f=1000:d=3", tone)
+            tl_mod.add_track(session, "audio", "A1")
+            tl_mod.add_clip(session, media_mod.import_media(session, tone)["clip_id"], 1)
+            filt_mod.duck_volume(session, [("00:00:01.000", "00:00:02.000")],
+                                 track_index=1, duck_level=0.25)
+
+            out = os.path.join(tmp_dir, "out.mp4")
+            export_mod.render(session, out, "default", width=320, height=180, overwrite=True)
+            drop = self._rms_db(out, 0.2, 0.5) - self._rms_db(out, 1.25, 0.5)
+            assert 10 < drop < 14, drop
 
 
 # ============================================================================
