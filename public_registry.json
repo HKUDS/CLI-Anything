@@ -72,6 +72,32 @@
       ]
     },
     {
+      "name": "wechat",
+      "display_name": "WeChat CLI",
+      "version": "0.2.6",
+      "description": "Read, search and export local WeChat (微信) chat history",
+      "category": "communication",
+      "requires": "Python >= 3.10, uv, Git, and local WeChat desktop history. Queries require separate setup for your own account.",
+      "homepage": "https://github.com/TheRaptors/wechat-cli",
+      "source_url": "https://github.com/TheRaptors/wechat-cli",
+      "package_manager": "uv",
+      "install_cmd": "uv tool install git+https://github.com/TheRaptors/wechat-cli.git@6770e1e0c0847e193fb3e3b22e4cd6b93de9aacc",
+      "uninstall_cmd": "uv tool uninstall wechat-cli",
+      "update_cmd": "uv tool install --upgrade git+https://github.com/TheRaptors/wechat-cli.git@6770e1e0c0847e193fb3e3b22e4cd6b93de9aacc",
+      "skill_md": "https://github.com/TheRaptors/wechat-cli/blob/6770e1e0c0847e193fb3e3b22e4cd6b93de9aacc/README.md#-command-reference",
+      "entry_point": "wechat-cli",
+      "contributors": [
+        {
+          "name": "TheRaptors",
+          "url": "https://github.com/TheRaptors"
+        },
+        {
+          "name": "freestylefly",
+          "url": "https://github.com/freestylefly"
+        }
+      ]
+    },
+    {
       "name": "x-twitter-scraper",
       "display_name": "X Twitter Scraper CLI",
       "version": "0.13.1",
