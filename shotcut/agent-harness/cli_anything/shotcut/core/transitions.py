@@ -227,29 +227,23 @@ def add_transition(session: Session, transition_name: str,
     trans_frames = min(duration_frames, dur_a, dur_b)
     if trans_frames <= 0:
         raise RuntimeError("Clips too short for transition")
-    half_a = (trans_frames + 1) // 2
-    half_b = trans_frames - half_a
 
-    trans_tc = frames_to_timecode(trans_frames, fps_num, fps_den)
+    # Shotcut layout: the sub-tractor plays the last N frames of clip A over the
+    # first N frames of clip B, and both playlist entries give up exactly those
+    # frames (all out points inclusive). Trimming less than N made the playlist
+    # replay frames the transition had already shown and lengthened the timeline.
+    trans_tc = frames_to_timecode(trans_frames - 1, fps_num, fps_den)
 
-    new_src_a_out = src_a_out - half_a
-    new_src_b_in = src_b_in + half_b
+    new_src_a_out = src_a_out - trans_frames
+    new_src_b_in = src_b_in + trans_frames
 
     new_src_a_out_tc = frames_to_timecode(new_src_a_out, fps_num, fps_den)
     new_src_b_in_tc = frames_to_timecode(new_src_b_in, fps_num, fps_den)
 
-    # Track references inside the transition tractor must span the full
-    # transition duration, not just half. Each track pulls from the
-    # trimmed-off portion of its source clip.
-    track_a_in = max(src_a_in, src_a_out - trans_frames)
-    track_a_out = src_a_out
-    track_b_in = src_b_in
-    track_b_out = min(src_b_out, src_b_in + trans_frames)
-
-    track_a_in_tc = frames_to_timecode(track_a_in, fps_num, fps_den)
-    track_a_out_tc = frames_to_timecode(track_a_out, fps_num, fps_den)
-    track_b_in_tc = frames_to_timecode(track_b_in, fps_num, fps_den)
-    track_b_out_tc = frames_to_timecode(track_b_out, fps_num, fps_den)
+    track_a_in_tc = frames_to_timecode(new_src_a_out + 1, fps_num, fps_den)
+    track_a_out_tc = frames_to_timecode(src_a_out, fps_num, fps_den)
+    track_b_in_tc = frames_to_timecode(src_b_in, fps_num, fps_den)
+    track_b_out_tc = frames_to_timecode(new_src_b_in - 1, fps_num, fps_den)
 
     # Resolve transition service and params
     if transition_name in TRANSITION_REGISTRY:
@@ -476,10 +470,9 @@ def _compute_restoration_gains(trans: ET.Element, entry_a: ET.Element | None,
             - parse_time_input(track_b.get("in", "00:00:00.000"), fps_num, fps_den)
         if gain_a > 0 or gain_b > 0:
             return gain_a, gain_b
-    trans_frames = parse_time_input(trans.get("out", "00:00:00.000"), fps_num, fps_den)
-    half_a = (trans_frames + 1) // 2
-    half_b = trans_frames - half_a
-    return half_a, half_b
+    # Each clip gave up the full transition length (see add_transition).
+    trans_frames = parse_time_input(trans.get("out", "00:00:00.000"), fps_num, fps_den) + 1
+    return trans_frames, trans_frames
 
 
 def _remove_transition_and_restore(root: ET.Element, trans: ET.Element,
@@ -599,65 +592,57 @@ def remove_transitions_for_playlist(root: ET.Element, playlist_id: str) -> None:
             root.remove(trans)
 
 
+def _set_transition_length(root: ET.Element, trans: ET.Element, frames: int,
+                           fps_num: int, fps_den: int) -> None:
+    out_tc = frames_to_timecode(frames - 1, fps_num, fps_den)
+    trans.set("out", out_tc)
+    for inner_t in trans.findall("transition"):
+        inner_t.set("out", out_tc)
+    _update_playlist_entry_out(root, trans.get("id"), out_tc)
+
+
 def retime_transitions_for_clip(root: ET.Element, producer_id: str,
                                 new_out: Optional[str],
                                 new_in: Optional[str],
                                 fps_num: int, fps_den: int) -> None:
-    """Update transition track in/out when a clip is trimmed."""
+    """Keep a trimmed clip's adjacent transitions frame-exact.
+
+    The clip's playlist entry already holds the new in/out. A transition after
+    the clip (track A) plays the clip's frames from new_out+1 up to its original
+    last frame; a transition before it (track B) plays the clip's original first
+    frames up to new_in-1. The transition shrinks (frames go back to the other
+    clip) when the trim leaves fewer than its length, and is removed when none.
+    """
+    frames = lambda tc: parse_time_input(tc, fps_num, fps_den)
+    tc = lambda f: frames_to_timecode(f, fps_num, fps_den)
     for trans in _find_transitions_for_producer(root, producer_id):
-        tracks = trans.findall("track")
-        for track in tracks:
-            if track.get("producer") == producer_id:
-                if new_out is not None:
-                    track_out = parse_time_input(track.get("out", "00:00:00.000"),
-                                                 fps_num, fps_den)
-                    clip_out = parse_time_input(new_out, fps_num, fps_den)
-                    if track_out > clip_out:
-                        track_in_frames = parse_time_input(track.get("in", "0"),
-                                                           fps_num, fps_den)
-                        old_dur = track_out - track_in_frames
-                        track.set("out", new_out)
-                        trans_dur = clip_out - track_in_frames
-                        if trans_dur <= 0:
-                            _remove_transition_and_restore(root, trans, fps_num, fps_den,
-                                                           skip_producer=producer_id)
-                            break
-                        elif trans_dur < old_dur:
-                            new_out_tc = frames_to_timecode(trans_dur, fps_num, fps_den)
-                            trans.set("out", new_out_tc)
-                            for inner_t in trans.findall("transition"):
-                                inner_t.set("out", new_out_tc)
-                            _update_playlist_entry_out(root, trans.get("id"), new_out_tc)
-                            freed = old_dur - trans_dur
-                            _return_frames_to_other_clip(root, trans, producer_id,
-                                                        freed, fps_num, fps_den)
-                if new_in is not None:
-                    track_in = parse_time_input(track.get("in", "00:00:00.000"),
-                                                fps_num, fps_den)
-                    clip_in = parse_time_input(new_in, fps_num, fps_den)
-                    if track_in < clip_in:
-                        track_out_frames = parse_time_input(track.get("out", "0"),
-                                                            fps_num, fps_den)
-                        old_dur = track_out_frames - track_in
-                        track.set("in", new_in)
-                        new_dur = track_out_frames - clip_in
-                        if new_dur <= 0:
-                            _remove_transition_and_restore(root, trans, fps_num, fps_den,
-                                                           skip_producer=producer_id)
-                            break
-                        elif new_dur < old_dur:
-                            new_out_tc = frames_to_timecode(new_dur, fps_num, fps_den)
-                            trans.set("out", new_out_tc)
-                            for inner_t in trans.findall("transition"):
-                                inner_t.set("out", new_out_tc)
-                            _update_playlist_entry_out(root, trans.get("id"), new_out_tc)
-                            freed = old_dur - new_dur
-                            _return_frames_to_other_clip(root, trans, producer_id,
-                                                        freed, fps_num, fps_den)
-                            # Re-anchor the other track's in to keep it at the cut point
-                            other = tracks[0] if track is tracks[1] else tracks[1]
-                            other_in = parse_time_input(
-                                other.get("in", "00:00:00.000"), fps_num, fps_den)
-                            other.set("in", frames_to_timecode(
-                                other_in + freed, fps_num, fps_den))
-                break
+        track_a, track_b = trans.findall("track")[:2]
+        length = frames(trans.get("out", "00:00:00.000")) + 1
+        if track_a.get("producer") == producer_id and new_out is not None:
+            new_len = min(length, frames(track_a.get("out")) - frames(new_out))
+            if new_len <= 0:
+                _remove_transition_and_restore(root, trans, fps_num, fps_den,
+                                               skip_producer=producer_id)
+                continue
+            track_a.set("in", tc(frames(new_out) + 1))
+            track_a.set("out", tc(frames(new_out) + new_len))
+            if new_len < length:
+                track_b.set("out", tc(frames(track_b.get("in")) + new_len - 1))
+                _return_frames_to_other_clip(root, trans, producer_id,
+                                             length - new_len, fps_num, fps_den)
+                _set_transition_length(root, trans, new_len, fps_num, fps_den)
+        elif track_b.get("producer") == producer_id and new_in is not None:
+            new_len = min(length, frames(new_in) - frames(track_b.get("in")))
+            if new_len <= 0:
+                _remove_transition_and_restore(root, trans, fps_num, fps_den,
+                                               skip_producer=producer_id)
+                continue
+            track_b.set("in", tc(frames(new_in) - new_len))
+            track_b.set("out", tc(frames(new_in) - 1))
+            if new_len < length:
+                freed = length - new_len
+                # clip A keeps its end frame: its entry grows, the transition starts later
+                track_a.set("in", tc(frames(track_a.get("in")) + freed))
+                _return_frames_to_other_clip(root, trans, producer_id,
+                                             freed, fps_num, fps_den)
+                _set_transition_length(root, trans, new_len, fps_num, fps_den)

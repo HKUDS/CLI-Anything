@@ -1102,6 +1102,66 @@ class TestMeltRenderE2E:
             mean = ImageStat.Stat(Image.open(frame_path).convert("RGB")).mean
             assert max(mean) > 5, f"Rendered frame appears black: {mean}"
 
+    @staticmethod
+    def _ffmpeg(*args):
+        subprocess.run(["ffmpeg", "-v", "error", "-y", *args], check=True,
+                       capture_output=True, text=True, timeout=120)
+
+    @staticmethod
+    def _rms_db(path, start, length):
+        out = subprocess.run(
+            ["ffmpeg", "-v", "info", "-ss", str(start), "-t", str(length), "-i", path,
+             "-af", "astats", "-f", "null", "-"],
+            capture_output=True, text=True, timeout=120).stderr
+        return float(re.findall(r"RMS level dB:\s*(-?[\d.]+)", out)[-1])
+
+    def test_render_transition_overlaps_instead_of_repeating(self, session):
+        """An N-frame transition shortens the timeline by N frames (no replayed frames)."""
+        if shutil.which("ffmpeg") is None:
+            pytest.skip("ffmpeg is required")
+        fps_num, fps_den = int(session.get_profile()["frame_rate_num"]), int(session.get_profile()["frame_rate_den"])
+        rate = f"{fps_num}/{fps_den}"
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            srcs = []
+            for name, colour in (("a", "red"), ("b", "blue")):
+                path = os.path.join(tmp_dir, f"{name}.mp4")
+                self._ffmpeg("-f", "lavfi", "-i", f"color=c={colour}:s=320x180:r={rate}:d=2",
+                             "-pix_fmt", "yuv420p", path)
+                srcs.append(path)
+            tl_mod.add_track(session, "video", "V1")
+            for path in srcs:
+                tl_mod.add_clip(session, media_mod.import_media(session, path)["clip_id"], 1)
+            clip_frames = sum(timecode_to_frames(c["out"], fps_num, fps_den)
+                              - timecode_to_frames(c["in"], fps_num, fps_den) + 1
+                              for c in tl_mod.list_clips(session, 1))
+            trans_mod.add_transition(session, "dissolve", track_index=1, clip_a_index=0,
+                                     duration_frames=15)
+
+            out = os.path.join(tmp_dir, "out.mp4")
+            export_mod.render(session, out, "default", width=320, height=180, overwrite=True)
+            n_frames = int(subprocess.run(
+                ["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
+                 "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", out],
+                capture_output=True, text=True, check=True).stdout.strip())
+            assert abs(n_frames - (clip_frames - 15)) <= 1, (n_frames, clip_frames)
+
+    def test_render_duck_lowers_volume(self, session):
+        """duck_level=0.25 must attenuate by ~12 dB in the rendered audio."""
+        if shutil.which("ffmpeg") is None:
+            pytest.skip("ffmpeg is required")
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tone = os.path.join(tmp_dir, "tone.wav")
+            self._ffmpeg("-f", "lavfi", "-i", "sine=f=1000:d=3", tone)
+            tl_mod.add_track(session, "audio", "A1")
+            tl_mod.add_clip(session, media_mod.import_media(session, tone)["clip_id"], 1)
+            filt_mod.duck_volume(session, [("00:00:01.000", "00:00:02.000")],
+                                 track_index=1, duck_level=0.25)
+
+            out = os.path.join(tmp_dir, "out.mp4")
+            export_mod.render(session, out, "default", width=320, height=180, overwrite=True)
+            drop = self._rms_db(out, 0.2, 0.5) - self._rms_db(out, 1.25, 0.5)
+            assert 10 < drop < 14, drop
+
 
 # ============================================================================
 # 10. CHAIN LENGTH BUG REGRESSION
