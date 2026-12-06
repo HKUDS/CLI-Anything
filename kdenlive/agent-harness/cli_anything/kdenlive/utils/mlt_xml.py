@@ -349,6 +349,31 @@ def build_mlt_xml(project: Dict[str, Any]) -> str:
     for tid in track_tractor_ids:
         ET.SubElement(seq, "track", {"producer": tid})
 
+    # User transitions go before the internal track compositors: MLT runs transitions
+    # in document order, and once qtblend has composited a track onto the black track,
+    # a later luma/composite on that track no longer reaches the output (hard cut).
+    for td in project.get("transitions", []):
+        pos_f = seconds_to_frames(td.get("position", 0), fps_num, fps_den)
+        dur_f = seconds_to_frames(td.get("duration", 1), fps_num, fps_den)
+        a_orig = _track_index(tracks, td["track_a"])
+        b_orig = _track_index(tracks, td["track_b"])
+        a_idx = orig_to_seq.get(a_orig, a_orig) + 1
+        b_idx = orig_to_seq.get(b_orig, b_orig) + 1
+        trans = ET.SubElement(seq, "transition", {
+            "id": f"transition{transition_counter}",
+            "mlt_service": td.get("mlt_service", ""),
+            "in": str(pos_f),
+            "out": str(pos_f + dur_f),
+            "a_track": str(a_idx),
+            "b_track": str(b_idx),
+        })
+        transition_counter += 1
+        _add_prop(trans, "kdenlive_id", td.get("type", ""))
+        for pk, pv in td.get("params", {}).items():
+            if pk == "duration":
+                continue
+            _add_prop(trans, pk, str(pv))
+
     # Internal mix transitions for audio tracks
     for i, track in enumerate(sorted_tracks):
         if track.get("type") == "audio":
@@ -377,29 +402,6 @@ def build_mlt_xml(project: Dict[str, Any]) -> str:
             _add_prop(t, "compositing", "0")
             _add_prop(t, "distort", "0")
             _add_prop(t, "rotate_center", "0")
-
-    # User transitions
-    for td in project.get("transitions", []):
-        pos_f = seconds_to_frames(td.get("position", 0), fps_num, fps_den)
-        dur_f = seconds_to_frames(td.get("duration", 1), fps_num, fps_den)
-        a_orig = _track_index(tracks, td["track_a"])
-        b_orig = _track_index(tracks, td["track_b"])
-        a_idx = orig_to_seq.get(a_orig, a_orig) + 1
-        b_idx = orig_to_seq.get(b_orig, b_orig) + 1
-        trans = ET.SubElement(seq, "transition", {
-            "id": f"transition{transition_counter}",
-            "mlt_service": td.get("mlt_service", ""),
-            "in": str(pos_f),
-            "out": str(pos_f + dur_f),
-            "a_track": str(a_idx),
-            "b_track": str(b_idx),
-        })
-        transition_counter += 1
-        _add_prop(trans, "kdenlive_id", td.get("type", ""))
-        for pk, pv in td.get("params", {}).items():
-            if pk == "duration":
-                continue
-            _add_prop(trans, pk, str(pv))
 
     # Sequence-level volume and panner filters
     filter_counter = _add_disabled_filter(seq, "volume", filter_counter)

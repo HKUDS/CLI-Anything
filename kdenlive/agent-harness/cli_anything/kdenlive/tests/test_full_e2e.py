@@ -654,6 +654,47 @@ class TestMeltRenderE2E:
             assert size > 0
             print(f"\n  Kdenlive MLT render: {output_path} ({size:,} bytes)")
 
+    def test_dissolve_blends_overlapping_tracks(self):
+        """A dissolve must mix both tracks mid-transition, not hard-cut to the top one."""
+        from cli_anything.kdenlive.utils.melt_backend import find_melt, find_ffmpeg
+        import subprocess
+
+        melt, ffmpeg = find_melt(), find_ffmpeg()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            srcs = {}
+            for colour in ("red", "blue"):
+                srcs[colour] = os.path.join(tmp_dir, f"{colour}.mp4")
+                subprocess.run([ffmpeg, "-v", "error", "-f", "lavfi", "-i", f"color=c={colour}:s=320x240:r=25:d=2",
+                                "-pix_fmt", "yuv420p", srcs[colour]], check=True)
+            proj = create_project(name="Dissolve", width=320, height=240, fps_num=25)
+            import_clip(proj, srcs["red"], name="Red", duration=2.0)
+            import_clip(proj, srcs["blue"], name="Blue", duration=2.0)
+            add_track(proj, track_type="video")
+            add_track(proj, track_type="video")
+            add_clip_to_track(proj, 0, "clip0", position=0.0, out_point=2.0)
+            add_clip_to_track(proj, 1, "clip1", position=1.0, out_point=2.0)
+            add_transition(proj, "dissolve", 0, 1, position=1.0, duration=1.0)
+
+            mlt_path = os.path.join(tmp_dir, "dissolve.kdenlive")
+            out = os.path.join(tmp_dir, "dissolve.mp4")
+            with open(mlt_path, "w") as f:
+                f.write(generate_kdenlive_xml(proj))
+            r = subprocess.run([melt, mlt_path, "-consumer", f"avformat:{out}", "vcodec=libx264", "an=1"],
+                               capture_output=True, text=True, timeout=120)
+            assert r.returncode == 0, f"melt failed: {r.stderr[-500:]}"
+
+            def rgb(t):
+                raw = subprocess.run([ffmpeg, "-v", "error", "-ss", str(t), "-i", out, "-frames:v", "1",
+                                      "-vf", "scale=1:1,format=rgb24", "-f", "rawvideo", "-"],
+                                     capture_output=True, check=True).stdout
+                return tuple(raw[:3])
+
+            red, mid, blue = rgb(0.5), rgb(1.5), rgb(2.5)
+            assert red[0] > 200 and red[2] < 50, red
+            assert blue[2] > 200 and blue[0] < 50, blue
+            # halfway through the dissolve both colours are clearly present
+            assert 60 < mid[0] < 200 and 60 < mid[2] < 200, mid
+
 
 # ── Kdenlive Gen 5 Format Validation Tests ─────────────────────
 
