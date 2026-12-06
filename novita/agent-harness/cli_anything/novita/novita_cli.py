@@ -135,7 +135,7 @@ def chat(ctx, prompt, model_opt=None, temperature=None, max_tokens=None):
     """Chat with the Novita API."""
     parent_key = ctx.obj.get("api_key") if ctx.obj else None
     api_key = get_api_key(parent_key)
-    model = model_opt or (ctx.obj.get("model") if ctx.obj else None) or "deepseek/deepseek-v3.2"
+    model = model_opt or (ctx.obj.get("model") if ctx.obj else None) or "deepseek/deepseek-v4.1-flash"
 
     # Build messages
     messages = []
@@ -190,7 +190,7 @@ def stream(ctx, prompt, model_opt=None, temperature=None, max_tokens=None):
     """Stream chat completion."""
     parent_key = ctx.obj.get("api_key") if ctx.obj else None
     api_key = get_api_key(parent_key)
-    model = model_opt or (ctx.obj.get("model") if ctx.obj else None) or "deepseek/deepseek-v3.2"
+    model = model_opt or (ctx.obj.get("model") if ctx.obj else None) or "deepseek/deepseek-v4.1-flash"
 
     # Build messages
     messages = []
@@ -333,7 +333,7 @@ def config_path():
 def test(model_opt=None):
     """Test Novita API connectivity."""
     api_key = get_api_key()
-    model = model_opt or "deepseek/deepseek-v3.2"
+    model = model_opt or "deepseek/deepseek-v4.1-flash"
 
     result = chat_completion(
         api_key=api_key,
