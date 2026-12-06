@@ -10,10 +10,11 @@ Effects are applied in the audio domain using the audio_utils module.
 import os
 import wave
 import math
-import struct
+import tempfile
 from typing import Dict, Any, Optional, List, Tuple
 
 from cli_anything.audacity.core.effects import EFFECT_REGISTRY
+from cli_anything.audacity.utils import sox_backend
 from cli_anything.audacity.utils.audio_utils import (
     generate_sine_wave,
     generate_silence,
@@ -269,6 +270,24 @@ def _render_track(
     return track_audio
 
 
+_SOX_TIMEOUT = 600
+
+
+def _load_source(path: str) -> Tuple[List[float], int, int, int]:
+    """Read a clip source: WAV directly, anything else decoded by SoX.
+
+    A source SoX cannot decode raises instead of rendering silence.
+    """
+    try:
+        return read_wav(path)
+    except (wave.Error, EOFError, ValueError):
+        pass  # not a PCM WAV read_wav handles (MP3, FLAC, float WAV, ...)
+    with tempfile.TemporaryDirectory() as tmp:
+        decoded = os.path.join(tmp, "decoded.wav")
+        sox_backend.convert_format(path, decoded, bits=24, timeout=_SOX_TIMEOUT)
+        return read_wav(decoded)
+
+
 def _render_clip(
     clip: Dict[str, Any],
     sample_rate: int,
@@ -278,10 +297,7 @@ def _render_clip(
     source = clip.get("source", "")
 
     if source and os.path.exists(source):
-        try:
-            samples, src_rate, src_channels, src_bits = read_wav(source)
-        except (wave.Error, EOFError, struct.error, ValueError):
-            return None
+        samples, src_rate, src_channels, src_bits = _load_source(source)
 
         # Handle trim
         trim_start = clip.get("trim_start", 0.0)

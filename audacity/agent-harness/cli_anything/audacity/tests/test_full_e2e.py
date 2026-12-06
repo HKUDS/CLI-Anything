@@ -867,3 +867,37 @@ class TestSoXAudioE2E:
             assert os.path.exists(result["output"])
             assert result["file_size"] > 0
             print(f"\n  SoX 44100→22050: {result['output']} ({result['file_size']:,} bytes)")
+
+
+class TestNonWavFormats:
+    """Non-WAV sources and export presets must go through SoX, never fail silently."""
+
+    def _project_with(self, source):
+        proj = create_project(name="nonwav", channels=1)
+        add_track(proj, name="T")
+        add_clip(proj, 0, source)
+        return proj
+
+    def test_flac_source_is_rendered_with_its_real_duration(self, tmp_dir):
+        from cli_anything.audacity.utils.sox_backend import generate_tone
+        src = os.path.join(tmp_dir, "tone.flac")
+        generate_tone(src, frequency=440.0, duration=2.0, channels=1)
+        proj = self._project_with(src)
+        clip = list_clips(proj, 0)[0]
+        assert abs(clip["end_time"] - 2.0) < 0.01  # was a 10 s guess
+
+        out = os.path.join(tmp_dir, "out.wav")
+        result = render_mix(proj, out, preset="wav")
+        assert abs(result["duration"] - 2.0) < 0.01
+        samples, _, _, _ = read_wav(out)
+        assert get_rms(samples) > 0.1  # the tone is there, not silence
+
+    def test_unreadable_source_raises_on_add(self, tmp_dir):
+        bad = os.path.join(tmp_dir, "not_audio.flac")
+        with open(bad, "w") as f:
+            f.write("this is not audio")
+        proj = create_project(name="bad")
+        add_track(proj, name="T")
+        with pytest.raises(RuntimeError):
+            add_clip(proj, 0, bad)
+
