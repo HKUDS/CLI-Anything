@@ -139,9 +139,15 @@ def convert_format(
     sample_rate: Optional[int] = None,
     channels: Optional[int] = None,
     timeout: int = 30,
+    file_type: Optional[str] = None,
     bits: Optional[int] = None,
+    compression: Optional[float] = None,
 ) -> dict:
-    """Convert audio format using SoX (bits = output sample size)."""
+    """Convert audio format using SoX.
+
+    file_type forces the output format (else SoX infers it from the extension),
+    bits the output sample size, compression SoX's -C (MP3 kbps, Vorbis quality).
+    """
     if not os.path.exists(input_path):
         raise FileNotFoundError(f"Input file not found: {input_path}")
 
@@ -155,6 +161,10 @@ def convert_format(
         cmd.extend(["-c", str(channels)])
     if bits:
         cmd.extend(["-b", str(bits)])
+    if compression is not None:
+        cmd.extend(["-C", str(compression)])
+    if file_type:
+        cmd.extend(["-t", file_type])
     cmd.append(output_path)
 
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
@@ -167,7 +177,7 @@ def convert_format(
 
     return {
         "output": os.path.abspath(output_path),
-        "format": os.path.splitext(output_path)[1].lstrip("."),
+        "format": file_type or os.path.splitext(output_path)[1].lstrip("."),
         "method": "sox",
         "file_size": os.path.getsize(output_path),
     }

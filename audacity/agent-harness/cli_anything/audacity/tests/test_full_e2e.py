@@ -872,6 +872,13 @@ class TestSoXAudioE2E:
 class TestNonWavFormats:
     """Non-WAV sources and export presets must go through SoX, never fail silently."""
 
+    @staticmethod
+    def _sox_formats():
+        from cli_anything.audacity.utils.sox_backend import find_sox
+        out = subprocess.run([find_sox(), "-h"], capture_output=True, text=True).stdout
+        line = next(l for l in out.splitlines() if l.startswith("AUDIO FILE FORMATS:"))
+        return set(line.split(":", 1)[1].split())
+
     def _project_with(self, source):
         proj = create_project(name="nonwav", channels=1)
         add_track(proj, name="T")
@@ -901,3 +908,27 @@ class TestNonWavFormats:
         with pytest.raises(RuntimeError):
             add_clip(proj, 0, bad)
 
+    @pytest.mark.parametrize("preset,magic", [
+        ("flac", b"fLaC"), ("ogg", b"OggS"), ("aiff", b"FORM"),
+    ])
+    def test_export_preset_writes_that_format(self, sine_wav, tmp_dir, preset, magic):
+        if preset not in self._sox_formats() and not (preset == "aiff" and "aif" in self._sox_formats()):
+            pytest.skip(f"this SoX build has no {preset} handler")
+        proj = self._project_with(sine_wav)
+        out = os.path.join(tmp_dir, f"out.{preset}")
+        render_mix(proj, out, preset=preset)
+        with open(out, "rb") as f:
+            assert f.read(4) == magic
+
+    def test_export_mp3_never_writes_wav(self, sine_wav, tmp_dir):
+        proj = self._project_with(sine_wav)
+        out = os.path.join(tmp_dir, "out.mp3")
+        if "mp3" in self._sox_formats():
+            render_mix(proj, out, preset="mp3")
+            with open(out, "rb") as f:
+                head = f.read(3)
+            assert head == b"ID3" or head[0] == 0xFF
+        else:
+            with pytest.raises(RuntimeError, match="libsox-fmt-mp3"):
+                render_mix(proj, out, preset="mp3")
+            assert not os.path.exists(out)

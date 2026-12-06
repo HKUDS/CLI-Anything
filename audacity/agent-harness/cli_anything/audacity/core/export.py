@@ -3,8 +3,8 @@
 This module handles the critical rendering step: mixing all tracks
 with their clips and effects, then exporting to audio file formats.
 
-Uses ONLY Python stdlib (wave, struct, math) for WAV rendering.
-Effects are applied in the audio domain using the audio_utils module.
+Mixing and effects use only Python stdlib (wave, struct, math). Non-WAV
+sources are decoded, and non-WAV presets encoded, with SoX.
 """
 
 import os
@@ -67,25 +67,25 @@ EXPORT_PRESETS = {
         "format": "MP3",
         "ext": ".mp3",
         "params": {"bitrate": 192},
-        "description": "MP3 (requires pydub/ffmpeg)",
+        "description": "MP3 via SoX (needs libsox-fmt-mp3 on Debian/Ubuntu)",
     },
     "flac": {
         "format": "FLAC",
         "ext": ".flac",
         "params": {},
-        "description": "FLAC lossless (requires pydub/ffmpeg)",
+        "description": "FLAC lossless via SoX",
     },
     "ogg": {
         "format": "OGG",
         "ext": ".ogg",
         "params": {"quality": 5},
-        "description": "OGG Vorbis (requires pydub/ffmpeg)",
+        "description": "OGG Vorbis via SoX",
     },
     "aiff": {
         "format": "AIFF",
         "ext": ".aiff",
         "params": {},
-        "description": "AIFF (requires pydub/ffmpeg)",
+        "description": "AIFF via SoX",
     },
 }
 
@@ -205,9 +205,17 @@ def render_mix(
     if fmt == "WAV":
         write_wav(output_path, mixed, sample_rate, out_channels, bit_depth)
     else:
-        # For non-WAV formats, write a WAV first and note that conversion
-        # requires external tools
-        write_wav(output_path, mixed, sample_rate, out_channels, bit_depth)
+        # Mix to a temporary WAV, then let SoX encode the preset's format.
+        params = EXPORT_PRESETS[preset]["params"]
+        with tempfile.TemporaryDirectory() as tmp:
+            mix_wav = os.path.join(tmp, "mix.wav")
+            write_wav(mix_wav, mixed, sample_rate, out_channels, bit_depth)
+            sox_backend.convert_format(
+                mix_wav, output_path,
+                file_type=EXPORT_PRESETS[preset]["ext"].lstrip("."),
+                compression=params.get("bitrate", params.get("quality")),
+                timeout=_SOX_TIMEOUT,
+            )
 
     # Verify output
     file_size = os.path.getsize(output_path)
