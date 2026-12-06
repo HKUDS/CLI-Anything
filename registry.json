@@ -1526,6 +1526,9 @@
       "entry_point": "diggermedia",
       "skill_md": "https://github.com/SassumiX/diggermedia/blob/main/skills/diggermedia/SKILL.md",
       "category": "generation",
+      "install_strategy": "command",
+      "uninstall_cmd": "python3 -m pip uninstall -y diggermedia",
+      "update_cmd": "python3 -m pip install --upgrade --force-reinstall git+https://github.com/SassumiX/diggermedia.git",
       "contributors": [
         {
           "name": "SassumiX",
