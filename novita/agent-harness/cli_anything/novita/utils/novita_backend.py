@@ -80,7 +80,7 @@ def list_models(api_key: Optional[str] = None) -> list:
 
 def chat_completion(
     api_key: Optional[str] = None,
-    model: str = "deepseek/deepseek-v3.2",
+    model: str = "deepseek/deepseek-v4.1-flash",
     messages: Optional[list] = None,
     temperature: Optional[float] = None,
     max_tokens: Optional[int] = None,
@@ -91,6 +91,8 @@ def chat_completion(
     if messages is None:
         messages = []
     body = {"model": model, "messages": messages}
+    if model.startswith("deepseek/deepseek-v4"):
+        body["thinking"] = {"type": "disabled"}
     if temperature is not None:
         body["temperature"] = temperature
     if max_tokens is not None:
@@ -123,7 +125,7 @@ def chat_completion(
 
 def chat_completion_stream(
     api_key: Optional[str] = None,
-    model: str = "deepseek/deepseek-v3.2",
+    model: str = "deepseek/deepseek-v4.1-flash",
     messages: Optional[list] = None,
     temperature: Optional[float] = None,
     max_tokens: Optional[int] = None,
@@ -133,6 +135,8 @@ def chat_completion_stream(
     if messages is None:
         messages = []
     body = {"model": model, "messages": messages, "stream": True}
+    if model.startswith("deepseek/deepseek-v4"):
+        body["thinking"] = {"type": "disabled"}
     if temperature is not None:
         body["temperature"] = temperature
     if max_tokens is not None:
@@ -181,7 +185,7 @@ def format_message(role: str, content: str) -> dict:
 
 def run_full_workflow(
     api_key: Optional[str] = None,
-    model: str = "deepseek/deepseek-v3.2",
+    model: str = "deepseek/deepseek-v4.1-flash",
     prompt: str = "",
     system_message: Optional[str] = None,
     temperature: Optional[float] = None,
