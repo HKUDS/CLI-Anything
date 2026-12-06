@@ -34,7 +34,7 @@ making direct manipulation complex. Our strategy:
 
 1. **JSON project format** tracks all state (tracks, clips, effects, labels)
 2. **Python stdlib** (`wave`, `struct`, `math`) handles WAV I/O and audio processing
-3. **pydub** (optional) for advanced format support (MP3, FLAC, OGG)
+3. **SoX** decodes non-WAV sources (MP3, FLAC, OGG, ...) and encodes the non-WAV export presets; MP3 needs `libsox-fmt-mp3` on Debian/Ubuntu
 
 ### Why Not .aup3 Directly?
 
@@ -121,15 +121,15 @@ Instead, we use a JSON manifest and render to standard audio formats.
 | `wav-24` | WAV | 24-bit | High quality |
 | `wav-32` | WAV | 32-bit | Studio quality |
 | `wav-8` | WAV | 8-bit | Low quality |
-| `mp3` | MP3 | — | Requires pydub/ffmpeg |
-| `flac` | FLAC | — | Requires pydub/ffmpeg |
-| `ogg` | OGG | — | Requires pydub/ffmpeg |
-| `aiff` | AIFF | — | Requires pydub/ffmpeg |
+| `mp3` | MP3 | — | SoX, 192 kbps (`libsox-fmt-mp3`) |
+| `flac` | FLAC | — | SoX |
+| `ogg` | OGG | — | SoX, Vorbis quality 5 |
+| `aiff` | AIFF | — | SoX |
 
 ## Rendering Pipeline
 
 1. For each non-muted track (respecting solo):
-   a. For each clip: read source WAV, apply trim, place at timeline position
+   a. For each clip: read source (WAV directly, other formats decoded by SoX), apply trim, place at timeline position
    b. Mix overlapping clips on the same track
    c. Apply track effects chain in order
    d. Apply track volume
@@ -142,7 +142,7 @@ Instead, we use a JSON manifest and render to standard audio formats.
 - WAV I/O works natively via Python's `wave` module
 - Basic effects (gain, fade, reverse, echo, filters) implemented in pure Python
 - Advanced effects (pitch shift, time stretch) use simplified algorithms
-- MP3/FLAC/OGG export requires external tools (pydub + ffmpeg)
+- MP3/FLAC/OGG/AIFF export goes through SoX; a missing SoX format handler is an error, never a WAV with the wrong extension
 - No real-time preview capability
 
 ## Test Coverage

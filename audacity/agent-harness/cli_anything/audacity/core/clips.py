@@ -10,6 +10,8 @@ import os
 import wave
 from typing import Dict, Any, List, Optional
 
+from cli_anything.audacity.utils import sox_backend
+
 
 def import_audio(path: str) -> Dict[str, Any]:
     """Probe an audio file and return clip-ready metadata."""
@@ -78,14 +80,15 @@ def add_clip(
 
     abs_source = os.path.abspath(source) if source else ""
 
-    # Determine duration from source if available
+    # Determine duration from source if available. Non-WAV sources (MP3, FLAC,
+    # OGG...) are read by SoX; one SoX cannot read is an error, not a 10 s guess.
     duration = 0.0
     if abs_source and os.path.exists(abs_source):
         try:
             with wave.open(abs_source, "r") as wf:
                 duration = wf.getnframes() / wf.getframerate()
         except (wave.Error, EOFError):
-            pass
+            duration = sox_backend.get_duration(abs_source)
 
     if end_time is None:
         end_time = start_time + (duration - trim_start if duration > 0 else 10.0)

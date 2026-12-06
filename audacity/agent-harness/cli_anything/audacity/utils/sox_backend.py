@@ -114,14 +114,40 @@ def apply_effect(
     }
 
 
+def _failure(what: str, stderr: str) -> RuntimeError:
+    msg = f"SoX {what} failed: {stderr.strip()}"
+    if "no handler for" in stderr:
+        # Debian/Ubuntu's sox package ships without MP3 (and some other) handlers
+        msg += ("\nThis SoX build lacks a handler for that format. For MP3 install "
+                "libsox-fmt-mp3 (or libsox-fmt-all) on Debian/Ubuntu.")
+    return RuntimeError(msg)
+
+
+def get_duration(path: str, timeout: int = 30) -> float:
+    """Duration in seconds of any audio file SoX can read."""
+    sox = find_sox()
+    result = subprocess.run([sox, "--i", "-D", path],
+                            capture_output=True, text=True, timeout=timeout)
+    if result.returncode != 0:
+        raise _failure(f"reading {path}", result.stderr)
+    return float(result.stdout.strip())
+
+
 def convert_format(
     input_path: str,
     output_path: str,
     sample_rate: Optional[int] = None,
     channels: Optional[int] = None,
     timeout: int = 30,
+    file_type: Optional[str] = None,
+    bits: Optional[int] = None,
+    compression: Optional[float] = None,
 ) -> dict:
-    """Convert audio format using SoX."""
+    """Convert audio format using SoX.
+
+    file_type forces the output format (else SoX infers it from the extension),
+    bits the output sample size, compression SoX's -C (MP3 kbps, Vorbis quality).
+    """
     if not os.path.exists(input_path):
         raise FileNotFoundError(f"Input file not found: {input_path}")
 
@@ -133,19 +159,25 @@ def convert_format(
         cmd.extend(["-r", str(sample_rate)])
     if channels:
         cmd.extend(["-c", str(channels)])
+    if bits:
+        cmd.extend(["-b", str(bits)])
+    if compression is not None:
+        cmd.extend(["-C", str(compression)])
+    if file_type:
+        cmd.extend(["-t", file_type])
     cmd.append(output_path)
 
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
 
     if result.returncode != 0:
-        raise RuntimeError(f"SoX conversion failed: {result.stderr}")
+        raise _failure("conversion", result.stderr)
 
     if not os.path.exists(output_path):
         raise RuntimeError(f"SoX produced no output: {output_path}")
 
     return {
         "output": os.path.abspath(output_path),
-        "format": os.path.splitext(output_path)[1].lstrip("."),
+        "format": file_type or os.path.splitext(output_path)[1].lstrip("."),
         "method": "sox",
         "file_size": os.path.getsize(output_path),
     }
