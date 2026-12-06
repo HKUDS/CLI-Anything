@@ -1102,6 +1102,42 @@ class TestMeltRenderE2E:
             mean = ImageStat.Stat(Image.open(frame_path).convert("RGB")).mean
             assert max(mean) > 5, f"Rendered frame appears black: {mean}"
 
+    @staticmethod
+    def _ffmpeg(*args):
+        subprocess.run(["ffmpeg", "-v", "error", "-y", *args], check=True,
+                       capture_output=True, text=True, timeout=120)
+
+    def test_render_transition_overlaps_instead_of_repeating(self, session):
+        """An N-frame transition shortens the timeline by N frames (no replayed frames)."""
+        if shutil.which("ffmpeg") is None:
+            pytest.skip("ffmpeg is required")
+        fps_num, fps_den = int(session.get_profile()["frame_rate_num"]), int(session.get_profile()["frame_rate_den"])
+        rate = f"{fps_num}/{fps_den}"
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            srcs = []
+            for name, colour in (("a", "red"), ("b", "blue")):
+                path = os.path.join(tmp_dir, f"{name}.mp4")
+                self._ffmpeg("-f", "lavfi", "-i", f"color=c={colour}:s=320x180:r={rate}:d=2",
+                             "-pix_fmt", "yuv420p", path)
+                srcs.append(path)
+            tl_mod.add_track(session, "video", "V1")
+            for path in srcs:
+                tl_mod.add_clip(session, media_mod.import_media(session, path)["clip_id"], 1)
+            clip_frames = sum(timecode_to_frames(c["out"], fps_num, fps_den)
+                              - timecode_to_frames(c["in"], fps_num, fps_den) + 1
+                              for c in tl_mod.list_clips(session, 1))
+            trans_mod.add_transition(session, "dissolve", track_index=1, clip_a_index=0,
+                                     duration_frames=15)
+
+            out = os.path.join(tmp_dir, "out.mp4")
+            export_mod.render(session, out, "default", width=320, height=180, overwrite=True)
+            n_frames = int(subprocess.run(
+                ["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
+                 "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", out],
+                capture_output=True, text=True, check=True).stdout.strip())
+            assert abs(n_frames - (clip_frames - 15)) <= 1, (n_frames, clip_frames)
+
+
 
 # ============================================================================
 # 10. CHAIN LENGTH BUG REGRESSION

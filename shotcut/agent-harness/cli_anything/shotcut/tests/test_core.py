@@ -1585,6 +1585,33 @@ class TestTransitions:
                                           track_index=1, clip_a_index=0, duration_frames=14)
         assert result["service"] == "luma"
 
+    def test_add_transition_overlaps_clips_without_repeating_frames(self, session_with_two_clips):
+        s = session_with_two_clips
+        fps_num, fps_den = tl_mod._get_fps(s)
+        frames = lambda tc: parse_time_input(tc, fps_num, fps_den)
+        playlist = tl_mod._get_track_playlist(s, 1)
+
+        def timeline_frames():
+            return sum(frames(e.get("out")) - frames(e.get("in")) + 1
+                       for e in playlist if e.tag == "entry")
+
+        before = timeline_frames()
+        trans_mod.add_transition(s, "dissolve", track_index=1, clip_a_index=0, duration_frames=30)
+        # an N-frame transition overlaps the two clips by exactly N frames
+        assert timeline_frames() == before - 30
+
+        entry_a, trans_entry, entry_b = [e for e in playlist if e.tag == "entry"]
+        tractor = s.root.find(f".//tractor[@id='{trans_entry.get('producer')}']")
+        track_a, track_b = tractor.findall("track")
+        assert frames(tractor.get("out")) - frames(tractor.get("in")) + 1 == 30
+        # the transition plays the frames right after clip A's new out and right
+        # before clip B's new in, so no source frame is shown twice
+        assert frames(track_a.get("in")) == frames(entry_a.get("out")) + 1
+        assert frames(track_b.get("out")) + 1 == frames(entry_b.get("in"))
+
+        trans_mod.remove_transition(s, 0)
+        assert timeline_frames() == before
+
     def test_add_transition_with_params(self, session_with_two_clips):
         result = trans_mod.add_transition(session_with_two_clips, "dissolve",
                                           track_index=1, clip_a_index=0,
@@ -1719,12 +1746,12 @@ class TestTransitions:
         trans_mod.add_transition(session_with_three_clips, "dissolve", track_index=1, clip_a_index=0)
         tl_mod.trim_clip(session_with_three_clips, 1, 0, out_point="00:00:05.000")
         trans_list = trans_mod.list_transitions(session_with_three_clips)
-        if trans_list:
-            trans_tractor = find_element_by_id(session_with_three_clips.root, trans_list[0]["id"])
-            if trans_tractor is not None:
-                track_a_out = parse_time_input(trans_tractor.findall("track")[0].get("out", "0"), 30000, 1001)
-                clip_out = parse_time_input("00:00:05.000", 30000, 1001)
-                assert track_a_out <= clip_out
+        assert len(trans_list) == 1
+        trans_tractor = find_element_by_id(session_with_three_clips.root, trans_list[0]["id"])
+        track_a = trans_tractor.findall("track")[0]
+        # the transition now starts with the frame right after clip A's new out
+        assert parse_time_input(track_a.get("in"), 30000, 1001) == \
+            parse_time_input("00:00:05.000", 30000, 1001) + 1
 
     def test_remove_track_cleans_transition_tractors(self, session_with_three_clips, dummy_file, tmp_path):
         tl_mod.add_track(session_with_three_clips, "video", "V2")
@@ -1800,7 +1827,8 @@ class TestTransitions:
                                  clip_a_index=0, duration_frames=14)
         for c in tl_mod.list_clips(session_with_track, 1):
             if "clip_index" in c:
-                assert parse_time_input(c["out"], 30000, 1001) > parse_time_input(c["in"], 30000, 1001)
+                # a transition as long as the clip leaves a 1-frame entry (out == in, inclusive)
+                assert parse_time_input(c["out"], 30000, 1001) >= parse_time_input(c["in"], 30000, 1001)
 
     def test_insert_then_remove_transition_restores_correct_clips(self, session_with_three_clips, tmp_path):
         fps_num, fps_den = 30000, 1001
@@ -1828,18 +1856,16 @@ class TestTransitions:
         tl_mod.add_clip(session_with_track, clip_id, 1, "00:00:00.000", "00:00:10.000")
         fps_num, fps_den = 30000, 1001
         trans_frames = 15
+        pl = tl_mod._get_track_playlist(session_with_track, 1)
+        clip_entries = lambda: [c for c in pl if c.tag == "entry"
+                                and not tl_mod.is_transition_entry(c, session_with_track.root)]
+        orig_a_out = parse_time_input(clip_entries()[0].get("out"), fps_num, fps_den)
+        orig_b_in = parse_time_input(clip_entries()[1].get("in"), fps_num, fps_den)
         trans_mod.add_transition(session_with_track, "dissolve", track_index=1,
                                  clip_a_index=0, duration_frames=trans_frames)
-        pl = tl_mod._get_track_playlist(session_with_track, 1)
-        entries = [c for c in pl if c.tag == "entry" and not tl_mod.is_transition_entry(c, session_with_track.root)]
-        trimmed_a_out = parse_time_input(entries[0].get("out"), fps_num, fps_den)
-        trimmed_b_in = parse_time_input(entries[1].get("in"), fps_num, fps_den)
         trans_mod.remove_transition(session_with_track, 0)
-        clip_entries = [c for c in pl if c.tag == "entry" and not tl_mod.is_transition_entry(c, session_with_track.root)]
-        restored_a_out = parse_time_input(clip_entries[0].get("out"), fps_num, fps_den)
-        restored_b_in = parse_time_input(clip_entries[1].get("in"), fps_num, fps_den)
-        total_restored = (restored_a_out - trimmed_a_out) + (trimmed_b_in - restored_b_in)
-        assert total_restored == trans_frames
+        assert parse_time_input(clip_entries()[0].get("out"), fps_num, fps_den) == orig_a_out
+        assert parse_time_input(clip_entries()[1].get("in"), fps_num, fps_den) == orig_b_in
 
     def test_trim_clip_b_reanchors_track_a_in_transition(self, session_with_track, dummy_file, tmp_path):
         clip_id = media_mod.import_media(session_with_track, dummy_file)["clip_id"]
