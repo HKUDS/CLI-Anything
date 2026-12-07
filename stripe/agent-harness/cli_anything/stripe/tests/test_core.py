@@ -507,17 +507,6 @@ def test_network_error_becomes_stripe_error():
     assert e.value.status == 0 and "dns fail" in str(e.value)
 
 
-def test_refund_custom_idempotency_key(fake):
-    fake.queue(
-        {"id": "pi_1", "amount": 1000, "amount_received": 1000, "currency": "usd"},
-        {"id": "re_2", "amount": 250, "currency": "usd", "status": "succeeded"},
-    )
-    r = run("refund", "create", "--payment-intent", "pi_1", "--amount", "2.50",
-            "--idempotency-key", "second-partial", "--yes")
-    assert r.exit_code == 0, r.output
-    assert fake.calls[1][3] == "second-partial"
-
-
 # ── codex review fixes ───────────────────────────────────────────────
 
 
@@ -594,14 +583,6 @@ def test_mrr_skips_metered_and_tiered_and_counts_them():
     assert skipped_items([s, _sub("canceled", 1)]) == {"metered": 1, "no_unit_amount": 1}
 
 
-def test_refunded_today_dedups_replayed_refund_id(tmp_path):
-    log = AuditLog(tmp_path / "a.jsonl")
-    for _ in range(2):  # idempotent replay returns the same refund
-        log.append({"action": "refund.create", "mode": "live", "amount": 300, "currency": "usd",
-                    "ok": True, "id": "re_1", "idempotency_key": "k1"})
-    assert log.refunded_today("usd", "live") == 300
-
-
 def test_refunded_today_counts_unknown_until_settled(tmp_path):
     log = AuditLog(tmp_path / "a.jsonl")
     base = {"action": "refund.create", "mode": "live", "currency": "usd"}
@@ -609,7 +590,7 @@ def test_refunded_today_counts_unknown_until_settled(tmp_path):
     log.append({**base, "amount": 50, "ok": False, "outcome": "failed", "idempotency_key": "k2"})
     assert log.refunded_today("usd", "live") == 400          # timeout reserved, 4xx not
     log.append({**base, "amount": 400, "ok": True, "id": "re_9", "idempotency_key": "k1"})
-    assert log.refunded_today("usd", "live") == 400          # retry confirmed it, counted once
+    assert log.refunded_today("usd", "live") == 400          # resolved ok: counted once
 
 
 def test_refund_network_error_audited_as_unknown(fake, home):
@@ -638,15 +619,6 @@ def test_refund_payment_intent_uses_charge_balance(fake, home):
     out = json.loads(r.output)
     assert out["amount"] == 400 and out["amount_display"] == "4.00 USD"
     assert fake.calls[0][2] == {"expand": ["latest_charge"]}
-
-
-def test_refunded_today_full_refund_replay_keeps_reserved_amount(tmp_path):
-    log = AuditLog(tmp_path / "a.jsonl")
-    base = {"action": "refund.create", "mode": "live", "currency": "usd", "idempotency_key": "k1"}
-    log.append({**base, "amount": 700, "ok": False, "outcome": "unknown"})
-    # Retry: source now shows 0 refundable, replay logged with amount 0.
-    log.append({**base, "amount": 0, "ok": True, "id": "re_1"})
-    assert log.refunded_today("usd", "live") == 700
 
 
 def test_refunded_today_pending_and_unknown_same_key_count_once(tmp_path):
@@ -681,39 +653,6 @@ def test_refund_not_sent_when_audit_unwritable(fake, home, monkeypatch):
     assert [c[0] for c in fake.calls] == ["GET"]  # no POST
 
 
-def test_retry_after_midnight_reuses_unsettled_key(fake, home):
-    log = stripe_cli.AuditLog(home / "audit.jsonl")
-    params = {"charge": "ch_1", "amount": 300}
-    log.append({"action": "refund.create", "mode": "test", "currency": "usd", "amount": 300,
-                "idempotency_key": "cli-yesterday", "ok": False, "outcome": "unknown",
-                "request_id": stripe_cli.request_id("POST", "/v1/refunds", params)})
-    fake.queue({"id": "ch_1", "amount": 1000, "amount_refunded": 0, "currency": "usd"},
-               {"id": "re_1", "amount": 300, "currency": "usd"})
-    run("refund", "create", "--charge", "ch_1", "--amount", "3.00", "--yes")
-    assert fake.calls[-1][3] == "cli-yesterday"
-
-
-
-def _open_refund(home, ts, key="cli-old", amount=300):
-    params = {"charge": "ch_1", "amount": amount}
-    stripe_cli.AuditLog(home / "audit.jsonl").append({
-        "action": "refund.create", "mode": "test", "currency": "usd", "amount": amount,
-        "idempotency_key": key, "ok": False, "outcome": "unknown",
-        "request_id": stripe_cli.request_id("POST", "/v1/refunds", params)})
-    audit = home / "audit.jsonl"
-    rows = [json.loads(x) for x in audit.read_text().splitlines()]
-    rows[-1]["ts"] = ts
-    audit.write_text("".join(json.dumps(r) + "\n" for r in rows))
-
-
-def test_stale_open_refund_blocks_retry(fake, home):
-    _open_refund(home, "2000-01-01T00:00:00+00:00")
-    fake.queue({"id": "ch_1", "amount": 1000, "amount_refunded": 0, "currency": "usd"})
-    r = run("refund", "create", "--charge", "ch_1", "--amount", "3.00", "--yes")
-    assert r.exit_code == 1 and "audit resolve --key cli-old" in r.output
-    assert [c[0] for c in fake.calls] == ["GET"]
-
-
 def test_non_refund_write_decides_and_sends_under_lock(fake, home, monkeypatch):
     import contextlib
 
@@ -736,39 +675,6 @@ def test_non_refund_write_decides_and_sends_under_lock(fake, home, monkeypatch):
     assert events == ["lock", "decide", "audit", "audit", "unlock"]
 
 
-def test_stale_open_product_create_refused(fake, home):
-    params = {"name": "Pro"}
-    stripe_cli.AuditLog(home / "audit.jsonl").append({
-        "ts": "2000-01-01T00:00:00+00:00", "action": "product.create", "mode": "test",
-        "method": "POST", "idempotency_key": "cli-old", "audit_key": "cli-old", "ok": False,
-        "outcome": "unknown", "request_id": stripe_cli.request_id("POST", "/v1/products", params)})
-    r = run("product", "create", "--name", "Pro", "--yes")
-    assert r.exit_code == 1 and "audit resolve --key cli-old" in r.output
-    assert fake.calls == []
-
-
-def test_audit_resolve_unblocks_stale_refund(fake, home):
-    _open_refund(home, "2000-01-01T00:00:00+00:00")
-    r = run("audit", "resolve", "--key", "cli-old", "--outcome", "failed")
-    assert r.exit_code == 0, r.output
-    fake.queue({"id": "ch_1", "amount": 1000, "amount_refunded": 0, "currency": "usd"},
-               {"id": "re_2", "amount": 300, "currency": "usd"})
-    r = run("refund", "create", "--charge", "ch_1", "--amount", "3.00", "--yes")
-    assert r.exit_code == 0, r.output
-    assert fake.calls[-1][3] != "cli-old"
-
-
-def test_same_key_retry_not_counted_twice_against_cap(fake, home):
-    from datetime import datetime, timezone
-    (home / "config.json").write_text(json.dumps({"daily_refund_cap": {"usd": 300}}))
-    _open_refund(home, datetime.now(timezone.utc).isoformat(timespec="seconds"))
-    fake.queue({"id": "ch_1", "amount": 1000, "amount_refunded": 0, "currency": "usd"},
-               {"id": "re_1", "amount": 300, "currency": "usd"})
-    r = run("refund", "create", "--charge", "ch_1", "--amount", "3.00", "--yes")
-    assert r.exit_code == 0, r.output
-    assert fake.calls[-1][3] == "cli-old"
-
-
 def test_delete_write_logged_pending_first(fake, home, monkeypatch):
     def boom(self, entry):
         raise OSError("disk full")
@@ -785,73 +691,6 @@ def test_new_command_after_success_gets_new_key(fake, home):
                    {"id": rid, "amount": 300, "currency": "usd"})
         assert run("refund", "create", "--charge", "ch_1", "--amount", "3.00", "--yes").exit_code == 0
     assert fake.calls[1][3] != fake.calls[3][3]
-
-
-def test_explicit_key_used_for_other_request_refused(fake, home):
-    stripe_cli.AuditLog(home / "audit.jsonl").append({
-        "action": "refund.create", "mode": "test", "currency": "usd", "amount": 300,
-        "idempotency_key": "K", "request_id": "other", "ok": False, "outcome": "unknown"})
-    fake.queue({"id": "ch_1", "amount": 1000, "amount_refunded": 0, "currency": "usd"})
-    r = run("refund", "create", "--charge", "ch_1", "--amount", "2.00", "--idempotency-key", "K", "--yes")
-    assert r.exit_code == 1 and "different request" in r.output
-    assert [c[0] for c in fake.calls] == ["GET"]
-
-
-def test_explicit_stale_key_refused(fake, home):
-    _open_refund(home, "2000-01-01T00:00:00+00:00")
-    fake.queue({"id": "ch_1", "amount": 1000, "amount_refunded": 0, "currency": "usd"})
-    r = run("refund", "create", "--charge", "ch_1", "--amount", "3.00",
-            "--idempotency-key", "cli-old", "--yes")
-    assert r.exit_code == 1 and "audit resolve" in r.output
-
-
-def test_explicit_key_of_old_success_refused(fake, home):
-    params = {"charge": "ch_1", "amount": 300}
-    stripe_cli.AuditLog(home / "audit.jsonl").append({
-        "ts": "2000-01-01T00:00:00+00:00", "action": "refund.create", "mode": "test",
-        "currency": "usd", "amount": 300, "idempotency_key": "K", "ok": True, "id": "re_1",
-        "request_id": stripe_cli.request_id("POST", "/v1/refunds", params)})
-    fake.queue({"id": "ch_1", "amount": 1000, "amount_refunded": 300, "currency": "usd"})
-    r = run("refund", "create", "--charge", "ch_1", "--amount", "3.00", "--idempotency-key", "K", "--yes")
-    assert r.exit_code == 1 and "already succeeded" in r.output and "re_1" in r.output
-    assert not [c for c in fake.calls if c[0] == "POST"]
-
-
-def test_new_explicit_key_refused_while_attempt_open(fake, home):
-    _open_refund(home, datetime.now(timezone.utc).isoformat(timespec="seconds"))
-    fake.queue({"id": "ch_1", "amount": 1000, "amount_refunded": 0, "currency": "usd"})
-    r = run("refund", "create", "--charge", "ch_1", "--amount", "3.00",
-            "--idempotency-key", "cli-fresh", "--yes")
-    assert r.exit_code == 1 and "cli-old" in r.output and "no known outcome" in r.output
-    assert not [c for c in fake.calls if c[0] == "POST"]
-
-
-def test_refund_with_other_amount_refused_while_same_charge_unresolved(fake, home):
-    fake.queue({"id": "ch_1", "amount": 1000, "amount_refunded": 0, "currency": "usd"},
-               StripeError("timed out", status=0))
-    assert run("refund", "create", "--charge", "ch_1", "--amount", "3.00", "--yes").exit_code == 1
-    fake.queue({"id": "ch_1", "amount": 1000, "amount_refunded": 0, "currency": "usd"})
-    r = run("refund", "create", "--charge", "ch_1", "--amount", "4.00", "--reason", "duplicate", "--yes")
-    assert r.exit_code == 1 and "charge:ch_1" in r.output and "audit resolve" in r.output
-    assert len([c for c in fake.calls if c[0] == "POST"]) == 1
-
-
-def test_legacy_open_refund_blocks_refunds_until_resolved(fake, home):
-    # Row from before request_id: timed-out refund, no charge recorded.
-    import datetime as dt
-    ts = dt.datetime.now(dt.timezone.utc).isoformat()
-    (home / "audit.jsonl").write_text(json.dumps(
-        {"ts": ts, "action": "refund.create", "mode": "test", "method": "POST",
-         "path": "/v1/refunds", "amount": 300, "currency": "usd", "ok": False,
-         "error": "timed out"}) + "\n")
-    fake.queue({"id": "ch_9", "amount": 1000, "amount_refunded": 0, "currency": "usd"})
-    r = run("refund", "create", "--charge", "ch_9", "--amount", "1.00", "--yes")
-    assert r.exit_code == 1 and "before request ids" in r.output
-    assert not [c for c in fake.calls if c[0] == "POST"]
-    assert run("audit", "resolve", "--key", "row-0", "--outcome", "failed").exit_code == 0
-    fake.queue({"id": "ch_9", "amount": 1000, "amount_refunded": 0, "currency": "usd"},
-               {"id": "re_1", "amount": 100})
-    assert run("refund", "create", "--charge", "ch_9", "--amount", "1.00", "--yes").exit_code == 0
 
 
 def test_audit_resolve_runs_under_spend_lock(fake, home, monkeypatch):
@@ -875,20 +714,6 @@ def test_audit_resolve_runs_under_spend_lock(fake, home, monkeypatch):
     assert events == ["lock", "append", "unlock"]
 
 
-def test_refund_row_without_scope_blocks_other_refunds(fake, home):
-    # Written after request_id but before scope existed: charge unknown.
-    import datetime as dt
-    ts = dt.datetime.now(dt.timezone.utc).isoformat()
-    (home / "audit.jsonl").write_text(json.dumps(
-        {"ts": ts, "action": "refund.create", "mode": "test", "method": "POST",
-         "path": "/v1/refunds", "request_id": "abc", "audit_key": "K1", "idempotency_key": "K1",
-         "amount": 300, "currency": "usd", "ok": False, "outcome": "unknown"}) + "\n")
-    fake.queue({"id": "ch_9", "amount": 1000, "amount_refunded": 0, "currency": "usd"})
-    r = run("refund", "create", "--charge", "ch_9", "--amount", "1.00", "--yes")
-    assert r.exit_code == 1 and "K1" in r.output
-    assert not [c for c in fake.calls if c[0] == "POST"]
-
-
 def test_refund_headroom_uses_captured_amount(fake, home):
     (home / "config.json").write_text(json.dumps({"max_refund": {"usd": 600}}))
     # Authorized 1000, captured 600: a full refund is 6.00, inside max_refund.
@@ -897,28 +722,6 @@ def test_refund_headroom_uses_captured_amount(fake, home):
     r = run("refund", "create", "--charge", "ch_1", "--yes")
     assert r.exit_code == 0, r.output
     assert stripe_cli.AuditLog(home / "audit.jsonl").read()[-1]["amount"] == 600
-
-
-def test_failed_row_for_other_request_keeps_reservation(tmp_path):
-    log = AuditLog(tmp_path / "a.jsonl")
-    base = {"action": "refund.create", "mode": "live", "currency": "usd", "idempotency_key": "K"}
-    log.append({**base, "request_id": "r1", "amount": 500, "ok": False, "outcome": "unknown"})
-    log.append({**base, "request_id": "r2", "amount": 200, "ok": False, "outcome": "failed"})
-    assert log.refunded_today("usd", "live") == 500
-
-
-def test_explicit_key_replay_of_success_not_counted_twice(fake, home):
-    (home / "config.json").write_text(json.dumps({"daily_refund_cap": {"usd": 300}}))
-    params = {"charge": "ch_1", "amount": 300}
-    stripe_cli.AuditLog(home / "audit.jsonl").append({
-        "action": "refund.create", "mode": "test", "currency": "usd", "amount": 300,
-        "idempotency_key": "K", "ok": True, "id": "re_1",
-        "request_id": stripe_cli.request_id("POST", "/v1/refunds", params)})
-    fake.queue({"id": "ch_1", "amount": 1000, "amount_refunded": 300, "currency": "usd"},
-               {"id": "re_1", "amount": 300, "currency": "usd"})
-    r = run("refund", "create", "--charge", "ch_1", "--amount", "3.00", "--idempotency-key", "K", "--yes")
-    assert r.exit_code == 0, r.output
-    assert stripe_cli.AuditLog(home / "audit.jsonl").refunded_today("usd", "test") == 300
 
 
 def test_2xx_without_json_is_unknown_not_ok(fake, home):
@@ -933,3 +736,55 @@ def test_reply_without_id_is_unknown(fake, home):
     fake.queue({})
     assert run("product", "create", "--name", "Pro", "--yes").exit_code == 1
     assert stripe_cli.AuditLog(home / "audit.jsonl").read()[-1]["outcome"] == "unknown"
+
+
+# ── one rule: an open attempt blocks every write in its mode ─────────
+
+
+def _time_out(fake, *args):
+    fake.queue(StripeError("timed out", status=0))
+    assert run(*args, "--yes").exit_code == 1
+    return stripe_cli.AuditLog(stripe_cli._home() / "audit.jsonl").read()[-1]["audit_key"]
+
+
+def test_retry_after_timeout_refused_until_resolved(fake, home):
+    fake.queue({"id": "ch_1", "amount": 1000, "amount_refunded": 0, "currency": "usd"})
+    key = _time_out(fake, "refund", "create", "--charge", "ch_1", "--amount", "3.00")
+    fake.queue({"id": "ch_1", "amount": 1000, "amount_refunded": 0, "currency": "usd"})
+    r = run("refund", "create", "--charge", "ch_1", "--amount", "3.00", "--yes")
+    assert r.exit_code == 1 and f"audit resolve --key {key}" in r.output
+    assert len([c for c in fake.calls if c[0] == "POST"]) == 1
+    assert run("audit", "resolve", "--key", key, "--outcome", "failed").exit_code == 0
+    fake.queue({"id": "ch_1", "amount": 1000, "amount_refunded": 0, "currency": "usd"},
+               {"id": "re_2", "amount": 300, "currency": "usd"})
+    assert run("refund", "create", "--charge", "ch_1", "--amount", "3.00", "--yes").exit_code == 0
+    assert fake.calls[-1][3] not in (None, key)
+
+
+def test_open_product_create_blocks_refund_and_delete(fake, home):
+    key = _time_out(fake, "product", "create", "--name", "Pro")
+    fake.queue({"id": "ch_1", "amount": 1000, "amount_refunded": 0, "currency": "usd"})
+    r = run("refund", "create", "--charge", "ch_1", "--yes")
+    assert r.exit_code == 1 and key in r.output
+    r = run("subscription", "cancel", "sub_1", "--yes")
+    assert r.exit_code == 1 and key in r.output
+    assert [c[0] for c in fake.calls] == ["POST", "GET"]
+
+
+def test_open_test_attempt_does_not_block_live(fake, home, monkeypatch):
+    _time_out(fake, "product", "create", "--name", "Pro")
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_live_x")
+    fake.queue({"id": "prod_2"})
+    r = CliRunner().invoke(stripe_cli.cli, ["--json", "--live", "product", "create", "--name", "B", "--yes"])
+    assert r.exit_code == 0, r.output
+
+
+def test_keyless_open_row_blocks_until_resolved_as_row_n(fake, home):
+    (home / "audit.jsonl").write_text(json.dumps(
+        {"ts": "2026-01-01T00:00:00+00:00", "action": "refund.create", "mode": "test",
+         "amount": 300, "currency": "usd", "ok": False, "error": "timed out"}) + "\n")
+    r = run("product", "create", "--name", "Pro", "--yes")
+    assert r.exit_code == 1 and "row-0" in r.output and fake.calls == []
+    assert run("audit", "resolve", "--key", "row-0", "--outcome", "failed").exit_code == 0
+    fake.queue({"id": "prod_1"})
+    assert run("product", "create", "--name", "Pro", "--yes").exit_code == 0

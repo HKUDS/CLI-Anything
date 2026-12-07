@@ -6,8 +6,8 @@
 - Every executed write lands in an append-only JSONL audit log.
 - spend_lock() serializes cap check + API call + audit write, so two
   commands running at once can't both pass the daily cap.
-- Which idempotency key a write sends, and what counts against the daily
-  cap, is decided in core/attempts.py from the audit log.
+- Whether a write may be sent, its key, and what counts against the daily
+  cap come from core/attempts.py, read from the audit log.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from cli_anything.stripe.core import attempts as att
-from cli_anything.stripe.core.attempts import KEY_TTL_HOURS, new_key  # noqa: F401  (re-export)
+from cli_anything.stripe.core.attempts import new_key  # noqa: F401  (re-export)
 from cli_anything.stripe.core.money import format_minor
 
 CONFIG_HINT = "~/.cli-anything-stripe/config.json"
@@ -120,13 +120,13 @@ class AuditLog:
     def attempts(self) -> list:
         return att.load(self.read())
 
-    def refunded_today(self, currency: str, mode: str, exclude_key: str | None = None) -> int:
+    def refunded_today(self, currency: str, mode: str) -> int:
         """Today's refunds for the cap. Rules in attempts.refund_total."""
-        return att.refund_total(self.attempts(), currency, mode, _today(), exclude_key)
+        return att.refund_total(self.attempts(), currency, mode, _today())
 
 
 def request_id(method: str, path: str, params: dict) -> str:
-    """Day-free hash of a request. Links retries of the same write."""
+    """Hash of a request, logged so audit rows can be matched to commands."""
     payload = json.dumps([method.upper(), path, params], sort_keys=True, default=str)
     return hashlib.sha256(payload.encode()).hexdigest()[:32]
 

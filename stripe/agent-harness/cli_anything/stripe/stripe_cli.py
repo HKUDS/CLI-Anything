@@ -124,10 +124,10 @@ def _write(st: dict, action: str, method: str, path: str, params: dict, *,
         )
     if decision is not None:  # refund_create decided under its own spend lock
         return _send(client, action, mode, method, path, params, extra, decision)
-    # Decide and send under one lock: a parallel run of the same write sees
-    # our pending row and replays its key instead of picking a new one.
+    # Decide and send under one lock: a parallel write sees our pending row
+    # and is refused instead of racing it.
     with spend_lock(_home() / "spend.lock"):
-        d = _decide(method, path, params, mode)
+        d = _decide(method, mode)
         return _send(client, action, mode, method, path, params, extra, d)
 
 
@@ -136,8 +136,7 @@ def _send(client, action: str, mode: str, method: str, path: str, params: dict,
     """Log pending, call Stripe, log the outcome. Every write goes through here."""
     entry = {"action": action, "mode": mode, "method": method, "path": path,
              "idempotency_key": d.key, "audit_key": d.audit_key,
-             "request_id": request_id(method, path, params),
-             "scope": request_id(method, path, params), **extra}  # refunds pass their charge
+             "request_id": request_id(method, path, params), **extra}
     # Log before sending. If the audit log can't be written, nothing goes to
     # Stripe: no unrecorded write, and money caps can't be bypassed.
     _audit().append({**entry, "ok": False, "outcome": "pending"})
@@ -155,8 +154,7 @@ def _send(client, action: str, mode: str, method: str, path: str, params: dict,
         raise
     done = {**entry, "ok": True, "id": result.get("id")}
     if isinstance(result.get("amount"), int) and "amount" in extra:
-        # A replayed POST returns the original object. Log what Stripe did.
-        done["amount"] = result["amount"]
+        done["amount"] = result["amount"]  # log what Stripe did
     _audit().append(done)
     return result
 
@@ -170,11 +168,9 @@ def _refundable(charge: dict) -> int:
     return captured - (charge.get("amount_refunded") or 0)
 
 
-def _decide(method: str, path: str, params: dict, mode: str,
-            explicit: str | None = None, scope: str | None = None) -> att.Decision:
-    """Key for this write, from the attempt model. Refused → GuardError."""
-    d = att.decide(_audit().attempts(), request_id(method, path, params), mode, method,
-                   explicit=explicit, scope=scope, path=path)
+def _decide(method: str, mode: str) -> att.Decision:
+    """Key for this write, from the audit log. Refused → GuardError."""
+    d = att.decide(_audit().attempts(), mode, method)
     if not d.send:
         raise GuardError(d.reason)
     return d
@@ -462,13 +458,11 @@ def refund():
 @click.option("--charge")
 @click.option("--amount", help="Partial refund, human amount. Omit for full refund.")
 @click.option("--reason", type=click.Choice(["duplicate", "fraudulent", "requested_by_customer"]))
-@click.option("--idempotency-key", "idem_key",
-              help="Set the Idempotency-Key yourself. Normally not needed: a retry after an error reuses the open attempt's key.")
 @dry_run_opt
 @yes_opt
 @click.pass_obj
 @handle_error
-def refund_create(st, payment_intent, charge, amount, reason, idem_key, dry_run, yes):
+def refund_create(st, payment_intent, charge, amount, reason, dry_run, yes):
     """Refund money to a customer. Needs --yes. Checks caps in config.json."""
     if bool(payment_intent) == bool(charge):
         raise ValueError("Pass exactly one of --payment-intent or --charge.")
@@ -478,17 +472,13 @@ def refund_create(st, payment_intent, charge, amount, reason, idem_key, dry_run,
                              {"expand": ["latest_charge"]})
         charge_obj = src.get("latest_charge")
         if isinstance(charge_obj, dict):
-            # Refunds live on the charge.
-            refundable = _refundable(charge_obj)
-            scope = f"charge:{charge_obj.get('id') or payment_intent}"
+            refundable = _refundable(charge_obj)  # refunds live on the charge
         else:
             refundable = src.get("amount_received") or 0
-            scope = f"charge:{charge_obj}" if charge_obj else f"payment_intent:{payment_intent}"
         params = {"payment_intent": payment_intent}
     else:
         src = client.request("GET", f"/v1/charges/{charge}")
         refundable = _refundable(src)
-        scope = f"charge:{charge}"
         params = {"charge": charge}
     currency = src["currency"].lower()
     minor = to_minor(amount, currency) if amount else refundable
@@ -500,16 +490,13 @@ def refund_create(st, payment_intent, charge, amount, reason, idem_key, dry_run,
     cfg = GuardConfig.load(_home() / "config.json")
     # Lock so a parallel refund can't read the same daily total before ours is logged.
     with spend_lock(_home() / "spend.lock"):
-        # Scope = the charge: an unresolved refund of it blocks any other
-        # refund of it, even with another --amount or --reason.
-        d = _decide("POST", "/v1/refunds", params, mode, explicit=idem_key, scope=scope)
-        # A replay of an earlier attempt: don't count its amount twice.
-        spent = _audit().refunded_today(currency, mode, exclude_key=d.key)
+        d = _decide("POST", mode)
+        spent = _audit().refunded_today(currency, mode)
         check_refund(cfg, mode, minor, currency, spent)
         res = _write(st, "refund.create", "POST", "/v1/refunds", params,
                      dry_run=dry_run, yes=yes, needs_yes=True, mode=mode, client=client,
                      decision=d,
-                     extra={"amount": minor, "currency": currency, "scope": scope,
+                     extra={"amount": minor, "currency": currency,
                             "amount_display": format_minor(minor, currency)})
     if res is not None:
         _out(st, res, f"Refunded {format_minor(res.get('amount', minor), currency)} ({res['id']})")
@@ -601,7 +588,7 @@ def audit_resolve(st, key, outcome, object_id):
         keep = {k: last[k] for k in ("action", "mode", "method", "path", "idempotency_key", "audit_key",
                                      "request_id", "amount", "currency", "amount_display")
                 if k in last}
-        # Carry the key it settles, also for a legacy row (key "row-N"), so load()
+        # Carry the key it settles (also "row-N" for a keyless row), so load()
         # puts this row into the same attempt.
         row = {**keep, "audit_key": a.key, "ok": outcome == "ok", "resolved_by": "user"}
         if outcome == "ok":

@@ -13,15 +13,8 @@ Other harnesses edit files. Undo exists. This one moves money. A wrong refund ca
 1. `--dry-run` → print method, path, params, mode. Send nothing. Works without a key, except `refund create`: it reads the payment first (GET) to know currency and refundable amount, so it needs a key.
 2. Live key without `--live` → refuse before any network call.
 3. `refund create`, `subscription cancel` → need `--yes`. In live mode every write needs `--yes`.
-4. POST → `Idempotency-Key`, picked by `decide()` in `core/attempts.py`. It groups audit rows into attempts (one per key + request). An attempt is `pending` or `unknown` (open: Stripe may have done it), `ok`, or `failed` (4xx: nothing happened). One rule for every write, money or not: never send a POST that could repeat an open attempt, unless it replays that attempt's own key while Stripe still keeps it (23h, Stripe keeps keys at least 24h).
-   - Scope: each attempt also records what it changes. A refund's scope is its charge (`charge:ch_…`), other writes use their request. An unresolved refund of a charge blocks any other refund of that charge, even with another `--amount` or `--reason`, until `audit resolve`. A row from before request ids (key `row-N`) doesn't name its object: an open one blocks every write to its endpoint until resolved. `audit resolve` writes the key it settles, so it closes `row-N` attempts too. It runs under the same lock as writes, so it can't race a retry in flight. Daily refund cap: an attempt counts on every day it could have refunded, from the day it started to the day it settled (open: every day until settled).
-   - No open attempt → new random key. A new command after a success is a new write.
-   - One open attempt under 23h → reuse its key. Stripe replays it, even after UTC midnight.
-   - Open attempt over 23h, or two open attempts, or an open key also used for another request → refused until you check Stripe and run `audit resolve --key K --outcome ok|failed`.
-   - `refund create --idempotency-key K`: sent as is, never swapped. Refused if K was used for a different request, if another key of the same refund is open, or if K was first used over 23h ago and didn't fail.
-   - Decide and send run under one file lock for every write, so two runs of the same write can't both pick a new key.
-   - `tests/test_attempts.py` runs every combination of earlier attempts (state, age, same request / same charge with other params / legacy row / other charge, key) × key choice (over 14000 cases) and checks these rules hold.
-5. Before any write (POST or DELETE), a `pending` row goes into `~/.cli-anything-stripe/audit.jsonl`. Log not writable → error, nothing sent. After the call, one more row: `ok`, `failed` (4xx) or `unknown` (network error, 5xx). Every row has an `audit_key` (the idempotency key for POST, a local id for DELETE, which Stripe sends no key for). `audit resolve --key` takes either.
+4. One rule for every write, money or not (`decide()` in `core/attempts.py`): each write gets a new random key (POST sends it as `Idempotency-Key`, DELETE takes none) and is sent once. The CLI never retries or replays a write. An attempt is `pending` or `unknown` (open: Stripe may have done it), `ok`, or `failed` (4xx: nothing happened). While any attempt in the same mode (test/live) is open, every write in that mode is refused until you check Stripe and run `audit resolve --key K --outcome ok|failed`. Decide and send run under one file lock, so two writes at once can't both pass. `audit resolve` takes the same lock. `tests/test_attempts.py` checks the rule over every history of up to two earlier attempts.
+5. Before any write (POST or DELETE), a `pending` row goes into `~/.cli-anything-stripe/audit.jsonl`. Log not writable → error, nothing sent. After the call, one more row: `ok`, `failed` (4xx) or `unknown` (network error, 5xx). Every row has an `audit_key` (the idempotency key for POST, a local id for DELETE). A row with no key is its own attempt, `row-N`, and `audit resolve --key row-N` settles it.
 
 Refunds add a cap check (`core/guard.py: check_refund`):
 
@@ -30,11 +23,21 @@ Refunds add a cap check (`core/guard.py: check_refund`):
   {"max_refund": {"usd": 5000}, "daily_refund_cap": {"usd": 20000}}
   ```
 - Live mode + no cap for that currency → refused.
-- Daily total = today's audit rows, grouped by (idempotency key, request). A row for another request that reused the key settles nothing:
-  - `pending` / `unknown` → amount reserved. Stripe may have refunded. A retry that replays that same key doesn't count it twice.
+- Daily total = refunds sent today (UTC, by first audit row), one per key:
+  - `pending` / `unknown` → amount reserved. Stripe may have refunded.
   - later `failed` → reservation dropped.
-  - later `ok` → counts max(Stripe's refund amount, reserved amount), once per refund id.
-  - A crash between the `pending` row and the result keeps the amount reserved for the rest of the day. Fails closed.
+  - later `ok` → counts max(Stripe's refund amount, reserved amount).
+  - A crash between the `pending` row and the result leaves the attempt open: it reserves its amount and blocks all writes until resolved. Fails closed.
+
+## Threat model
+
+The guard protects one person or agent running the CLI against mistakes: a wrong amount, a live key by accident, a retry that refunds twice, a loop that refunds too much in a day. It assumes:
+
+- One `CLI_ANYTHING_STRIPE_HOME` per Stripe account. Switching `STRIPE_API_KEY` to another account in the same mode while a write is open blocks that account too, until resolved.
+- The audit log is only written by this CLI. Hand edits or a deleted log reset the caps.
+- After a timeout a human checks the dashboard. The CLI doesn't look up the outcome itself.
+
+Out of scope on purpose: automatic retries after an unknown outcome, caller-supplied idempotency keys, several machines sharing one cap.
 
 ## Not in scope
 
@@ -53,7 +56,8 @@ stripe/agent-harness/
     stripe_cli.py           Click commands, _write guard flow, REPL
     core/client.py          HTTP, bracket encoding, paging, StripeError
     core/money.py           "9.99" <-> 999, zero/three-decimal currencies
-    core/guard.py           key mode, refund caps, audit log, idempotency key
+    core/guard.py           key mode, refund caps, audit log, spend lock
+    core/attempts.py        audit rows → attempts, the write rule, daily refund total
     core/reports.py         MRR, churn (pure functions)
     utils/repl_skin.py      unmodified plugin copy
     skills/SKILL.md

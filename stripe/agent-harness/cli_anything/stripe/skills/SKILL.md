@@ -24,11 +24,10 @@ export STRIPE_API_KEY=sk_test_...   # or rk_test_... restricted key
 - Live key → command fails unless `--live`. Don't add `--live` on your own. Ask the user.
 - Amounts are human (`--amount 9.99`), not cents. Zero-decimal currencies (JPY, VND, KRW...) take whole numbers.
 - Errors: exit code 1 + `{"error": "...", "type": "..."}` on stdout. `GuardError` = blocked by safety rule. Read the message, don't retry blindly.
-- Write failed with a network error / 5xx / timeout → re-run the exact same command within 23h. It reuses that attempt's idempotency key, so Stripe won't do it twice. After 23h the re-run is refused (any write, not only refunds) until the attempt is settled with `audit resolve`.
+- Write failed with a network error / 5xx / timeout → don't re-run it. Stripe may have done it. Every later write in that mode is refused until the attempt is settled (next rule).
 - Write succeeded → don't re-run it. A re-run is a new write (2nd refund, 2nd product).
-- A timed-out refund keeps counting against `daily_refund_cap` until a retry settles it.
-- Error says `audit resolve --key K`: an earlier write has no known outcome (for a refund: any earlier refund of the same charge, even with another amount). Ask the user to check the Stripe dashboard (e.g. `product list`, `refund list`). Run `audit resolve --key K --outcome ok|failed` only with their answer.
-- Error says `already succeeded`: that `--idempotency-key` was used for a refund over 23h ago. Don't retry with it. Check `refund list`.
+- A timed-out refund counts against `daily_refund_cap` until settled as `failed`.
+- Error says `audit resolve --key K`: an earlier write has no known outcome. Ask the user to check the Stripe dashboard (e.g. `product list`, `refund list`). Run `audit resolve --key K --outcome ok|failed` only with their answer.
 
 ## Commands
 
@@ -55,7 +54,7 @@ cli-anything-stripe --json subscription cancel sub_123 [--at-period-end] --yes
 
 cli-anything-stripe --json invoice list [--customer cus_123] [--status open|paid|...]
 
-cli-anything-stripe --json refund create --payment-intent pi_123 [--amount 5.00] [--reason requested_by_customer] [--idempotency-key KEY] --yes
+cli-anything-stripe --json refund create --payment-intent pi_123 [--amount 5.00] [--reason requested_by_customer] --yes
 cli-anything-stripe --json refund create --charge ch_123 --yes
 cli-anything-stripe --json refund list
 
