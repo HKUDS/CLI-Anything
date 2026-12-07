@@ -697,3 +697,27 @@ def test_unknown_delete_says_check_server_list(monkeypatch, home):
     assert r.exit_code == 1 and "server list" in json.loads(r.output)["error"]
     rows = hetzner_cli.AuditLog(home / "audit.jsonl").read()
     assert rows[-1]["outcome"] == "unknown"
+
+
+def test_password_create_without_password_in_reply_is_an_error(monkeypatch, budget, home):
+    make(monkeypatch, create_routes())  # reply has root_password: None, no --ssh-key
+    r = run(*CREATE, "--yes")
+    out = json.loads(r.output)
+    assert r.exit_code == 1 and "id 9" in out["error"] and "no root password" in out["error"]
+    assert "Reset root password" in out["error"]
+    rows = hetzner_cli.AuditLog(home / "audit.jsonl").read()
+    assert rows[-1]["ok"] is True and rows[-1]["server_id"] == 9  # it exists: logged as created
+
+
+def test_delete_goes_ahead_when_pricing_fails(monkeypatch, home):
+    routes = {("GET", "/servers/7"): {"server": server(7, "old")},
+              ("GET", "/pricing"): hetzner_cli.HetznerError("Hetzner 503", code="unavailable", status=503),
+              ("LIST", "/servers"): [],
+              ("DELETE", "/servers/7"): {"action": {"id": 3, "status": "running"}}}
+    c = make(monkeypatch, routes)
+    r = run("server", "delete", "7", "--yes")
+    out = json.loads(r.output)
+    assert r.exit_code == 0 and out["saves_monthly"] is None and "503" in out["pricing_error"]
+    assert c.writes() == [("DELETE", "/servers/7", None, None)]
+    r = run("server", "delete", "7", "--dry-run")
+    assert r.exit_code == 1 and "503" in json.loads(r.output)["error"]

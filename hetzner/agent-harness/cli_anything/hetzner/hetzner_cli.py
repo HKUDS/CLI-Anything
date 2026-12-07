@@ -409,6 +409,8 @@ def server_create(st, name, type_name, image_name, location_name, ssh_keys, labe
         # The root password is shown once: save it before anything else that
         # can fail (the audit append included), then report every failure.
         pw_file, pw_err = None, None
+        if not ssh_keys and not res.get("root_password"):
+            pw_err = HetznerError("Hetzner sent no root password", code="bad_response")
         try:
             pw_file = save_secret(_home(), name, res["root_password"]) if res.get("root_password") else None
         except OSError as e:
@@ -476,11 +478,17 @@ def server_delete(st, ref, by_id, dry_run, yes):
     """Delete a server by name (REF) or --id. Disk data is gone after this."""
     client = _client()
     srv = _resolve_server(client, ref, by_id)
-    pricing = _currency(client)
-    row = fleet_cost([srv], pricing, _catalog(client))["servers"][0]
-    currency = pricing["currency"]
     summary = {"action": "server.delete", "id": srv["id"], "name": srv["name"],
-               "saves_monthly": _d2(row["monthly_gross"]), "currency": currency}
+               "saves_monthly": None, "currency": None}
+    try:
+        pricing = _currency(client)
+        row = fleet_cost([srv], pricing, _catalog(client))["servers"][0]
+        summary.update(saves_monthly=_d2(row["monthly_gross"]), currency=pricing["currency"])
+    except (RuntimeError, ValueError, KeyError) as e:
+        if dry_run:
+            raise
+        # The savings figure is informational: never let it block stopping a billed server.
+        summary["pricing_error"] = str(e)
     if dry_run:
         _out(st, {"dry_run": True, **summary}, "Dry run. Nothing deleted.")
         return
