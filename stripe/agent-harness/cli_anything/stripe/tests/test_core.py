@@ -875,6 +875,20 @@ def test_audit_resolve_runs_under_spend_lock(fake, home, monkeypatch):
     assert events == ["lock", "append", "unlock"]
 
 
+def test_refund_row_without_scope_blocks_other_refunds(fake, home):
+    # Written after request_id but before scope existed: charge unknown.
+    import datetime as dt
+    ts = dt.datetime.now(dt.timezone.utc).isoformat()
+    (home / "audit.jsonl").write_text(json.dumps(
+        {"ts": ts, "action": "refund.create", "mode": "test", "method": "POST",
+         "path": "/v1/refunds", "request_id": "abc", "audit_key": "K1", "idempotency_key": "K1",
+         "amount": 300, "currency": "usd", "ok": False, "outcome": "unknown"}) + "\n")
+    fake.queue({"id": "ch_9", "amount": 1000, "amount_refunded": 0, "currency": "usd"})
+    r = run("refund", "create", "--charge", "ch_9", "--amount", "1.00", "--yes")
+    assert r.exit_code == 1 and "K1" in r.output
+    assert not [c for c in fake.calls if c[0] == "POST"]
+
+
 def test_refund_headroom_uses_captured_amount(fake, home):
     (home / "config.json").write_text(json.dumps({"max_refund": {"usd": 600}}))
     # Authorized 1000, captured 600: a full refund is 6.00, inside max_refund.

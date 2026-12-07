@@ -80,8 +80,7 @@ def load(rows: list[dict]) -> list[Attempt]:
         if a is None:
             # Rows from before scope existed: their request is their scope.
             a = by[k] = Attempt(key=key, request_id=r.get("request_id"),
-                                scope=r.get("scope") or r.get("request_id")
-                                or legacy_scope(r.get("method"), r.get("path")),
+                                scope=_scope_of(r),
                                 action=r.get("action"),
                                 mode=r.get("mode"), first_ts=r.get("ts", ""), state="pending")
         a.state = _state(r)
@@ -95,6 +94,17 @@ def load(rows: list[dict]) -> list[Attempt]:
 
 def legacy_scope(method: str | None, path: str | None) -> str:
     return f"legacy:{method} {path}"
+
+
+def _scope_of(row: dict) -> str:
+    """Rows written before scope existed: a non-refund write's scope is its
+    request. A refund's scope is its charge, which an old row doesn't name
+    (the request id is a hash), so it gets the endpoint-wide legacy scope."""
+    if row.get("scope"):
+        return row["scope"]
+    if row.get("request_id") and row.get("action") != "refund.create":
+        return row["request_id"]
+    return legacy_scope(row.get("method"), row.get("path"))
 
 
 @dataclass(frozen=True)
