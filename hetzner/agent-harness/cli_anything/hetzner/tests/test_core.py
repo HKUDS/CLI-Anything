@@ -326,7 +326,9 @@ def test_create_dry_run(monkeypatch, budget):
     out = json.loads(run(*CREATE, "--ssh-key", "laptop", "--label", "env=prod", "--dry-run").output)
     assert out["dry_run"] is True
     # cx22 4.51 + new primary IPv4 0.60
-    assert out["monthly_gross"] == "5.11" and out["hourly_gross"] == "0.0070"
+    assert out["monthly_gross"] == "5.11" and out["hourly_gross"] == "0.0080"
+    # Hourly = server type + the primary IPv4 Hetzner creates by default.
+    assert out["server_hourly_gross"] == "0.0070" and out["ipv4_hourly_gross"] == "0.0010"
     assert out["server_monthly_gross"] == "4.51" and out["ipv4_monthly_gross"] == "0.60"
     assert out["currency"] == "EUR"
     assert out["fleet_monthly_now"] == "5.11" and out["fleet_monthly_after"] == "10.22"
@@ -395,6 +397,50 @@ def test_create_success_saves_password_not_stdout(monkeypatch, budget, home):
     assert "s3cret-pw" not in log
     entry = hetzner_cli.AuditLog(home / "audit.jsonl").read()[-1]
     assert entry["action"] == "server.create" and entry["ok"] is True and entry["server_id"] == 9
+
+
+def test_password_saved_even_if_audit_append_fails(monkeypatch, budget, home):
+    routes = create_routes(created={
+        "server": {**server(9, "web-1"), "status": "initializing"},
+        "action": {"id": 1}, "root_password": "s3cret-pw"})
+    make(monkeypatch, routes)
+    real = hetzner_cli.AuditLog.append
+
+    def append(self, row):
+        if row.get("ok"):
+            raise OSError("No space left on device")
+        return real(self, row)
+
+    monkeypatch.setattr(hetzner_cli.AuditLog, "append", append)
+    r = run(*CREATE, "--yes")
+    assert r.exit_code == 1 and "id 9" in r.output and "audit log could not be written" in r.output
+    assert (home / "secrets" / "web-1.root_password").read_text() == "s3cret-pw\n"
+    assert "s3cret-pw" not in r.output
+
+
+def test_fleet_type_without_location_price_uses_catalog(monkeypatch, home):
+    srv = server(7, "old")
+    srv["server_type"] = {**srv["server_type"], "prices": []}
+    c = make(monkeypatch, {("LIST", "/servers"): [srv], ("GET", "/pricing"): PRICING,
+                           ("LIST", "/server_types"): [stype()]})
+    out = json.loads(run("server", "list").output)
+    assert out["data"][0]["monthly_gross"] == "5.11"
+    assert [x for x in c.calls if x[1] == "/server_types"]
+
+
+def test_fleet_with_embedded_prices_skips_catalog(monkeypatch, home):
+    c = make(monkeypatch, {("LIST", "/servers"): [server(7, "old")], ("GET", "/pricing"): PRICING})
+    assert run("server", "list").exit_code == 0
+    assert not [x for x in c.calls if x[1] == "/server_types"]
+
+
+def test_fleet_type_priced_nowhere_is_an_error(monkeypatch, home):
+    srv = server(7, "old")
+    srv["server_type"] = {**srv["server_type"], "prices": []}
+    make(monkeypatch, {("LIST", "/servers"): [srv], ("GET", "/pricing"): PRICING,
+                       ("LIST", "/server_types"): []})
+    r = run("server", "list")
+    assert r.exit_code == 1 and "no price in nbg1" in r.output
 
 
 def test_create_uniqueness_error_hint(monkeypatch, budget, home):

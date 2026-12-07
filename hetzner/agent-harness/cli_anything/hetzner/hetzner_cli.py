@@ -75,6 +75,11 @@ def _currency(client) -> dict:
     return pricing
 
 
+def _catalog(client):
+    """Priced server types by name, fetched only when called."""
+    return lambda: {t["name"]: t for t in client.list_all("/server_types", "server_types")}
+
+
 def _send(entry: dict, call):
     """Log pending, make the call, log ok / failed / unknown. Every write goes
     through here. If the audit log can't be written, nothing is sent."""
@@ -181,7 +186,7 @@ def status(st):
     client = _client()
     servers = client.list_all("/servers", "servers")
     pricing = _currency(client)
-    fleet = fleet_cost(servers, pricing)
+    fleet = fleet_cost(servers, pricing, _catalog(client))
     b = _budget()
     _out(st, {"currency": pricing.get("currency"), "vat_rate": pricing.get("vat_rate"),
               "servers": len(fleet["servers"]),
@@ -300,7 +305,7 @@ def server_list(st, label_selector):
     servers = client.list_all("/servers", "servers",
                               {"label_selector": label_selector} if label_selector else None)
     pricing = _currency(client)
-    rows = [_server_row(r, pricing.get("currency")) for r in fleet_cost(servers, pricing)["servers"]]
+    rows = [_server_row(r, pricing.get("currency")) for r in fleet_cost(servers, pricing, _catalog(client))["servers"]]
     _out(st, _rows(rows), columns=["id", "name", "status", "type", "location", "ipv4", "monthly_gross"])
 
 
@@ -336,9 +341,10 @@ def server_create(st, name, type_name, image_name, location_name, ssh_keys, labe
         servers = client.list_all("/servers", "servers")
         pricing = _currency(client)
         currency = pricing["currency"]
-        fleet = fleet_cost(servers, pricing)
+        fleet = fleet_cost(servers, pricing, _catalog(client))
         # No public_net in the body -> Hetzner creates and bills a new primary IPv4.
-        ipv4 = ipv4_price(pricing, location_name)["monthly_gross"]
+        ip = ipv4_price(pricing, location_name)
+        ipv4, ipv4_hourly = ip["monthly_gross"], ip["hourly_gross"]
         now, new = fleet["total_monthly_gross"], price["monthly_gross"] + ipv4
 
         body = {"name": name, "server_type": type_name, "image": image_name, "location": location_name}
@@ -349,7 +355,9 @@ def server_create(st, name, type_name, image_name, location_name, ssh_keys, labe
         budget = _budget()
         summary = {"action": "server.create", "name": name, "currency": currency,
                    "monthly_gross": _d2(new), "server_monthly_gross": _d2(price["monthly_gross"]),
-                   "ipv4_monthly_gross": _d2(ipv4), "hourly_gross": _d4(price["hourly_gross"]),
+                   "ipv4_monthly_gross": _d2(ipv4), "hourly_gross": _d4(price["hourly_gross"] + ipv4_hourly),
+                   "server_hourly_gross": _d4(price["hourly_gross"]),
+                   "ipv4_hourly_gross": _d4(ipv4_hourly),
                    "fleet_monthly_now": _d2(now), "fleet_monthly_after": _d2(now + new),
                    "monthly_budget": _d2(budget.monthly_budget), "body": body}
 
@@ -395,14 +403,30 @@ def server_create(st, name, type_name, image_name, location_name, ssh_keys, labe
                                    code=e.code, status=e.status) from e
             raise
         srv = res["server"]
-        _audit().append({**entry, "ok": True, "server_id": srv["id"]})
-    try:
-        pw_file = save_secret(_home(), name, res["root_password"]) if res.get("root_password") else None
-    except OSError as e:
+        # The root password is shown once: save it before anything else that
+        # can fail (the audit append included), then report every failure.
+        pw_file, pw_err = None, None
+        try:
+            pw_file = save_secret(_home(), name, res["root_password"]) if res.get("root_password") else None
+        except OSError as e:
+            pw_err = e
+        try:
+            _audit().append({**entry, "ok": True, "server_id": srv["id"]})
+            audit_err = None
+        except OSError as e:
+            audit_err = e
+    if pw_err:
         raise HetznerError(
-            f"Server {name} (id {srv.get('id')}) was created and is billing, but its root password "
-            f"could not be saved: {e}. Reset it in the Hetzner Console (Rescue > Reset root password) "
-            f"or delete it with `server delete --id {srv.get('id')} --yes`.") from e
+            f"Server {name} (id {srv['id']}) was created and is billing, but its root password "
+            f"could not be saved: {pw_err}. Reset it in the Hetzner Console (Rescue > Reset root password) "
+            f"or delete it with `server delete --id {srv['id']} --yes`."
+            + (f" The audit log could not be written either: {audit_err}." if audit_err else "")) from pw_err
+    if audit_err:
+        raise HetznerError(
+            f"Server {name} (id {srv['id']}) was created and is billing"
+            + (f", root password saved to {pw_file}" if pw_file else "")
+            + f", but the audit log could not be written: {audit_err}. Its pending row stays open: "
+            "fix the log, then check `server list`.") from audit_err
     _out(st, {"id": srv.get("id"), "name": srv.get("name"), "status": srv.get("status"),
               "ipv4": (((srv.get("public_net") or {}).get("ipv4")) or {}).get("ip"),
               "monthly_gross": _d2(new), "currency": currency,
@@ -450,7 +474,7 @@ def server_delete(st, ref, by_id, dry_run, yes):
     client = _client()
     srv = _resolve_server(client, ref, by_id)
     pricing = _currency(client)
-    row = fleet_cost([srv], pricing)["servers"][0]
+    row = fleet_cost([srv], pricing, _catalog(client))["servers"][0]
     currency = pricing["currency"]
     summary = {"action": "server.delete", "id": srv["id"], "name": srv["name"],
                "saves_monthly": _d2(row["monthly_gross"]), "currency": currency}
@@ -483,7 +507,7 @@ def report_cost(st):
     client = _client()
     servers = client.list_all("/servers", "servers")
     pricing = _currency(client)
-    fleet = fleet_cost(servers, pricing)
+    fleet = fleet_cost(servers, pricing, _catalog(client))
     budget = _budget()
     left = None if budget.monthly_budget is None else budget.monthly_budget - fleet["total_monthly_gross"]
     _out(st, {

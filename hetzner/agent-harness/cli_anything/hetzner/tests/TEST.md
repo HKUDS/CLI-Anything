@@ -4,7 +4,7 @@
 
 | File | Count | Needs |
 |---|---|---|
-| `test_core.py` | 53 | nothing. Fake HTTP session, route-based fake client, Click `CliRunner` |
+| `test_core.py` | 57 | nothing. Fake HTTP session, route-based fake client, Click `CliRunner` |
 | `test_full_e2e.py` `TestCLISubprocess` | 3 | installed `cli-anything-hetzner` |
 | `test_full_e2e.py` `TestReadOnly` | 4 | `HCLOUD_TOKEN`. Read-only real API |
 | `test_full_e2e.py` `TestSpend` | 1 | `HCLOUD_TOKEN` + `CLI_ANYTHING_HETZNER_E2E_SPEND=1`. Real server, about 0.01 EUR |
@@ -12,9 +12,9 @@
 ### Unit coverage
 
 - `client`: auth header, GET params vs POST json, empty body (204 only; a 2xx without JSON is `bad_response`), error code/status/details, non-JSON error, network error, `next_page` paging, token env.
-- `pricing`: 2/4 dp formatting, per-location price, missing location lists alternatives, fleet totals gross + net, per-server rows.
+- `pricing`: fleet type without a price for its location uses the `/server_types` catalog (fetched only then), priced nowhere → error, 2/4 dp formatting, per-location price, missing location lists alternatives, fleet totals gross + net, per-server rows.
 - `guard`: budget load, create refused without budget, per-server cap, `--max-monthly`, fleet overflow, audit log, secret file 0600 in 0700 dir, path traversal in name refused.
-- `hetzner_cli`: every write logs pending + outcome (failed on 409, unknown on network / 5xx / bad reply / no server id, with a "check server list" hint), fleet read + budget + POST under one lock, /pricing without currency refused, missing token, create without budget, dry run (price, fleet before/after, body with ssh keys + labels, type lookup by name), dry run without budget shows `blocked_by` and exits 0, needs `--yes`, fleet budget overflow, `--max-monthly`, unknown type, deprecated type, bad label, success (password to file, not stdout, not audit), uniqueness error hint + audit, delete by name dry run, delete needs `--yes` then deletes, unknown name, server-type list sorted + deprecated/location filters, server list label selector, report cost (budget left, off but billed), status, location/image/ssh-key lists, audit list.
+- `hetzner_cli`: root password saved even when the success audit row can't be written, hourly quote includes the primary IPv4, every write logs pending + outcome (failed on 409, unknown on network / 5xx / bad reply / no server id, with a "check server list" hint), fleet read + budget + POST under one lock, /pricing without currency refused, missing token, create without budget, dry run (price, fleet before/after, body with ssh keys + labels, type lookup by name), dry run without budget shows `blocked_by` and exits 0, needs `--yes`, fleet budget overflow, `--max-monthly`, unknown type, deprecated type, bad label, success (password to file, not stdout, not audit), uniqueness error hint + audit, delete by name dry run, delete needs `--yes` then deletes, unknown name, server-type list sorted + deprecated/location filters, server list label selector, report cost (budget left, off but billed), status, location/image/ssh-key lists, audit list.
 
 ### E2E scenarios
 
@@ -57,6 +57,10 @@ cli_anything/hetzner/tests/test_core.py::test_create_unknown_type PASSED
 cli_anything/hetzner/tests/test_core.py::test_create_deprecated_type PASSED
 cli_anything/hetzner/tests/test_core.py::test_create_bad_label PASSED
 cli_anything/hetzner/tests/test_core.py::test_create_success_saves_password_not_stdout PASSED
+cli_anything/hetzner/tests/test_core.py::test_password_saved_even_if_audit_append_fails PASSED
+cli_anything/hetzner/tests/test_core.py::test_fleet_type_without_location_price_uses_catalog PASSED
+cli_anything/hetzner/tests/test_core.py::test_fleet_with_embedded_prices_skips_catalog PASSED
+cli_anything/hetzner/tests/test_core.py::test_fleet_type_priced_nowhere_is_an_error PASSED
 cli_anything/hetzner/tests/test_core.py::test_create_uniqueness_error_hint PASSED
 cli_anything/hetzner/tests/test_core.py::test_create_unknown_outcome_logged_and_explained[err0] PASSED
 cli_anything/hetzner/tests/test_core.py::test_create_unknown_outcome_logged_and_explained[err1] PASSED
@@ -88,7 +92,7 @@ cli_anything/hetzner/tests/test_full_e2e.py::TestReadOnly::test_server_types_sor
 cli_anything/hetzner/tests/test_full_e2e.py::TestReadOnly::test_catalog SKIPPED
 cli_anything/hetzner/tests/test_full_e2e.py::TestReadOnly::test_report_cost SKIPPED
 cli_anything/hetzner/tests/test_full_e2e.py::TestSpend::test_create_list_delete SKIPPED
-======================== 56 passed, 5 skipped in 0.72s =========================
+======================== 60 passed, 5 skipped in 0.78s =========================
 ```
 
 Real API runs: commands in [README](../README.md#tests). Results go here once run.

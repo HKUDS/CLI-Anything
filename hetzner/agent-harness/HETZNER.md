@@ -21,13 +21,13 @@ Stripe and Porkbun have test modes. Hetzner doesn't. Every token can spend. So t
 1. Parse labels, `--max-monthly` (fail before network).
 2. `GET /server_types?name=` → type. Unknown or deprecated → refuse.
 3. Price at `--location` (`type_price`). Not sold there → error listing locations that are.
-4. Take `write.lock` (held through step 9, so two creates at once can't both pass the budget). Fleet now = sum of monthly gross of every server (`fleet_cost`). `/pricing` with no currency → error, never a blank.
+4. Take `write.lock` (held through step 9, so two creates at once can't both pass the budget). Fleet now = sum of monthly gross of every server (`fleet_cost`). Each server is priced from the `server_type` inside `GET /servers`. No price there for its location → the `/server_types` catalog (fetched once, only then). Neither → error. `/pricing` with no currency → error, never a blank.
 5. `check_create`: budget missing → refuse. Type > `max_server_monthly` or `--max-monthly` → refuse. Fleet + new > `monthly_budget` → refuse.
 6. `--dry-run` → price, fleet before/after, `allowed`, `blocked_by`. Exit 0 even when blocked, so an agent can still read the price.
 7. No `--yes` → refuse with monthly price. No `--ssh-key` → write probe in `secrets/` first. Can't write → refuse before `POST`. Hetzner shows the root password once.
 8. `pending` audit row, then `POST /servers`. 409 `uniqueness_error` → "earlier retry may have created it, check `server list`". Server names are unique per project, which stands in for idempotency keys (Hetzner has none).
 9. Outcome row. `ok` needs a server id in the reply. `failed` = Hetzner error below 500, nothing created. `unknown` = network error, 5xx, 2xx without JSON or without a server id: it may exist, the error says to check `server list` (a retry with the same name can't create a second one).
-10. `root_password` (only when no `--ssh-key`) → `~/.cli-anything-hetzner/secrets/<name>.root_password`, 0600, dir 0700. Never stdout, never audit. Save still fails → error with the server id, and how to reset the password in the Hetzner Console or delete the server.
+10. Before the success audit row (Hetzner shows the password once, so nothing that can fail runs first): `root_password` (only when no `--ssh-key`) → `~/.cli-anything-hetzner/secrets/<name>.root_password`, 0600, dir 0700. Never stdout, never audit. Save still fails → error with the server id, and how to reset the password in the Hetzner Console or delete the server.
 
 `server delete NAME` or `server delete --id N`. NAME is a name, or an id when no server has that name. Numeric NAME that is one server's name and another's id → refused, pass `--id`. Then `--dry-run` shows monthly saved → `--yes` → `DELETE`. Hetzner delete protection (423 `protected`) passes through as an error. Delete logs `pending` then its outcome, same as create.
 
@@ -35,7 +35,7 @@ The client never reads an unreadable 2xx reply as `{}`: only 204 is an empty suc
 
 ## Money model
 
-Each type has hourly + monthly price per location. Hetzner bills the lower of the two, so monthly = upper bound. `report cost` sums upper bounds.
+Each type has hourly + monthly price per location. Create quotes `hourly_gross` = server type + primary IPv4, with `server_hourly_gross` and `ipv4_hourly_gross` beside it. Hetzner bills the lower of the two, so monthly = upper bound. `report cost` sums upper bounds.
 
 A public IPv4 is a separate Primary IP with its own monthly price (`/pricing` → `primary_ips`, type `ipv4`, per location). `create` sends no `public_net`, so Hetzner makes a new IPv4 → its price is added to the new server's cost before the budget check. Fleet totals add the IPv4 price for every server with one attached. No IPv4 price for a location → error, not zero. Unattached primary IPs are not counted yet.
 
