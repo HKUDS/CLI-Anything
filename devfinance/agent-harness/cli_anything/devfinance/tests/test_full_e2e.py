@@ -166,7 +166,7 @@ class TestFakeSiblings:
         assert ok(["report", "runway"])["status"] == "profitable"
 
         unused = ok(["find", "unused"])
-        assert [x["item"] for x in unused["data"]] == ["server:old"]
+        assert [x["item"] for x in unused["data"]] == ["server:2"]
 
         plan = ok(["ledger", "sync", "--firefly-account", "7", "--currency", "EUR", "--dry-run"])
         assert len(plan["create"]) == 2 and plan["currency_ok"] is True and plan["complete"] is True
@@ -178,7 +178,7 @@ class TestFakeSiblings:
         assert first["created"] == 2 and first["updated"] == 0
         sent = [json.loads(x) for x in ff_log.read_text().splitlines()]
         assert sent[0][:3] == ["--json", "transactions", "create"]
-        assert "hetzner server:web " + month["month"] in sent[0]
+        assert "hetzner server:1 " + month["month"] in sent[0]
 
         # Re-run reads Firefly first: nothing new to write.
         again = ok(["ledger", "sync", "--firefly-account", "7", "--currency", "EUR", "--yes"])

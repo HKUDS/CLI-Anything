@@ -41,7 +41,7 @@ def month_report(lines: list[Line], base: str, fx: dict) -> dict:
     t = totals(lines)
     rev, miss_r = to_base(t["revenue"], base, fx)
     spend, miss_s = to_base(t["spend"], base, fx)
-    missing = sorted(set(miss_r) | set(miss_s))
+    missing = sorted(set(miss_r) | set(miss_s))  # net needs both sides
     by_source: dict = {}
     for src in sorted({x.source for x in lines}):
         st = totals([x for x in lines if x.source == src])
@@ -50,8 +50,8 @@ def month_report(lines: list[Line], base: str, fx: dict) -> dict:
         "base_currency": base,
         "revenue": _strs(t["revenue"]),
         "spend": _strs(t["spend"]),
-        "revenue_base": None if missing else fmt(rev, base),
-        "spend_base": None if missing else fmt(spend, base),
+        "revenue_base": None if rev is None else fmt(rev, base),
+        "spend_base": None if spend is None else fmt(spend, base),
         "net_base": None if missing else fmt(rev - spend, base),
         "missing_fx": missing,
         "estimate": any(x.estimate for x in lines),
@@ -68,24 +68,28 @@ def burn(month_snaps: dict, months: int, base: str, fx: dict, expected=()) -> di
     incomplete = {m: sorted(gaps(month_snaps[m], expected)) for m in window
                   if gaps(month_snaps[m], expected)}
     used = [m for m in window if m not in incomplete]
-    revs, spends, missing = [], [], set()
+    revs, spends, miss_r, miss_s = [], [], set(), set()
     for m in used:
         t = totals([Line.from_dict(d) for d in month_snaps[m]["lines"]])
         r, mr = to_base(t["revenue"], base, fx)
         s, ms = to_base(t["spend"], base, fx)
-        missing |= set(mr) | set(ms)
+        miss_r |= set(mr)
+        miss_s |= set(ms)
         revs.append(r)
         spends.append(s)
-    ok = bool(used) and not missing
-    avg = (lambda xs: sum(xs) / len(xs)) if ok else None
+    # Each side needs only its own rates; net needs both.
+    avg_r = sum(revs) / len(revs) if used and not miss_r else None
+    avg_s = sum(spends) / len(spends) if used and not miss_s else None
+    net = avg_r - avg_s if avg_r is not None and avg_s is not None else None
     return {
         "base_currency": base,
         "months_used": used,
         "incomplete_months": incomplete,
-        "avg_revenue_base": fmt(avg(revs), base) if ok else None,
-        "avg_spend_base": fmt(avg(spends), base) if ok else None,
-        "avg_net_base": fmt(avg(revs) - avg(spends), base) if ok else None,
-        "missing_fx": sorted(missing),
+        "avg_revenue_base": None if avg_r is None else fmt(avg_r, base),
+        "avg_spend_base": None if avg_s is None else fmt(avg_s, base),
+        "avg_net_base": None if net is None else fmt(net, base),
+        "avg_net_exact": None if net is None else str(net),  # runway uses this, not the rounded one
+        "missing_fx": sorted(miss_r | miss_s),
     }
 
 

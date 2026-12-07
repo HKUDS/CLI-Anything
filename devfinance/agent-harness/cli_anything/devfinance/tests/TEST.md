@@ -4,7 +4,7 @@
 
 | File | Count | Needs |
 |---|---|---|
-| `test_core.py` | 78 | nothing. Fake `run` callable, Click `CliRunner`, tmp home |
+| `test_core.py` | 83 | nothing. Fake `run` callable, Click `CliRunner`, tmp home |
 | `test_full_e2e.py` `TestCLISubprocess` | 4 | installed `cli-anything-devfinance`, no siblings on PATH |
 | `test_full_e2e.py` `TestFakeSiblings` | 1 | nothing. Test writes fake sibling executables |
 | `test_full_e2e.py` `TestLive` | 1 | real sibling CLIs + their keys + `CLI_ANYTHING_DEVFINANCE_LIVE=1` |
@@ -17,8 +17,8 @@
 - `ledger`: plan over every combination of in-snapshot × booked 0/1/2 × same/other amount × our tag: create only when not booked, update only a single booking with another amount, conflicts and orphans never written, no line dropped from the plan.
 - `runner`: missing exe → pip line (+ PR number and README pointer for unmerged sources), `--json` passed + absolute path + timeout + no shell, JSON `error` used, stderr fallback, bad JSON, timeout, can't start (OSError) → `SourceError`.
 - `sources`: every field each adapter reads, missing / null / wrong type → that source `failed` naming the field, others still `ok` (18 cases), Stripe MRR per currency, Hetzner per server + off-but-billed, Porkbun renewal / 12 + unknown price → partial, not $0 + 60-day window (auto-renew on only).
-- `config`: defaults, load + upper-casing + Decimal, unknown source refused.
-- `reports`: `to_base` with and without rates, month report with fx, missing fx → null, burn over last N months, runway burning + profitable, empty burn, months with source errors left out of burn.
+- `config`: defaults, load + upper-casing + Decimal, unknown source refused, fx rate 0 or negative refused.
+- `reports`: `to_base` with and without rates, month report with fx, missing fx → null, burn over last N months, runway burning + profitable, empty burn, months with source errors left out of burn. One side missing fx keeps the other side's subtotal (month and burn), net stays null. Runway uses the unrounded net: a burn under a cent is still burning. Hetzner lines keyed by server id: a rename keeps the ledger description.
 - `snapshots`: per-source status saved, file name from UTC time, sorted load, latest per month wins.
 - `devfinance_cli`: sources installed flags, pull keeps per-source errors, `--source` filter marks the other enabled sources not pulled, repeated source fetched once, month pulled before a source was enabled left out of burn + month incomplete, partial source keeps priced lines + month incomplete, all fail → exit 1 + no file, report before pull, report month, runway needs cash, runway burning, runway missing fx, burn, find unused with one source down, runway `incomplete` when a spend source failed, month `complete: false`, ledger (in-memory fake Firefly): dry run writes nothing + needs `--yes`, currency filter, account currency mismatch refused, partial snapshot refused then `--allow-partial`, `--yes` exact create args, re-run with the local log deleted → all unchanged, changed estimate → `transactions update` of that id, double booking + orphan listed and untouched, every list page read, duplicate counted + failure exit 1 + audit, unreadable list → error and no writes, Firefly not configured, ISK/UGX x100, audit list.
 
@@ -30,7 +30,7 @@
 
 ## Part 2: results
 
-macOS, Python 3.14.3, installed command (`CLI_ANYTHING_FORCE_INSTALLED=1`), no keys.
+macOS, Python 3.12, installed command (`CLI_ANYTHING_FORCE_INSTALLED=1`), no keys.
 
 ```
 cli_anything/devfinance/tests/test_core.py::test_line_roundtrip PASSED
@@ -111,13 +111,18 @@ cli_anything/devfinance/tests/test_core.py::test_report_runway_incomplete PASSED
 cli_anything/devfinance/tests/test_core.py::test_minor_to_decimal_isk_ugx PASSED
 cli_anything/devfinance/tests/test_core.py::test_audit_list PASSED
 cli_anything/devfinance/tests/test_core.py::test_ledger_plan_every_combination PASSED
+cli_anything/devfinance/tests/test_core.py::test_hetzner_rename_keeps_ledger_key PASSED
+cli_anything/devfinance/tests/test_core.py::test_config_rejects_non_positive_fx[0] PASSED
+cli_anything/devfinance/tests/test_core.py::test_config_rejects_non_positive_fx[-1.08] PASSED
+cli_anything/devfinance/tests/test_core.py::test_runway_uses_unrounded_net PASSED
+cli_anything/devfinance/tests/test_core.py::test_one_side_missing_fx_keeps_the_other_subtotal PASSED
 cli_anything/devfinance/tests/test_full_e2e.py::TestCLISubprocess::test_help PASSED
 cli_anything/devfinance/tests/test_full_e2e.py::TestCLISubprocess::test_sources_none_installed PASSED
 cli_anything/devfinance/tests/test_full_e2e.py::TestCLISubprocess::test_report_without_snapshot PASSED
 cli_anything/devfinance/tests/test_full_e2e.py::TestCLISubprocess::test_pull_with_no_siblings PASSED
 cli_anything/devfinance/tests/test_full_e2e.py::TestFakeSiblings::test_full_flow PASSED
 cli_anything/devfinance/tests/test_full_e2e.py::TestLive::test_pull_and_month SKIPPED
-======================== 83 passed, 1 skipped in 2.01s =========================
+======================== 88 passed, 1 skipped in 1.45s =========================
 ```
 
 Live run needs real keys. Not run here.

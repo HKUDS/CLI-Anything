@@ -36,9 +36,13 @@ class Config:
         if bad:
             raise ValueError(f"Unknown source(s) in config: {', '.join(bad)}. Known: {', '.join(KNOWN_SOURCES)}")
         cash = raw.get("cash")
+        fx = {str(k).upper(): Decimal(str(v)) for k, v in (raw.get("fx") or {}).items()}
+        bad_fx = [k for k, v in fx.items() if not v > 0]
+        if bad_fx:
+            raise ValueError(f"fx rates must be > 0. Fix {', '.join(bad_fx)} in config.json.")
         return cls(
             base_currency=str(raw.get("base_currency", "USD")).upper(),
-            fx={str(k).upper(): Decimal(str(v)) for k, v in (raw.get("fx") or {}).items()},
+            fx=fx,
             cash=(Decimal(str(cash["amount"])), str(cash["currency"]).upper()) if cash else None,
             sources=list(dict.fromkeys(sources)),
         )

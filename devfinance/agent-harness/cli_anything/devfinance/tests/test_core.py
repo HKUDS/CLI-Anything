@@ -136,10 +136,10 @@ def test_hetzner_fetch_and_unused():
            "off_but_billed": [{"id": 2, "name": "old", "monthly_gross": "4.51"}]}
     run = fake_run({("cli-anything-hetzner", ("report", "cost")): out})
     lines = hetzner.fetch(run, "2026-12")
-    assert [x.item for x in lines] == ["server:web", "server:old"]
+    assert [x.item for x in lines] == ["server:1", "server:2"]
     assert lines[0].currency == "EUR" and lines[0].amount == Decimal("4.51") and lines[0].kind == "spend"
     assert hetzner.unused(run, today=date(2026, 12, 3)) == [
-        {"source": "hetzner", "item": "server:old", "reason": "powered off, still billed",
+        {"source": "hetzner", "item": "server:2", "name": "old", "reason": "powered off, still billed",
          "monthly": "4.51", "currency": "EUR"}]
 
 
@@ -612,7 +612,7 @@ def test_ledger_sync_creates_then_rerun_is_unchanged_without_local_log(monkeypat
     out = json.loads(sync("--currency", "EUR", "--yes").output)
     assert out["created"] == 2 and out["failed"] == []
     assert ff.writes[0] == ["transactions", "create", "--source-account", "3", "--type", "withdrawal",
-                            "--date", "2026-12-01", "--description", "hetzner server:web 2026-12",
+                            "--date", "2026-12-01", "--description", "hetzner server:1 2026-12",
                             "--amount", "4.51", "--category", "devfinance:hetzner",
                             "--tags", "cli-anything-devfinance,hetzner", "--notes", "estimate"]
     (home / "audit.jsonl").unlink()  # another machine: Firefly itself says what's booked
@@ -773,3 +773,40 @@ def test_ledger_plan_every_combination():
         if accounted != {p["description"] for p in planned}:
             broken.append(("line dropped from the plan", combo))
     assert not broken, broken[:3]
+
+
+# ── codex round: rename, FX sign, rounding, per-side FX ──────────────
+
+
+def test_hetzner_rename_keeps_ledger_key():
+    def out(name):
+        return {"currency": "EUR", "off_but_billed": [],
+                "servers": [{"id": 7, "name": name, "status": "running", "monthly_gross": "4.51"}]}
+    from cli_anything.devfinance.core.ledger import description
+    a = hetzner.fetch(fake_run({("cli-anything-hetzner", ("report", "cost")): out("web")}), "2026-12")
+    b = hetzner.fetch(fake_run({("cli-anything-hetzner", ("report", "cost")): out("web-renamed")}), "2026-12")
+    assert description(a[0]) == description(b[0]) == "hetzner server:7 2026-12"
+
+
+@pytest.mark.parametrize("rate", ["0", "-1.08"])
+def test_config_rejects_non_positive_fx(tmp_path, rate):
+    p = tmp_path / "c.json"
+    p.write_text('{"fx": {"EUR": "%s"}}' % rate)
+    with pytest.raises(ValueError, match="EUR"):
+        Config.load(p)
+
+
+def test_runway_uses_unrounded_net():
+    snaps = {"2026-12": {"lines": [L("x", "spend", "0.003").to_dict()]}}
+    b = burn(snaps, 1, "USD", {})
+    assert b["avg_net_base"] in ("-0.00", "0.00") and Decimal(b["avg_net_exact"]) == Decimal("-0.003")
+    assert runway(Decimal("100"), Decimal(b["avg_net_exact"]))["status"] == "burning"
+
+
+def test_one_side_missing_fx_keeps_the_other_subtotal():
+    lines = [L("stripe", "revenue", "100"), L("hetzner", "spend", "9", "EUR")]
+    r = month_report(lines, "USD", {})
+    assert r["revenue_base"] == "100.00" and r["spend_base"] is None and r["net_base"] is None
+    b = burn({"2026-12": {"lines": [x.to_dict() for x in lines]}}, 1, "USD", {})
+    assert b["avg_revenue_base"] == "100.00" and b["avg_spend_base"] is None
+    assert b["avg_net_base"] is None and b["missing_fx"] == ["EUR"]

@@ -240,8 +240,8 @@ def report_runway(st, months):
            "avg_net_base": b["avg_net_base"], "missing_fx": missing,
            "months": None, "status": None,
            "note": "Estimate from list prices and MRR. Not financial advice."}
-    if not missing and b["avg_net_base"] is not None:
-        out.update(runway(cash_base, Decimal(b["avg_net_base"])))
+    if not missing and b["avg_net_exact"] is not None:
+        out.update(runway(cash_base, Decimal(b["avg_net_exact"])))
     elif not b["months_used"] and b["incomplete_months"]:
         out["status"] = "incomplete"
         out["note"] = ("Every month in range has a failed source. Fix it and re-run pull, "

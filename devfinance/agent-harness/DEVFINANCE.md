@@ -69,11 +69,11 @@ Never converted without a rate you set. Config:
 }
 ```
 
-`fx[EUR] = 1.08` means 1 EUR = 1.08 USD. Totals per currency are always shown. Base-currency totals (`net_base`, runway) are `null` when a rate is missing, and `missing_fx` names the currency. No guessed rate, no FX API call.
+`fx[EUR] = 1.08` means 1 EUR = 1.08 USD. Rates must be > 0, else config load fails. Totals per currency are always shown. A base-currency subtotal is `null` only when its own side has a currency with no rate. `net_base` and runway need both sides. `missing_fx` names the currency. No guessed rate, no FX API call.
 
 ## Runway
 
-`runway months = cash_base / -avg_net_base`, 1 dp. Net ≥ 0 → `status: profitable`, `months: null`. Output carries a note: estimate from list prices, not financial advice.
+`runway months = cash_base / -avg_net`, 1 dp, from the unrounded average (`avg_net_exact`), so a burn under a cent still reads as burning. Net ≥ 0 → `status: profitable`, `months: null`. Output carries a note: estimate from list prices, not financial advice.
 
 ## find unused
 
@@ -88,7 +88,7 @@ Writes one Firefly III withdrawal per spend line of a month:
 
 | Firefly field | Value |
 |---|---|
-| description | `<source> <item> <month>`, e.g. `hetzner server:web 2026-12` |
+| description | `<source> <item> <month>`, e.g. `hetzner server:4711 2026-12`. Hetzner items use the server id, so a rename doesn't book a second withdrawal |
 | amount | line amount, currency's own decimals |
 | date | `<month>-01` |
 | source account | `--firefly-account` |
