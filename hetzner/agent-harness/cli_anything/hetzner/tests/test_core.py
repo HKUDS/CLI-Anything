@@ -745,3 +745,43 @@ def test_delete_goes_ahead_when_pricing_fails(monkeypatch, home):
     assert c.writes() == [("DELETE", "/servers/7", None, None)]
     r = run("server", "delete", "7", "--dry-run")
     assert r.exit_code == 1 and "503" in json.loads(r.output)["error"]
+
+
+def test_password_kept_when_reply_has_no_server_id(monkeypatch, budget, home):
+    make(monkeypatch, create_routes(created={"server": {}, "root_password": "s3cret-pw"}))
+    r = run(*CREATE, "--yes")
+    out = json.loads(r.output)
+    assert r.exit_code == 1 and "server list" in out["error"] and "s3cret-pw" not in r.output
+    assert (home / "secrets" / "web-1.root_password").read_text() == "s3cret-pw\n"
+    rows = hetzner_cli.AuditLog(home / "audit.jsonl").read()
+    assert rows[-1]["outcome"] == "unknown" and "s3cret-pw" not in json.dumps(rows)
+
+
+def test_save_secret_refuses_symlink(tmp_path):
+    (tmp_path / "secrets").mkdir(mode=0o700)
+    target = tmp_path / "elsewhere"
+    target.write_text("")
+    (tmp_path / "secrets" / "web-1.root_password").symlink_to(target)
+    with pytest.raises(OSError):
+        save_secret(tmp_path, "web-1", "hunter2")
+    assert target.read_text() == ""
+
+
+def test_save_secret_tightens_existing_file_before_writing(tmp_path, monkeypatch):
+    (tmp_path / "secrets").mkdir(mode=0o700)
+    old = tmp_path / "secrets" / "web-1.root_password"
+    old.write_text("old\n")
+    os.chmod(old, 0o644)
+    modes = []
+    real_fdopen = os.fdopen
+    monkeypatch.setattr(os, "fdopen", lambda fd, *a, **k: modes.append(
+        stat.S_IMODE(os.fstat(fd).st_mode)) or real_fdopen(fd, *a, **k))
+    save_secret(tmp_path, "web-1", "hunter2")
+    assert modes == [0o600] and old.read_text() == "hunter2\n"
+
+
+@pytest.mark.parametrize("bad", ["NaN", "Infinity", "-1", "0"])
+def test_max_monthly_flag_rejects_non_finite(monkeypatch, budget, bad):
+    c = make(monkeypatch, create_routes())
+    r = run(*CREATE, "--max-monthly", bad, "--yes")
+    assert r.exit_code == 1 and "greater than 0" in json.loads(r.output)["error"] and c.writes() == []

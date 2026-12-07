@@ -153,8 +153,8 @@ def _parse_money(v: str | None) -> Decimal | None:
         d = Decimal(v)
     except InvalidOperation:
         raise ValueError(f"Not a number: {v!r}") from None
-    if d <= 0:
-        raise ValueError(f"Must be greater than 0, got {v!r}")
+    if not d.is_finite() or d <= 0:
+        raise ValueError(f"Must be a number greater than 0, got {v!r}")
     return d
 
 
@@ -388,7 +388,14 @@ def server_create(st, name, type_name, image_name, location_name, ssh_keys, labe
         def create():
             res = client.request("POST", "/servers", body=body)
             if not (res.get("server") or {}).get("id"):
-                raise HetznerError("Hetzner accepted the create but sent no server id.",
+                saved = ""
+                if res.get("root_password"):
+                    # Shown once: keep it even though the reply is broken.
+                    try:
+                        saved = f" Its root password was saved to {save_secret(_home(), name, res['root_password'])}."
+                    except OSError as e:
+                        saved = f" Its root password could not be saved ({e}): reset it in the Hetzner Console."
+                raise HetznerError("Hetzner accepted the create but sent no server id." + saved,
                                    code="bad_response", status=201)
             return res
 
