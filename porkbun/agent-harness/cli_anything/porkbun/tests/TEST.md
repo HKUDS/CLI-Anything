@@ -4,20 +4,20 @@
 
 | File | Count | Needs |
 |---|---|---|
-| `test_core.py` | 60 | nothing. Fake HTTP session, fake client, Click `CliRunner` |
-| `test_attempts.py` | 10 | nothing. Pure functions. One test runs every combination of earlier attempts (over 1900 cases) |
+| `test_core.py` | 61 | nothing. Fake HTTP session, fake client, Click `CliRunner` |
+| `test_attempts.py` | 9 | nothing. Pure functions. One test runs every combination of earlier attempts (over 8500 cases) |
 | `test_full_e2e.py` `TestCLISubprocess` | 4 | installed `cli-anything-porkbun` |
 | `test_full_e2e.py` `TestPublicPricing` | 1 | network. Real public `/pricing/get`, no keys |
 | `test_full_e2e.py` `TestSandbox` | 1 | `PORKBUN_API_KEY=pk1_sb_...` sandbox key. Skipped without it. Live keys never used |
 
 ### Unit coverage
 
-- `core/attempts.py`: rows grouped into attempts (keyless legacy row kept), `decide()` safety rules over every combination of state × age × request × key: no send past a stale open attempt, no second key while one is open, no key reused across requests, no expired key resent, a replay carries the original attempt and cost. Liveness: new key when nothing logged, replay of a fresh open attempt, new order after a success. Spend sum: open reserved, failed dropped, reserved max kept, order id once, replayed key and non-spend actions excluded. Checked by breaking 3 rules on purpose: each one fails the test.
+- `core/attempts.py`: rows grouped into attempts (keyless legacy row kept), `decide()` safety rules over every combination of state × age × request (same / same domain other params / legacy / other domain) × key: no send while another attempt for the same domain is open, no send past a stale open attempt, no second key while one is open, no key reused across requests, no expired key resent, a replay carries the original attempt and cost. Liveness: new key when nothing logged, replay of a fresh open attempt, new order after a success. Spend sum: open reserved, failed dropped, reserved max kept, order id once, replayed key and non-spend actions excluded. Checked by breaking 3 rules on purpose: each one fails the test.
 - `money`: dollars to cents, rejects 3 decimals, zero, negative, junk, empty.
 - `client`: keys in body, `Idempotency-Key` header, no auth for pricing, auth without keys, `status: ERROR` on HTTP 200, HTTP 400 code, non-JSON body, network error → `NETWORK` retryable, env key loading.
 - `guard`: sandbox vs live prefix, `--live` mismatch both ways, config load, live needs both caps, per-order and daily caps, audit spend sum (ok + same mode + register/renew only), idempotency key ignores secrets.
 - `reports`: forecast window, sort by expiry, unknown TLD, auto-renew subtotal.
-- `porkbun_cli`: missing keys JSON, live block before network, status, pricing body + no auth + works without keys, check parsing, register dry run uses server quote and stops, unavailable, premium, quote says would fail, needs `--yes` with cost in message, `--max-price`, success + audit, failure audited, daily cap from audit, live without caps, renew uses renewal price, requote when server cost differs, auto-renew + dry run, auto-renew timeout logged pending + unknown and retry replays key, decide + quote + cap + buy + log under one lock, list paging at 1000, renewals report, audit list.
+- `porkbun_cli`: legacy open row (no request_id) blocks the same domain until `audit resolve --key row-N`, missing keys JSON, live block before network, status, pricing body + no auth + works without keys, check parsing, register dry run uses server quote and stops, unavailable, premium, quote says would fail, needs `--yes` with cost in message, `--max-price`, success + audit, failure audited, daily cap from audit, live without caps, renew uses renewal price, requote when server cost differs, auto-renew + dry run, auto-renew timeout logged pending + unknown and retry replays key, decide + quote + cap + buy + log under one lock, list paging at 1000, renewals report, audit list.
 
 ### E2E scenarios
 
@@ -76,6 +76,7 @@ cli_anything/porkbun/tests/test_core.py::test_live_register_without_caps PASSED
 cli_anything/porkbun/tests/test_core.py::test_renew_uses_renewal_price PASSED
 cli_anything/porkbun/tests/test_core.py::test_auto_renew PASSED
 cli_anything/porkbun/tests/test_core.py::test_auto_renew_logs_pending_and_retry_replays_key PASSED
+cli_anything/porkbun/tests/test_core.py::test_legacy_open_row_blocks_until_resolved PASSED
 cli_anything/porkbun/tests/test_core.py::test_auto_renew_dry_run PASSED
 cli_anything/porkbun/tests/test_core.py::test_domain_list_pages PASSED
 cli_anything/porkbun/tests/test_core.py::test_report_renewals PASSED
@@ -105,7 +106,7 @@ cli_anything/porkbun/tests/test_full_e2e.py::TestCLISubprocess::test_live_key_re
 cli_anything/porkbun/tests/test_full_e2e.py::TestCLISubprocess::test_auto_renew_dry_run_offline PASSED
 cli_anything/porkbun/tests/test_full_e2e.py::TestPublicPricing::test_price_list_com PASSED
 cli_anything/porkbun/tests/test_full_e2e.py::TestSandbox::test_buy_flow SKIPPED
-======================== 74 passed, 1 skipped in 1.90s =========================
+======================== 75 passed, 1 skipped in 1.89s =========================
 ```
 
 Sandbox run: `PORKBUN_API_KEY=pk1_sb_... PORKBUN_SECRET_API_KEY=sk1_sb_... python3 -m pytest cli_anything/porkbun/tests/test_full_e2e.py -v -s`. Results go here once run.

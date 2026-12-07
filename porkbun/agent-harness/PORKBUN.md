@@ -16,13 +16,14 @@ Phase 2 (domains) of [HKUDS/CLI-Anything#791](https://github.com/HKUDS/CLI-Anyth
 
 ## Attempts (`core/attempts.py`)
 
-Audit rows are grouped into attempts (one per idempotency key + request). An attempt is `pending` or `unknown` (open: Porkbun may have done it), `ok`, or `failed`. `decide()` picks the key for every write (register, renew, auto-renew). One rule: never send a call that could repeat an open attempt, unless it replays that attempt's own key while Porkbun still keeps it (23h of its 24h).
+Audit rows are grouped into attempts (one per idempotency key + request). An attempt is `pending` or `unknown` (open: Porkbun may have done it), `ok`, or `failed`. `decide()` picks the key for every write (register, renew, auto-renew). Each attempt has a scope: action + domain (`domain.renew:x.com`). One rule: never send a call while any attempt in the same scope is open, unless it replays that attempt's own key while Porkbun still keeps it (23h of its 24h).
 
 - No open attempt → new random key. Renewing twice on purpose renews twice.
 - One open attempt under 23h → replay it: original cost, original key, no quote, no availability check (the first try may have registered the name). Porkbun replays a stored response only for an identical body.
-- Open attempt over 23h, two open attempts, or an open key also used for another request → refused until you check the account and run `audit resolve --key K --outcome ok|failed`.
+- Open attempt for the same domain with other params (another `--years`, or a row from before request ids, key `row-N`), open attempt over 23h, two open attempts, or an open key also used for another request → refused until you check the account and run `audit resolve --key K --outcome ok|failed`.
+- `audit resolve` writes a row with the key it settles, so it closes legacy `row-N` attempts too.
 - Every write goes through `_send`: `pending` row, call, outcome row. Decide and send run under one file lock, so two runs of the same purchase can't both pick a new key.
-- `tests/test_attempts.py` runs every combination of earlier attempts (state, age, request, key; over 1900 cases) against these rules.
+- `tests/test_attempts.py` runs every combination of earlier attempts (state, age, same request / same domain with other params / legacy row / other domain, key; over 8500 cases) against these rules.
 
 ## Purchase flow (`_purchase` in `porkbun_cli.py`)
 

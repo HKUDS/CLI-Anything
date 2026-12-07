@@ -20,16 +20,20 @@ NOW = datetime(2026, 12, 7, 12, 0, tzinfo=timezone.utc)
 AGES = {"fresh": NOW - timedelta(hours=1), "stale": NOW - timedelta(hours=KEY_TTL_HOURS + 1)}
 STATES = ["pending", "unknown", "ok", "failed"]
 REQ = "req-mine"
+SIB = "req-sibling"   # same domain + action, other params
+LEGACY = None         # row written before request_id existed
+SCOPE = {REQ: "domain.register:x.com", SIB: "domain.register:x.com", LEGACY: "domain.register:x.com",
+         "req-other": "domain.register:y.com"}
 SPEND = {"domain.register", "domain.renew"}
 
 
 def _attempt(key, req, state, age):
-    return Attempt(key=key, request_id=req, action="domain.register", mode="live",
+    return Attempt(key=key, request_id=req, scope=SCOPE[req], action="domain.register", mode="live",
                    first_ts=AGES[age].isoformat(), state=state, amount=1000,
                    object_id=f"o_{key}" if state == "ok" else None)
 
 
-ONE = [(k, r, s, a) for k in ("K1", "K2", "K3") for r in (REQ, "req-other")
+ONE = [(k, r, s, a) for k in ("K1", "K2", "K3") for r in (REQ, SIB, LEGACY, "req-other")
        for s in STATES for a in AGES]
 HISTORIES = [()] + [(x,) for x in ONE] + [(x, y) for x, y in itertools.product(ONE, ONE)
                                           if (x[0], x[1]) != (y[0], y[1])]
@@ -37,14 +41,17 @@ HISTORIES = [()] + [(x,) for x in ONE] + [(x, y) for x, y in itertools.product(O
 
 def _check(history):
     atts = [_attempt(*x) for x in history]
-    d = decide(atts, REQ, "live", now=NOW)
+    d = decide(atts, REQ, "live", now=NOW, scope=SCOPE[REQ])
     mine = [a for a in atts if a.request_id == REQ]
     open_ = [a for a in mine if a.state in OPEN]
+    scope_open = [a for a in atts if a.scope == SCOPE[REQ] and a.state in OPEN]
     if not d.send:
         assert d.reason
         if d.resolve:
-            assert any(a.key == d.resolve and a.state in OPEN for a in mine)
+            assert any(a.key == d.resolve and a.state in OPEN for a in scope_open)
         return d
+    # Nothing else may be unresolved for the same domain, whatever its params.
+    assert all(a.request_id == REQ for a in scope_open), "sent while the same domain is unresolved"
     assert not any(a.expired(NOW) for a in open_), "sent past a stale open attempt"
     assert all(a.key == d.key for a in open_), "new key while an attempt is open"
     used = [a for a in atts if a.key == d.key]
@@ -58,8 +65,8 @@ def _check(history):
 
 
 def test_decide_never_double_buys():
-    """All HISTORIES (over 1900). Failures are listed together, one per broken rule."""
-    assert len(HISTORIES) > 1900
+    """All HISTORIES (over 8500). Failures are listed together, one per broken rule."""
+    assert len(HISTORIES) > 8500
     broken = {}
     for history in HISTORIES:
         try:

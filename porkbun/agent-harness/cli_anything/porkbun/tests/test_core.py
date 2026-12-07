@@ -418,6 +418,21 @@ def test_auto_renew_logs_pending_and_retry_replays_key(fake, home):
     assert fake.calls[-1][3] == key
 
 
+def test_legacy_open_row_blocks_until_resolved(fake, home):
+    # A row from before request_id existed: timed-out auto-renew, ok false, no key.
+    import datetime as dt
+    ts = dt.datetime.now(dt.timezone.utc).isoformat()
+    (home / "audit.jsonl").write_text(json.dumps(
+        {"ts": ts, "action": "domain.auto_renew", "mode": "sandbox", "domain": "x.com",
+         "state": "on", "ok": False, "error": "timed out"}) + "\n")
+    r = run("domain", "auto-renew", "x.com", "on", "--yes")
+    assert r.exit_code == 1 and "before request ids existed" in r.output and fake.calls == []
+    assert run("audit", "resolve", "--key", "row-0", "--outcome", "failed").exit_code == 0
+    fake.queue({"status": "SUCCESS"})
+    assert run("domain", "auto-renew", "x.com", "on", "--yes").exit_code == 0
+    assert len(fake.calls) == 1
+
+
 def test_auto_renew_dry_run(fake):
     out = json.loads(run("domain", "auto-renew", "x.com", "on", "--dry-run").output)
     assert out["dry_run"] is True and fake.calls == []

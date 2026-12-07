@@ -106,11 +106,11 @@ def _yesno(v) -> bool:
     return str(v).lower() in ("yes", "1", "true")
 
 
-def _decide(rid: str, mode: str) -> att.Decision:
+def _decide(rid: str, mode: str, entry: dict) -> att.Decision:
     """Key for this write, from the attempt model. Refused → GuardError.
     Call it under spend_lock, together with _send, so two runs at once can't
     both pick a new key for the same write."""
-    d = att.decide(_audit().attempts(), rid, mode)
+    d = att.decide(_audit().attempts(), rid, mode, scope=att.scope_of(entry))
     if not d.send:
         raise GuardError(d.reason)
     return d
@@ -145,7 +145,7 @@ def _purchase(st, client, mode, action: str, path: str, domain: str, body: dict,
     # One lock over decide → quote → cap → call → log: a parallel run of the
     # same purchase sees our pending row and replays it instead of buying again.
     with spend_lock(_home() / "spend.lock"):
-        d = _decide(rid, mode)
+        d = _decide(rid, mode, {"action": action, "domain": domain})
         if d.replay:
             cost = d.attempt.amount
             summary = {"dry_run": True, "mode": mode, "action": action, "domain": domain,
@@ -384,7 +384,7 @@ def domain_auto_renew(st, name, state, dry_run, yes):
     entry = {"action": "domain.auto_renew", "mode": mode, "domain": name, "state": state,
              "request_id": rid}
     with spend_lock(_home() / "spend.lock"):
-        d = _decide(rid, mode)
+        d = _decide(rid, mode, entry)
         r = _send(entry, d, lambda key: client.call(path, body, idempotency_key=key))
     _out(st, r, f"Auto-renew {state} for {name}")
 
@@ -443,7 +443,9 @@ def audit_resolve(st, key, outcome, order_id):
     last = a.last
     keep = {k: last[k] for k in ("action", "mode", "domain", "cost", "idempotency_key", "request_id")
             if k in last}
-    row = {**keep, "ok": outcome == "ok", "resolved_by": "user"}
+    # Carry the key it settles, also for a legacy row (key "row-N"), so load()
+    # puts this row into the same attempt.
+    row = {**keep, "idempotency_key": a.key, "ok": outcome == "ok", "resolved_by": "user"}
     if outcome == "ok":
         row["order_id"] = order_id or f"manual:{key}"
     else:

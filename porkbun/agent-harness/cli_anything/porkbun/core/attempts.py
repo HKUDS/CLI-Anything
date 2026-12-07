@@ -14,10 +14,14 @@ pending and unknown are "open": the outcome is not known. An attempt whose
 first row is older than KEY_TTL_HOURS is "expired": Porkbun keeps an
 Idempotency-Key response for 24h, so resending it later could be a new order.
 
+Each attempt has a scope: its action and domain ("domain.renew:x.com").
+Retries of one purchase with other params (another --years, or a row written
+before request_id existed) are different requests in the same scope.
+
 decide() is the only place that picks the key for a write. One rule covers
-every write, purchase or not: never send a call that could repeat an attempt
-whose outcome is unknown, unless it replays that attempt's own live key
-(same body, same cost: the replayed attempt is in Decision.attempt).
+every write, purchase or not: never send a call while any attempt in the
+same scope has an unknown outcome, unless it replays that attempt's own live
+key (same body, same cost: the replayed attempt is in Decision.attempt).
 """
 
 from __future__ import annotations
@@ -44,6 +48,7 @@ def _state(row: dict) -> str:
 class Attempt:
     key: str
     request_id: str | None
+    scope: str | None
     action: str | None
     mode: str | None
     first_ts: str
@@ -70,13 +75,21 @@ def load(rows: list[dict]) -> list[Attempt]:
         k = (key, r.get("request_id"))
         a = by.get(k)
         if a is None:
-            a = by[k] = Attempt(key=key, request_id=r.get("request_id"), action=r.get("action"),
+            a = by[k] = Attempt(key=key, request_id=r.get("request_id"), scope=scope_of(r),
+                                action=r.get("action"),
                                 mode=r.get("mode"), first_ts=r.get("ts", ""), state="pending")
         a.state = _state(r)
         a.amount = max(a.amount, int(r.get("cost") or 0))
         a.object_id = r.get("order_id") or a.object_id
         a.last = r
     return list(by.values())
+
+
+def scope_of(row: dict) -> str | None:
+    """What a write changes. Every audit row, old or new, has action + domain."""
+    if row.get("action") and row.get("domain"):
+        return f"{row['action']}:{str(row['domain']).lower()}"
+    return row.get("request_id")
 
 
 @dataclass(frozen=True)
@@ -94,15 +107,27 @@ def _refuse(reason: str, resolve: str | None = None) -> Decision:
 
 
 def decide(attempts: list[Attempt], request_id: str, mode: str,
-           now: datetime | None = None) -> Decision:
+           now: datetime | None = None, scope: str | None = None) -> Decision:
     now = now or datetime.now(timezone.utc)
-    mine = [a for a in attempts if a.request_id == request_id and a.mode == mode]
+    scope = scope or request_id
+    in_scope = [a for a in attempts if a.mode == mode and (a.scope == scope or a.request_id == request_id)]
+    mine = [a for a in in_scope if a.request_id == request_id]
     open_ = [a for a in mine if a.open]
-    stale = [a for a in open_ if a.expired(now)]
+    stale = [a for a in in_scope if a.open and a.expired(now)]
+    sibling = [a for a in in_scope if a.open and a.request_id != request_id]
+    if sibling and not stale:
+        a = sibling[-1]
+        why = ("logged before request ids existed" if a.request_id is None
+               else "with different params")
+        return _refuse(
+            f"An earlier {a.action} for {scope} has no known outcome (key {a.key}, since "
+            f"{a.first_ts}), {why}. Sending this one too could buy twice. Check Porkbun "
+            f"(`domain list` or the account), then run `audit resolve --key {a.key} "
+            "--outcome ok|failed`.", resolve=a.key)
     if stale:
         a = stale[-1]
         return _refuse(
-            f"An earlier {a.action} with the same params has no known outcome since "
+            f"An earlier {a.action} for {scope} has no known outcome since "
             f"{a.first_ts} (key {a.key}), over {KEY_TTL_HOURS}h ago. Porkbun may have dropped "
             "that key, so any retry could do it twice. Check Porkbun (`domain list` or the "
             f"account), then run `audit resolve --key {a.key} --outcome ok|failed`.", resolve=a.key)
