@@ -115,8 +115,11 @@ class TestSpend:
         quote = _json([*args, "--dry-run"], tmp_path)
         assert quote["allowed"] is True
 
-        created = _json([*args, "--yes"], tmp_path)
+        created = None
         try:
+            # Inside the try: if the create fails after Hetzner accepted it,
+            # cleanup still finds the server by its unique name.
+            created = _json([*args, "--yes"], tmp_path)
             assert created["id"] and created["monthly_gross"] == quote["monthly_gross"]
             pw = created["root_password_file"]
             assert pw and oct(os.stat(pw).st_mode & 0o777) == "0o600"
@@ -124,8 +127,12 @@ class TestSpend:
             listed = _json(["server", "list", "--label-selector", "cli-anything-e2e=1"], tmp_path)
             assert created["id"] in [s["id"] for s in listed["data"]]
         finally:
-            gone = _json(["server", "delete", "--id", str(created["id"]), "--yes"], tmp_path)
-            assert gone["id"] == created["id"]
+            ids = [created["id"]] if created else [
+                s["id"] for s in _json(["server", "list", "--label-selector", "cli-anything-e2e=1"],
+                                       tmp_path)["data"] if s["name"] == name]
+            for sid in ids:
+                gone = _json(["server", "delete", "--id", str(sid), "--yes"], tmp_path)
+                assert gone["id"] == sid
         rows = _json(["audit", "list"], tmp_path)["data"]
         # Each write: a pending row before the call, then its outcome row.
         assert [(e["action"], e.get("outcome"), e["ok"]) for e in rows] == [
