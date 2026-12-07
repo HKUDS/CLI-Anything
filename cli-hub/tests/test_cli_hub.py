@@ -294,7 +294,11 @@ def _make_preview_session(tmp_path: Path, *, with_trajectory: bool = False) -> P
     bundle_dir = _make_preview_bundle(tmp_path)
     session_dir = tmp_path / "live-session"
     session_dir.mkdir()
-    (session_dir / "current").symlink_to(bundle_dir, target_is_directory=True)
+    try:
+        (session_dir / "current").symlink_to(bundle_dir, target_is_directory=True)
+    except OSError as exc:
+        # Windows refuses symlinks without Developer Mode or admin rights.
+        pytest.skip(f"directory symlinks unavailable: {exc}")
     session = {
         "protocol_version": "preview-live/v1",
         "software": "shotcut",
@@ -659,7 +663,7 @@ class TestMatrixSkill:
         mock_resolve.side_effect = lambda cli: f"/tmp/{cli['name']}/skills/SKILL.md" if cli["name"] != "blender" else None
 
         rendered = render_matrix_skill_file(SAMPLE_MATRIX_REGISTRY["matrices"][0], installed={"gimp": {}, "audacity": {}})
-        content = Path(rendered).read_text()
+        content = Path(rendered).read_text(encoding="utf-8")
         assert "## Installed CLI Skills" in content
         assert "/tmp/gimp/skills/SKILL.md" in content
         assert "skills/cli-anything-gimp/SKILL.md" in content
@@ -750,7 +754,7 @@ class TestMultiApproachRendering:
         mock_resolve.return_value = None
 
         rendered = render_matrix_skill_file(SAMPLE_MATRIX_REGISTRY["matrices"][0], installed={"gimp": {}})
-        content = Path(rendered).read_text()
+        content = Path(rendered).read_text(encoding="utf-8")
         assert "## Stage Tooling Overview" in content
         assert "## Skill Discovery Commands" not in content
         assert "npx skills search" not in content
@@ -1238,6 +1242,13 @@ class TestScriptStrategy:
 class TestAnalytics:
     """Tests for analytics.py — opt-out, event firing, event names."""
 
+    @pytest.fixture(autouse=True)
+    def _isolated_analytics_dir(self, tmp_path):
+        # Keep id/first-run markers out of the real ~/.cli-hub; patching HOME is
+        # not enough on Windows, and clearing the env leaves no home at all there.
+        with patch("cli_hub.analytics._analytics_dir", return_value=tmp_path / ".cli-hub"):
+            yield
+
     def test_analytics_enabled_by_default(self):
         with patch.dict(os.environ, {}, clear=True):
             assert _is_enabled()
@@ -1437,16 +1448,15 @@ class TestAnalytics:
     @patch("cli_hub.analytics._send_event")
     def test_first_run_sends_event(self, mock_send, tmp_path):
         """First invocation sends cli-hub-installed event."""
-        with patch.dict(os.environ, {"HOME": str(tmp_path)}, clear=False):
-            track_first_run()
-            import time
-            time.sleep(0.2)
-            mock_send.assert_called_once()
-            payload = mock_send.call_args[0][0]
-            assert payload["event"] == "cli-anything-hub-installed"
-            assert payload["properties"]["$current_url"] == "https://clianything.cc/cli-anything-hub/installed"
-            # Marker file should now exist
-            assert (tmp_path / ".cli-hub" / ".first_run_sent").exists()
+        track_first_run()
+        import time
+        time.sleep(0.2)
+        mock_send.assert_called_once()
+        payload = mock_send.call_args[0][0]
+        assert payload["event"] == "cli-anything-hub-installed"
+        assert payload["properties"]["$current_url"] == "https://clianything.cc/cli-anything-hub/installed"
+        # Marker file should now exist
+        assert (tmp_path / ".cli-hub" / ".first_run_sent").exists()
 
     @patch("cli_hub.analytics._send_event")
     def test_first_run_skips_if_marker_exists(self, mock_send, tmp_path):
@@ -1454,11 +1464,10 @@ class TestAnalytics:
         cli_hub_dir = tmp_path / ".cli-hub"
         cli_hub_dir.mkdir()
         (cli_hub_dir / ".first_run_sent").write_text("0.1.0")
-        with patch.dict(os.environ, {"HOME": str(tmp_path)}, clear=False):
-            track_first_run()
-            import time
-            time.sleep(0.2)
-            mock_send.assert_not_called()
+        track_first_run()
+        import time
+        time.sleep(0.2)
+        mock_send.assert_not_called()
 
 
 # ─── CLI tests ─────────────────────────────────────────────────────────
@@ -1584,7 +1593,7 @@ class TestCLI:
         assert "Video Creation & Editing" in result.output
         assert "cli-hub matrix install video-creation" in result.output
         assert "cli-hub-matrix/video-creation/SKILL.md" in result.output
-        assert "Local skill: /tmp/video-creation.SKILL.md" in result.output
+        assert f"Local skill: {Path('/tmp/video-creation.SKILL.md')}" in result.output
         assert "Capabilities:" in result.output
         assert "package.thumbnail" in result.output
         assert "Known Gaps:" in result.output
