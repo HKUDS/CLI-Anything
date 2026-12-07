@@ -36,7 +36,8 @@ def get_api_key() -> str:
 
 
 def encode_params(params: Any, prefix: str = "") -> list[tuple[str, str]]:
-    """Flatten nested dicts/lists into Stripe's bracket form."""
+    """Flatten nested dicts/lists into Stripe's bracket form: objects in a
+    list are indexed (items[0][price]), scalars use empty brackets (expand[])."""
     out: list[tuple[str, str]] = []
     if isinstance(params, dict):
         for k, v in params.items():
@@ -44,7 +45,8 @@ def encode_params(params: Any, prefix: str = "") -> list[tuple[str, str]]:
             out.extend(encode_params(v, key))
     elif isinstance(params, (list, tuple)):
         for i, v in enumerate(params):
-            out.extend(encode_params(v, f"{prefix}[{i}]"))
+            sub = f"{prefix}[{i}]" if isinstance(v, (dict, list, tuple)) else f"{prefix}[]"
+            out.extend(encode_params(v, sub))
     elif params is None:
         pass
     elif isinstance(params, bool):

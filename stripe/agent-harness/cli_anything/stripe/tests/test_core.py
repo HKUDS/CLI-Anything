@@ -97,7 +97,7 @@ def test_request_sends_auth_and_idempotency():
 def test_get_uses_query_params():
     s = FakeSession([FakeResp(200, {"id": "x"})])
     StripeClient("sk_test_x", session=s).request("GET", "/v1/products/x", {"expand": ["a"]})
-    assert s.calls[0][2]["params"] == [("expand[0]", "a")]
+    assert s.calls[0][2]["params"] == [("expand[]", "a")]
     assert "data" not in s.calls[0][2]
 
 
@@ -610,6 +610,22 @@ def test_refund_4xx_audited_as_failed(fake, home):
     e = stripe_cli.AuditLog(home / "audit.jsonl").read()[-1]
     assert e["outcome"] == "failed"
     assert stripe_cli.AuditLog(home / "audit.jsonl").refunded_today("usd", "test") == 0
+
+
+def test_encode_scalar_list_empty_brackets_object_list_indexed():
+    got = encode_params({"expand": ["latest_charge", "customer"],
+                         "line_items": [{"price": "p", "quantity": 1}]})
+    assert got == [("expand[]", "latest_charge"), ("expand[]", "customer"),
+                   ("line_items[0][price]", "p"), ("line_items[0][quantity]", "1")]
+
+
+def test_refund_payment_intent_fetches_unexpanded_charge(fake, home):
+    fake.queue({"id": "pi_1", "amount": 1000, "amount_received": 1000, "currency": "usd",
+                "latest_charge": "ch_1"},
+               {"id": "ch_1", "amount": 1000, "amount_refunded": 600, "currency": "usd"})
+    out = json.loads(run("refund", "create", "--payment-intent", "pi_1", "--dry-run").output)
+    assert out["amount"] == 400
+    assert fake.calls[1][:2] == ("GET", "/v1/charges/ch_1")
 
 
 def test_refund_payment_intent_uses_charge_balance(fake, home):

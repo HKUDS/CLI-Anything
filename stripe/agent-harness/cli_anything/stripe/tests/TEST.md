@@ -4,7 +4,7 @@
 
 | File | Count | Needs |
 |---|---|---|
-| `test_core.py` | 70 | nothing. Fake HTTP session, fake client, Click `CliRunner` |
+| `test_core.py` | 72 | nothing. Fake HTTP session, fake client, Click `CliRunner` |
 | `test_attempts.py` | 13 | nothing. Pure functions. One test runs the write rule over every history of up to two earlier attempts |
 | `test_full_e2e.py` `TestCLISubprocess` | 5 | installed `cli-anything-stripe` (falls back to `python -m`) |
 | `test_full_e2e.py` `TestStripeTestMode` | 4 | `STRIPE_API_KEY=sk_test_...`. Skipped without it. Live keys never used |
@@ -13,10 +13,10 @@
 
 - `core/attempts.py`: `decide()` over every history of up to two earlier attempts (state pending/unknown/ok/failed × mode × action) for POST and DELETE: refused while any attempt in the same mode is open (and names it for `audit resolve`), otherwise a new key never seen before, DELETE sends no key. Daily refund total: open reserved, failed dropped, counted on the day it was sent. Keyless row is its own `row-N` attempt. Checked by breaking 5 rules on purpose (unknown not open, block ignores mode, key reused, open refund not reserved, DELETE sends key): each one fails tests.
 - `core/money.py`: 2/0/3-decimal conversion, rejects extra decimals, zero, negative, junk.
-- `core/client.py`: bracket encoding (nested dict, list, bool, None), auth + idempotency headers, GET query vs POST body, error mapping (status, code, message), network failure → `StripeError` status 0, paging via `starting_after`, `--limit` stops early, missing key message.
+- `core/client.py`: bracket encoding (nested dict, objects in a list indexed, scalar list as `key[]`, bool, None), auth + idempotency headers, GET query vs POST body, error mapping (status, code, message), network failure → `StripeError` status 0, paging via `starting_after`, `--limit` stops early, missing key message.
 - `core/guard.py`: key prefix to mode, `pk_` refused, live key without `--live` refused, test key with `--live` refused, live refund without caps refused, per-refund and daily caps, config load + lowercase currencies, audit log append/read/daily sum (live only, ok only), cap sum delegated to the attempt model.
 - `core/reports.py`: interval normalization, status filter (active + past_due only), per-currency grouping, one-time items skipped, churn window + rate, empty churn.
-- `stripe_cli.py`: JSON errors, live block before network, dry run sends nothing (with and without key), audit entry on write, live write needs `--yes`, price amount conversion, payment link body, refund needs `--yes`, refund dry run shows amount, refund over cap blocked before POST, refund needs exactly one source, refund headroom uses the captured amount, `audit resolve` under the spend lock, a timed-out refund blocks its retry until `audit resolve`, then the retry gets a new key, an open product create blocks refunds and DELETEs, an open test-mode attempt doesn't block live mode, a keyless open row blocks until resolved as `row-N`, every write decides + sends under one lock, subscription cancel now (DELETE, no idempotency key, timed-out DELETE settled via `audit_key`) vs at period end, list output, MRR and churn reports, status balance formatting, audit list.
+- `stripe_cli.py`: JSON errors, live block before network, dry run sends nothing (with and without key), audit entry on write, live write needs `--yes`, price amount conversion, payment link body, refund needs `--yes`, refund dry run shows amount, refund over cap blocked before POST, refund needs exactly one source, refund headroom uses the captured amount, an unexpanded `latest_charge` is fetched, `audit resolve` under the spend lock, a timed-out refund blocks its retry until `audit resolve`, then the retry gets a new key, an open product create blocks refunds and DELETEs, an open test-mode attempt doesn't block live mode, a keyless open row blocks until resolved as `row-N`, every write decides + sends under one lock, subscription cancel now (DELETE, no idempotency key, timed-out DELETE settled via `audit_key`) vs at period end, list output, MRR and churn reports, status balance formatting, audit list.
 
 ### E2E scenarios
 
@@ -98,6 +98,8 @@ cli_anything/stripe/tests/test_core.py::test_mrr_skips_metered_and_tiered_and_co
 cli_anything/stripe/tests/test_core.py::test_refunded_today_counts_unknown_until_settled PASSED
 cli_anything/stripe/tests/test_core.py::test_refund_network_error_audited_as_unknown PASSED
 cli_anything/stripe/tests/test_core.py::test_refund_4xx_audited_as_failed PASSED
+cli_anything/stripe/tests/test_core.py::test_encode_scalar_list_empty_brackets_object_list_indexed PASSED
+cli_anything/stripe/tests/test_core.py::test_refund_payment_intent_fetches_unexpanded_charge PASSED
 cli_anything/stripe/tests/test_core.py::test_refund_payment_intent_uses_charge_balance PASSED
 cli_anything/stripe/tests/test_core.py::test_refunded_today_pending_and_unknown_same_key_count_once PASSED
 cli_anything/stripe/tests/test_core.py::test_refund_logs_stripe_returned_amount PASSED
@@ -122,7 +124,7 @@ cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_status SKIP
 cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_sell_flow SKIPPED
 cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_report_mrr SKIPPED
 cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_refund_unknown_payment_intent_fails_cleanly SKIPPED
-======================== 88 passed, 4 skipped in 0.75s =========================
+======================== 90 passed, 4 skipped in 0.31s =========================
 ```
 
 Test-mode run: `STRIPE_API_KEY=sk_test_... python3 -m pytest cli_anything/stripe/tests/test_full_e2e.py -v -s`. Results go here once run with a test key.

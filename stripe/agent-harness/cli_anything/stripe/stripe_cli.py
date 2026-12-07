@@ -471,6 +471,8 @@ def refund_create(st, payment_intent, charge, amount, reason, dry_run, yes):
         src = client.request("GET", f"/v1/payment_intents/{payment_intent}",
                              {"expand": ["latest_charge"]})
         charge_obj = src.get("latest_charge")
+        if isinstance(charge_obj, str):  # not expanded: fetch it, refunds live on the charge
+            charge_obj = client.request("GET", f"/v1/charges/{charge_obj}")
         if isinstance(charge_obj, dict):
             refundable = _refundable(charge_obj)  # refunds live on the charge
         else:
