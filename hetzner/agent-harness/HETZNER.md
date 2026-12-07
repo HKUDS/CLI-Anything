@@ -41,6 +41,17 @@ A public IPv4 is a separate Primary IP with its own monthly price (`/pricing` �
 
  Servers with status `off` are listed in `off_but_billed`: powering off doesn't stop billing, only delete does. Prices are strings like `"4.5100000000"` → `Decimal`, shown 2 dp (hourly 4 dp).
 
+## Threat model
+
+The guard protects one person or agent from mistakes: a server over budget, a forgotten billed server, a lost root password, a retry that creates twice (Hetzner refuses a second server with the same name). It assumes:
+
+- One `CLI_ANYTHING_HETZNER_HOME` per Hetzner project.
+- The audit log is a record, not a lock. No pending row can be written → nothing is sent. Once a request is sent, a failed audit write never hides the request's own result: the CLI reports what Hetzner did (or that the outcome is unknown, with the server id) and the pending row stays open.
+- POSIX file permissions protect the root password file. On Windows, creates need `--ssh-key`.
+- After an unknown outcome a human or agent checks `server list`. The CLI doesn't retry by itself.
+
+Out of scope on purpose: several machines sharing one budget, a hand-edited audit log, Windows ACLs.
+
 ## Not in scope
 
 Volumes, floating IPs, load balancers, networks, firewalls, snapshots, power actions, rebuild. Read prices for those via `/pricing` if a later phase needs them.

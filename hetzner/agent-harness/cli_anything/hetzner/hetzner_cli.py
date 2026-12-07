@@ -87,7 +87,10 @@ def _send(entry: dict, call):
     try:
         res = call()
     except Exception as e:
-        _audit().append({**entry, "ok": False, "outcome": outcome(e), "error": str(e)})
+        try:
+            _audit().append({**entry, "ok": False, "outcome": outcome(e), "error": str(e)})
+        except OSError:
+            pass  # the pending row stays open; the call's own error is what the caller must see
         raise
     return res
 
@@ -485,7 +488,14 @@ def server_delete(st, ref, by_id, dry_run, yes):
         raise GuardError(f"Deleting {srv['name']} ({srv['id']}) destroys its disk. "
                          "Re-run with --yes.")
     entry = {"action": "server.delete", "server_id": srv["id"], "name": srv["name"]}
-    res = _send(entry, lambda: client.request("DELETE", f"/servers/{srv['id']}"))
+    try:
+        res = _send(entry, lambda: client.request("DELETE", f"/servers/{srv['id']}"))
+    except HetznerError as e:
+        if outcome(e) == "unknown":
+            raise HetznerError(f"{e} The delete of {srv['name']} (id {srv['id']}) may have gone "
+                               "through. Check `server list` before retrying.",
+                               code=e.code, status=e.status) from e
+        raise
     try:
         _audit().append({**entry, "ok": True})
     except OSError as e:

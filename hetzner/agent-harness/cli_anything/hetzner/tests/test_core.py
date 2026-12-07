@@ -668,3 +668,32 @@ def test_password_create_refused_on_windows(monkeypatch, tmp_path):
     monkeypatch.setattr(os, "name", "nt")
     with pytest.raises(GuardError, match="--ssh-key"):
         check_secret_dir(tmp_path, "web-1")
+
+
+def test_unknown_outcome_survives_unwritable_audit(monkeypatch, home):
+    routes = {("GET", "/servers/7"): {"server": server(7, "old")}, ("GET", "/pricing"): PRICING,
+              ("LIST", "/servers"): [],
+              ("DELETE", "/servers/7"): hetzner_cli.HetznerError("timed out", code="network")}
+    make(monkeypatch, routes)
+    real = hetzner_cli.AuditLog.append
+
+    def append(self, row):
+        if row.get("outcome") != "pending":
+            raise OSError("No space left on device")
+        return real(self, row)
+
+    monkeypatch.setattr(hetzner_cli.AuditLog, "append", append)
+    out = json.loads(run("server", "delete", "7", "--yes").output)
+    assert "may have gone through" in out["error"] and "id 7" in out["error"]
+    assert "No space" not in out["error"]
+
+
+def test_unknown_delete_says_check_server_list(monkeypatch, home):
+    routes = {("GET", "/servers/7"): {"server": server(7, "old")}, ("GET", "/pricing"): PRICING,
+              ("LIST", "/servers"): [],
+              ("DELETE", "/servers/7"): hetzner_cli.HetznerError("Hetzner 503", code="unavailable", status=503)}
+    make(monkeypatch, routes)
+    r = run("server", "delete", "7", "--yes")
+    assert r.exit_code == 1 and "server list" in json.loads(r.output)["error"]
+    rows = hetzner_cli.AuditLog(home / "audit.jsonl").read()
+    assert rows[-1]["outcome"] == "unknown"
