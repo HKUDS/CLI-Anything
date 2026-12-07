@@ -29,8 +29,8 @@ from cli_anything.devfinance.core.config import KNOWN_SOURCES, Config
 from cli_anything.devfinance.core.model import Line
 from cli_anything.devfinance.core.money import fmt
 from cli_anything.devfinance.core.reports import burn, month_report, runway, to_base
-from cli_anything.devfinance.core.runner import PartialSource, SourceError, run_cli
-from cli_anything.devfinance.core.snapshots import latest_per_month, load_all, save
+from cli_anything.devfinance.core.runner import PartialSource, SourceError, install_hint, run_cli
+from cli_anything.devfinance.core.snapshots import latest_per_month, load_all, missing_sources, save
 from cli_anything.devfinance.sources import SOURCES
 
 FIREFLY = "cli-anything-firefly-iii"
@@ -80,6 +80,14 @@ def _booked(account_id: int) -> dict:
                 and r.get("account", account_id) == account_id):
             out[r["description"]] = r["amount"]
     return out
+
+
+def _gaps(snap: dict, cfg: Config) -> dict:
+    """Snapshot errors plus enabled sources the snapshot never covered."""
+    errors = dict(snap.get("errors") or {})
+    for name in missing_sources(snap, cfg.sources):
+        errors.setdefault(name, "not in this snapshot (enabled after it was taken)")
+    return errors
 
 
 def _out(st: dict, data, message: str = ""):
@@ -158,8 +166,7 @@ def sources(st):
         mod = SOURCES[name]
         rows.append({"name": name, "exe": mod.EXE, "enabled": name in cfg.sources,
                      "installed": _which(mod.EXE) is not None,
-                     "install": "pip install git+https://github.com/HKUDS/CLI-Anything.git"
-                                f"#subdirectory={name}/agent-harness"})
+                     "install": install_hint(name)})
     _out(st, {"data": rows, "count": len(rows)})
 
 
@@ -196,7 +203,7 @@ def pull(st, only):
         counts[name] = len(got)
     if not counts:
         raise RuntimeError("No source returned data. " + "; ".join(f"{k}: {v}" for k, v in errors.items()))
-    path = save(_home(), lines, errors, now)
+    path = save(_home(), lines, errors, now, sources=list(cfg.sources) + names)
     _out(st, {"snapshot": str(path), "month": month, "lines": len(lines),
               "by_source": counts, "errors": errors})
 
@@ -219,7 +226,7 @@ def report_month(st, month):
     snap = _latest_snapshot(month)
     lines = [Line.from_dict(d) for d in snap["lines"]]
     r = month_report(lines, cfg.base_currency, cfg.fx)
-    errors = snap.get("errors") or {}
+    errors = _gaps(snap, cfg)
     _out(st, {"month": snap["month"], "taken_at": snap["taken_at"], **r,
               "complete": not errors, "source_errors": errors})
 
@@ -234,7 +241,7 @@ def report_burn(st, months):
     snaps = latest_per_month(load_all(_home()))
     if not snaps:
         raise RuntimeError("No snapshot yet. Run `cli-anything-devfinance pull` first.")
-    _out(st, burn(snaps, months, cfg.base_currency, cfg.fx))
+    _out(st, burn(snaps, months, cfg.base_currency, cfg.fx, cfg.sources))
 
 
 @report.command("runway")
@@ -249,7 +256,7 @@ def report_runway(st, months):
     snaps = latest_per_month(load_all(_home()))
     if not snaps:
         raise RuntimeError("No snapshot yet. Run `cli-anything-devfinance pull` first.")
-    b = burn(snaps, months, cfg.base_currency, cfg.fx)
+    b = burn(snaps, months, cfg.base_currency, cfg.fx, cfg.sources)
     cash_base, miss_cash = to_base({cfg.cash[1]: cfg.cash[0]}, cfg.base_currency, cfg.fx)
     missing = sorted(set(b["missing_fx"]) | set(miss_cash))
     out = {"base_currency": cfg.base_currency, "months_used": b["months_used"],
@@ -330,7 +337,7 @@ def ledger_sync(st, firefly_account, month, currency, dry_run, yes, allow_partia
     """
     cfg = _config()
     snap = _latest_snapshot(month)
-    errors = snap.get("errors") or {}
+    errors = _gaps(snap, cfg)
     cur = (currency or cfg.base_currency).upper()
     planned = []
     for d in snap["lines"]:

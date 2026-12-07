@@ -29,12 +29,22 @@ class PartialSource(Exception):
         self.lines = lines
 
 
+# Source harnesses still in open PRs. Their HKUDS main URL fails until merged.
+PENDING = {"stripe": 792, "hetzner": 794, "porkbun": 793}
+
+
+def install_hint(pkg: str) -> str:
+    hint = f"pip install git+https://github.com/HKUDS/CLI-Anything.git#subdirectory={pkg}/agent-harness"
+    if pkg in PENDING:
+        hint += (f" (not in main until PR #{PENDING[pkg]} merges; until then install from the PR "
+                 "branch, see Install in the cli-anything-devfinance README)")
+    return hint
+
+
 def run_cli(exe: str, args: list[str], run=subprocess.run, which=shutil.which) -> dict:
     path = which(exe)
     if not path:
-        pkg = exe.replace("cli-anything-", "")
-        raise SourceError(exe, f"not installed. pip install git+https://github.com/HKUDS/"
-                               f"CLI-Anything.git#subdirectory={pkg}/agent-harness")
+        raise SourceError(exe, "not installed. " + install_hint(exe.replace("cli-anything-", "")))
     try:
         proc = run([path, "--json", *args], capture_output=True, text=True, timeout=TIMEOUT)
     except subprocess.TimeoutExpired:

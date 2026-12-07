@@ -57,8 +57,10 @@ def _proc(code, stdout="", stderr=""):
 
 
 def test_run_cli_missing_exe():
-    with pytest.raises(SourceError, match="pip install"):
+    with pytest.raises(SourceError, match="pip install") as e:
         run_cli("cli-anything-stripe", ["report", "mrr"], which=lambda e: None)
+    # Not in HKUDS main until its PR merges: hint points at the README install section.
+    assert "PR #792" in str(e.value) and "README" in str(e.value)
 
 
 def test_run_cli_parses_json_and_passes_json_flag():
@@ -178,7 +180,7 @@ def test_porkbun_unused_window():
 
 from cli_anything.devfinance.core.config import Config  # noqa: E402
 from cli_anything.devfinance.core.reports import burn, month_report, runway, to_base  # noqa: E402
-from cli_anything.devfinance.core.snapshots import latest_per_month, load_all, save  # noqa: E402
+from cli_anything.devfinance.core.snapshots import latest_per_month, load_all, missing_sources, save  # noqa: E402
 
 
 def L(src, kind, amt, cur="USD", est=True, month="2026-12"):
@@ -240,6 +242,17 @@ def test_burn_missing_fx_and_empty():
     b = burn(snaps, 3, "USD", {})
     assert b["avg_net_base"] is None and b["missing_fx"] == ["EUR"]
     assert burn({}, 3, "USD", {})["months_used"] == []
+
+
+def test_missing_sources_uses_coverage_and_legacy_fallback(tmp_path):
+    save(tmp_path, [L("stripe", "revenue", "1")], {}, datetime(2026, 11, 3, tzinfo=timezone.utc),
+         sources=["stripe"])
+    snap = load_all(tmp_path)[0]
+    assert snap["sources"] == ["stripe"]
+    assert missing_sources(snap, ["stripe"]) == []
+    assert missing_sources(snap, ["stripe", "hetzner"]) == ["hetzner"]
+    legacy = {"lines": [{"source": "stripe"}], "errors": {"porkbun": "down"}}
+    assert missing_sources(legacy, ["stripe", "porkbun", "hetzner"]) == ["hetzner", "porkbun"]
 
 
 def test_snapshots_roundtrip(tmp_path):
@@ -345,6 +358,20 @@ def test_pull_only_selected_source(monkeypatch, home):
     # Enabled sources left out are recorded, so the month is not read as complete.
     assert set(out["errors"]) == {"hetzner", "porkbun"}
     assert json.loads(cli("report", "month").output)["complete"] is False
+
+
+def test_month_pulled_before_source_enabled_left_out_of_burn(monkeypatch, home):
+    write_config(home, sources=["stripe"])
+    use(monkeypatch, ALL_OUT)
+    monkeypatch.setattr(devfinance_cli, "_now", lambda: NOW.replace(month=11))
+    cli("pull")
+    write_config(home, sources=["stripe", "hetzner"])
+    monkeypatch.setattr(devfinance_cli, "_now", lambda: NOW)
+    cli("pull")
+    b = json.loads(cli("report", "burn", "--months", "2").output)
+    assert b["months_used"] == ["2026-12"] and b["incomplete_months"] == {"2026-11": ["hetzner"]}
+    nov = json.loads(cli("report", "month", "--month", "2026-11").output)
+    assert nov["complete"] is False and "enabled after" in nov["source_errors"]["hetzner"]
 
 
 def test_pull_repeated_source_fetched_once(monkeypatch, home):

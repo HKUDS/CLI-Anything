@@ -33,12 +33,14 @@ Stripe, Hetzner and Porkbun only answer "what is it now". So `pull` saves a snap
 
 ```
 ~/.cli-anything-devfinance/snapshots/2026-12-03T10-00-00Z.json
-{"taken_at", "month", "lines": [...], "errors": {"porkbun": "..."}}
+{"taken_at", "month", "lines": [...], "errors": {"porkbun": "..."}, "sources": ["hetzner", "porkbun", "stripe"]}
 ```
 
 `report burn --months N` takes the latest snapshot of each month and averages the last N months that have one. Run `pull` once a month (cron) and history builds up.
 
 `pull --source S` records every other enabled source in `errors` as `not pulled`, so a filtered snapshot is never read as complete. Repeated sources are fetched once.
+
+`sources` is what the pull was meant to cover. Enable a source later and older months don't have it: `report month`, `burn`, `runway` and `ledger sync` treat that source as missing for those months ("not in this snapshot"), not as $0. Snapshots from before this field use the sources seen in their lines and errors.
 
 A month whose snapshot has a failed source is left out of the average and listed in `incomplete_months`. A missing spend source would read as zero spend and make runway look longer than it is. All months incomplete → `runway` says `status: incomplete`, no number. Don't use a source? Drop it from `sources` in config so it stops failing.
 
