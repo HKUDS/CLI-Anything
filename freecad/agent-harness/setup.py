@@ -6,7 +6,7 @@ setup(
     name="cli-anything-freecad",
     version="1.0.0",
     description="CLI harness for FreeCAD parametric 3D CAD modeler",
-    long_description=open("cli_anything/freecad/README.md").read(),
+    long_description=open("cli_anything/freecad/README.md", encoding="utf-8").read(),
     long_description_content_type="text/markdown",
     author="CLI-Anything Contributors",
     license="Apache-2.0",
