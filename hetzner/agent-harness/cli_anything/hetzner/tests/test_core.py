@@ -218,6 +218,14 @@ def test_budget_load(tmp_path):
     assert Budget.load(p) == Budget(Decimal("10.00"), Decimal("50"))
 
 
+@pytest.mark.parametrize("bad", ['"Infinity"', '"-Infinity"', '"NaN"', '"-5"', '"abc"'])
+def test_budget_load_rejects_non_finite_or_negative(tmp_path, bad):
+    p = tmp_path / "c.json"
+    p.write_text('{"max_server_monthly": "10", "monthly_budget": %s}' % bad)
+    with pytest.raises(ValueError, match="monthly_budget"):
+        Budget.load(p)
+
+
 def test_check_create_requires_budget():
     with pytest.raises(GuardError, match="monthly_budget"):
         check_create(Budget(None, None), Decimal("4.51"), Decimal("0"), None)

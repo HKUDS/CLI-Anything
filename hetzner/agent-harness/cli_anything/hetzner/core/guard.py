@@ -17,7 +17,7 @@ import os
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 CONFIG_HINT = "~/.cli-anything-hetzner/config.json"
@@ -40,10 +40,20 @@ class Budget:
             return cls(None, None)
         raw = json.loads(path.read_text(encoding="utf-8"))
 
-        def dec(v):
-            return None if v is None else Decimal(str(v))
+        def dec(name):
+            v = raw.get(name)
+            if v is None:
+                return None
+            try:
+                d = Decimal(str(v))
+            except InvalidOperation:
+                d = None
+            # Infinity would switch the guard off, NaN can't be compared: refuse both.
+            if d is None or not d.is_finite() or d < 0:
+                raise ValueError(f"{name} in {CONFIG_HINT} must be a number >= 0, got {v!r}.")
+            return d
 
-        return cls(dec(raw.get("max_server_monthly")), dec(raw.get("monthly_budget")))
+        return cls(dec("max_server_monthly"), dec("monthly_budget"))
 
 
 def check_create(budget: Budget, new_monthly: Decimal, fleet_monthly: Decimal,
