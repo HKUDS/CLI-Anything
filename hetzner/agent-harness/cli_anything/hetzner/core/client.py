@@ -78,6 +78,16 @@ class HetznerClient:
         while page:
             q = {**(params or {}), "per_page": PER_PAGE, "page": page}
             data = self.request("GET", path, params=q)
-            rows.extend(data.get(key) or [])
-            page = ((data.get("meta") or {}).get("pagination") or {}).get("next_page")
+            items = data.get(key)
+            if not isinstance(items, list):
+                raise HetznerError(f"Hetzner {path} page {page} has no {key} list. "
+                                   "Refusing to treat it as empty.", code="bad_response")
+            rows.extend(items)
+            pag = (data.get("meta") or {}).get("pagination")
+            if not isinstance(pag, dict) or "next_page" not in pag:
+                if len(items) >= PER_PAGE:  # a full page with no paging info: more may exist
+                    raise HetznerError(f"Hetzner {path} page {page} is full but has no pagination. "
+                                       "Refusing to treat it as the whole list.", code="bad_response")
+                return rows
+            page = pag["next_page"]
         return rows

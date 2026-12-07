@@ -102,6 +102,22 @@ def test_list_all_follows_next_page():
     assert s.calls[1][2]["params"]["page"] == 2
 
 
+@pytest.mark.parametrize("body", [
+    {"meta": {"pagination": {"next_page": None}}},                       # no list
+    {"servers": None, "meta": {"pagination": {"next_page": None}}},      # null list
+    {"servers": [{"id": i} for i in range(50)]},                         # full page, no paging
+])
+def test_list_all_refuses_incomplete_pages(body):
+    s = FakeSession([FakeResp(200, body)])
+    with pytest.raises(HetznerError, match="Refusing"):
+        HetznerClient("tok", session=s).list_all("/servers", "servers")
+
+
+def test_list_all_short_page_without_paging_is_complete():
+    s = FakeSession([FakeResp(200, {"locations": [{"id": 1}]})])
+    assert HetznerClient("tok", session=s).list_all("/locations", "locations") == [{"id": 1}]
+
+
 def test_get_token(monkeypatch):
     monkeypatch.delenv("HCLOUD_TOKEN", raising=False)
     with pytest.raises(RuntimeError, match="HCLOUD_TOKEN"):
