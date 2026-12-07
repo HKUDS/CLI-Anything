@@ -633,3 +633,38 @@ def test_create_with_ssh_key_skips_password_preflight(monkeypatch, budget, home)
     r = run(*CREATE, "--ssh-key", "me", "--yes")
     assert r.exit_code == 0, r.output
     assert len(c.writes()) == 1
+
+
+def test_delete_ok_but_audit_unwritable_reports_the_delete(monkeypatch, home):
+    routes = {("GET", "/servers/7"): {"server": server(7, "old")}, ("GET", "/pricing"): PRICING,
+              ("LIST", "/servers"): [],
+              ("DELETE", "/servers/7"): {"action": {"id": 3, "status": "running"}}}
+    make(monkeypatch, routes)
+    real = hetzner_cli.AuditLog.append
+
+    def append(self, row):
+        if row.get("ok"):
+            raise OSError("No space left on device")
+        return real(self, row)
+
+    monkeypatch.setattr(hetzner_cli.AuditLog, "append", append)
+    r = run("server", "delete", "7", "--yes")
+    out = json.loads(r.output)
+    assert r.exit_code == 1 and "accepted the delete" in out["error"] and "id 7" in out["error"]
+
+
+def test_audit_unwritable_before_send_is_json_error(monkeypatch, home):
+    c = make(monkeypatch, {("GET", "/servers/7"): {"server": server(7, "old")},
+                           ("GET", "/pricing"): PRICING, ("LIST", "/servers"): []})
+    monkeypatch.setattr(hetzner_cli.AuditLog, "append",
+                        lambda self, row: (_ for _ in ()).throw(OSError("read-only fs")))
+    r = run("server", "delete", "7", "--yes")
+    assert r.exit_code == 1 and "read-only fs" in json.loads(r.output)["error"]
+    assert c.writes() == []
+
+
+def test_password_create_refused_on_windows(monkeypatch, tmp_path):
+    from cli_anything.hetzner.core.guard import GuardError, check_secret_dir
+    monkeypatch.setattr(os, "name", "nt")
+    with pytest.raises(GuardError, match="--ssh-key"):
+        check_secret_dir(tmp_path, "web-1")

@@ -118,7 +118,7 @@ def handle_error(func):
     def wrapper(*args, **kwargs):
         try:
             return func(*args, **kwargs)
-        except (RuntimeError, ValueError) as e:
+        except (RuntimeError, ValueError, OSError) as e:
             st = click.get_current_context().find_root().obj or {}
             if st.get("json"):
                 err = {"error": str(e), "type": type(e).__name__}
@@ -486,7 +486,13 @@ def server_delete(st, ref, by_id, dry_run, yes):
                          "Re-run with --yes.")
     entry = {"action": "server.delete", "server_id": srv["id"], "name": srv["name"]}
     res = _send(entry, lambda: client.request("DELETE", f"/servers/{srv['id']}"))
-    _audit().append({**entry, "ok": True})
+    try:
+        _audit().append({**entry, "ok": True})
+    except OSError as e:
+        raise HetznerError(
+            f"Hetzner accepted the delete of {srv['name']} (id {srv['id']}), but the audit log "
+            f"could not be written: {e}. Its pending row stays open: fix the log, then check "
+            "`server list`.") from e
     _out(st, {**summary, "action_status": (res.get("action") or {}).get("status")},
          f"Deleting {srv['name']}.")
 

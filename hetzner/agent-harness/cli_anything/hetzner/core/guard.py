@@ -125,7 +125,11 @@ class AuditLog:
 
 def check_secret_dir(home: Path, server_name: str) -> Path:
     """Preflight for save_secret. Run before a create that returns a root
-    password: Hetzner shows it once, so a failed save after the create loses it."""
+    password: Hetzner shows it once, so a failed save after the create loses it.
+    Windows: os.chmod sets no per-user ACL, so the file can't be made private."""
+    if os.name == "nt":
+        raise GuardError("On Windows this CLI can't make the root password file private "
+                         "(chmod sets no per-user ACL). Pass --ssh-key so no password is needed.")
     if not SAFE_NAME.match(server_name) or ".." in server_name:
         raise ValueError(f"Unsafe server name for a file path: {server_name!r}")
     d = Path(home) / "secrets"

@@ -53,7 +53,7 @@ No args → REPL.
 - `--max-monthly 6.00` per call.
 - `--dry-run` on create and delete. Create dry run shows price and `allowed` / `blocked_by`.
 - Retry after a timeout → Hetzner rejects duplicate name, CLI says check `server list`. No second server.
-- No `--ssh-key` → Hetzner returns a root password. CLI writes it to `~/.cli-anything-hetzner/secrets/<name>.root_password` (0600), never prints it.
+- No `--ssh-key` → Hetzner returns a root password. CLI writes it to `~/.cli-anything-hetzner/secrets/<name>.root_password` (0600), never prints it. Windows: refused, pass `--ssh-key`.
 - Every write logged to `~/.cli-anything-hetzner/audit.jsonl`: a `pending` row before the call, then `ok`, `failed` or `unknown`. Fleet read, budget check and create run under one lock. `CLI_ANYTHING_HETZNER_HOME` moves config, secrets, log.
 
 ## Tests

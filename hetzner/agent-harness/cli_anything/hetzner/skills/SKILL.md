@@ -21,7 +21,7 @@ export HCLOUD_TOKEN=...
 - Before `server create`: run it with `--dry-run`. Show the user `monthly_gross` + `currency` and `fleet_monthly_after`. Get a yes. Then `--yes`.
 - `allowed: false` in dry run → read `blocked_by`. Budget missing → ask the user for limits, don't invent them.
 - Pass `--max-monthly` with the price the user agreed to.
-- Prefer `--ssh-key`. Without it the root password lands in a 0600 file, path in `root_password_file`. Don't print or copy that file's contents.
+- Prefer `--ssh-key`. Without it the root password lands in a 0600 file, path in `root_password_file`. On Windows a create without `--ssh-key` is refused. Don't print or copy that file's contents.
 - `server delete` destroys the disk. Dry run first, confirm the name with the user. Have the id → use `--id N`, not a bare number.
 - Powered-off servers still bill. `report cost` → `off_but_billed`. Suggest delete, not power off, to save money.
 - Create failed with "already exists" or "may have been created" → check `server list` before retrying. An earlier attempt may have worked. Never retry with a different name to get around it: that makes a second server.
