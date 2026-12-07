@@ -33,18 +33,28 @@ Stripe, Hetzner and Porkbun only answer "what is it now". So `pull` saves a snap
 
 ```
 ~/.cli-anything-devfinance/snapshots/2026-12-03T10-00-00Z.json
-{"taken_at", "month", "lines": [...], "errors": {"porkbun": "..."}, "sources": ["hetzner", "porkbun", "stripe"]}
+{"taken_at", "month", "lines": [...],
+ "sources": {"stripe": {"status": "ok", "error": null, "lines": 1},
+             "porkbun": {"status": "partial", "error": "no renewal price for b.zz", "lines": 3}}}
 ```
 
 `report burn --months N` takes the latest snapshot of each month and averages the last N months that have one. Run `pull` once a month (cron) and history builds up.
 
-`pull --source S` records every other enabled source in `errors` as `not pulled`, so a filtered snapshot is never read as complete. Repeated sources are fetched once.
+### Completeness (`core/coverage.py`)
 
-`sources` is what the pull was meant to cover. Enable a source later and older months don't have it: `report month`, `burn`, `runway` and `ledger sync` treat that source as missing for those months ("not in this snapshot"), not as $0. Snapshots from before this field use the sources seen in their lines and errors.
+Every enabled source gets a status in each snapshot: `ok`, `partial` (lines kept, the source said it left items out, e.g. a Porkbun TLD with no renewal price), `failed` (not installed, can't start, timed out, bad output), `not_pulled` (left out by `--source`). Repeated sources are fetched once.
 
-A month whose snapshot has a failed source is left out of the average and listed in `incomplete_months`. A missing spend source would read as zero spend and make runway look longer than it is. All months incomplete → `runway` says `status: incomplete`, no number. Don't use a source? Drop it from `sources` in config so it stops failing.
+`gaps(snapshot, enabled sources)` is the one rule for "complete". `report month`, `burn`, `runway` and `ledger sync` all call it. A gap is any status but `ok`, plus any source enabled now that the snapshot has no record of (enabled after it was taken). Missing data is never read as $0:
 
-A source can also come back partial. Porkbun has no renewal price for some TLDs. Those domains are not counted as $0: `pull` keeps the priced lines, puts the unpriced domains in `errors.porkbun`, and the month counts as incomplete like a failed source.
+- `report month` → `complete: false`, `source_errors` names each gap.
+- `burn` / `runway` → months with a gap are left out, listed in `incomplete_months`. All months incomplete → runway `status: incomplete`, no number.
+- `ledger sync` → refused unless `--allow-partial`.
+
+Older snapshot files (an `errors` dict, or a `sources` list) are read the same way.
+
+### Errors
+
+`collect()` is the one boundary between devfinance and a sibling CLI. `run_cli` turns every process failure into `SourceError` (not installed, can't start, timeout, non-zero exit, not JSON). Output with the wrong shape (missing key, wrong type, bad number) → that source `failed` with `unexpected output from <name>`. Any other exception is a devfinance bug and is not caught, so it can't hide as a source failure.
 
 ## Currencies
 
@@ -88,11 +98,19 @@ Writes one Firefly III withdrawal per spend line of a month:
 
 Only lines in one currency per run (`--currency`, default base), because a Firefly account has one currency. The Firefly CLI can't set a currency per transaction, so devfinance reads the account's currency first (`accounts get --id`). Account currency ≠ line currency → refused, otherwise 4.51 EUR would be booked as 4.51 USD.
 
-Guards, same as the other money harnesses: `--dry-run` shows the plan, account currency and any failed sources, and writes nothing. Without `--yes` → refused. Snapshot with a failed source → refused unless `--allow-partial`, because that source's spend would be silently missing from the books. Every create attempt → `audit.jsonl` row (`created`, `duplicate`, `failed`).
+Plan (`core/ledger.py`). First `transactions list` for that account and month (every page). Each line's description maps to at most one booked withdrawal:
 
-Re-runs: the Firefly harness sends `error_if_duplicate_hash: true`, so Firefly rejects an identical transaction. Devfinance counts that as `skipped_duplicate`, not a failure. Any other failure → listed in `failed`, exit 1.
+| Booked in Firefly | Action |
+|---|---|
+| no | create |
+| once, same amount | unchanged |
+| once, other amount (estimate moved) | update that transaction's amount |
+| more than once | conflict: left alone, listed |
+| tagged `cli-anything-devfinance` but no longer in the snapshot | orphan: listed, never deleted |
 
-Changed estimates: a line booked before (per the local audit log) whose amount moved since, e.g. a price change between pulls, is not sent. Firefly would take it as a new withdrawal and the month would hold both. It is listed in `changed_since_booked` with the booked and new amount. Edit that transaction in Firefly by hand.
+Firefly is the record of what's booked, not a local log, so re-runs are safe from any machine. Can't read the list, or a row is missing a field → error before any write.
+
+Guards, same as the other money harnesses: `--dry-run` shows the plan (create, update, conflicts, orphans), account currency and any gaps, and writes nothing. Without `--yes` → refused. Snapshot with a gap → refused unless `--allow-partial`. Every create or update → `audit.jsonl` row (`ok`, `duplicate`, `failed`). A Firefly duplicate-hash rejection on create counts as `skipped_duplicate`. Any other failure → listed in `failed`, exit 1.
 
 ## Files
 

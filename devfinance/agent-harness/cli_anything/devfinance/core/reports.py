@@ -10,7 +10,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from cli_anything.devfinance.core.model import Line
 from cli_anything.devfinance.core.money import fmt
-from cli_anything.devfinance.core.snapshots import missing_sources
+from cli_anything.devfinance.core.coverage import gaps
 
 
 def totals(lines: list[Line]) -> dict:
@@ -65,8 +65,8 @@ def burn(month_snaps: dict, months: int, base: str, fx: dict, expected=()) -> di
     read as zero spend and overstate runway. So is a month pulled before a
     source in `expected` (the current config) was enabled."""
     window = sorted(month_snaps)[-months:] if months > 0 else []
-    incomplete = {m: missing_sources(month_snaps[m], expected) for m in window
-                  if missing_sources(month_snaps[m], expected)}
+    incomplete = {m: sorted(gaps(month_snaps[m], expected)) for m in window
+                  if gaps(month_snaps[m], expected)}
     used = [m for m in window if m not in incomplete]
     revs, spends, missing = [], [], set()
     for m in used:

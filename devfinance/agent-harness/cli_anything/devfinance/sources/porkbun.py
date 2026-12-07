@@ -10,7 +10,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from cli_anything.devfinance.core.model import Line
-from cli_anything.devfinance.core.money import d2
+from cli_anything.devfinance.core.money import fmt
 from cli_anything.devfinance.core.runner import PartialSource
 
 NAME = "porkbun"
@@ -48,5 +48,5 @@ def unused(run, today: date) -> list[dict]:
         if d.get("auto_renew") and d.get("renewal_cents") and exp <= horizon:
             rows.append({"source": NAME, "item": f"domain:{d['domain']}",
                          "reason": f"auto-renews {exp.isoformat()}, still used?",
-                         "monthly": d2(_monthly(d["renewal_cents"])), "currency": "USD"})
+                         "monthly": fmt(_monthly(d["renewal_cents"]), "USD"), "currency": "USD"})
     return rows

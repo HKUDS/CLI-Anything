@@ -7,7 +7,7 @@ from decimal import Decimal
 import pytest
 
 from cli_anything.devfinance.core.model import Line
-from cli_anything.devfinance.core.money import d2, fmt, minor_to_decimal
+from cli_anything.devfinance.core.money import fmt, minor_to_decimal
 from cli_anything.devfinance.core.runner import PartialSource, SourceError, run_cli
 
 
@@ -28,9 +28,9 @@ def test_line_validates():
     assert Line("x", "spend", "2026-12", "i", Decimal(1), "usd", False).currency == "USD"
 
 
-def test_d2():
-    assert d2(Decimal("1489.075")) == "1489.08"
-    assert d2(Decimal("-350")) == "-350.00"
+def test_fmt_two_decimals():
+    assert fmt(Decimal("1489.075"), "USD") == "1489.08"
+    assert fmt(Decimal("-350"), "EUR") == "-350.00"
 
 
 def test_fmt_uses_currency_decimals():
@@ -180,7 +180,8 @@ def test_porkbun_unused_window():
 
 from cli_anything.devfinance.core.config import Config  # noqa: E402
 from cli_anything.devfinance.core.reports import burn, month_report, runway, to_base  # noqa: E402
-from cli_anything.devfinance.core.snapshots import latest_per_month, load_all, missing_sources, save  # noqa: E402
+from cli_anything.devfinance.core.coverage import collect, gaps, records  # noqa: E402
+from cli_anything.devfinance.core.snapshots import latest_per_month, load_all, save  # noqa: E402
 
 
 def L(src, kind, amt, cur="USD", est=True, month="2026-12"):
@@ -244,27 +245,63 @@ def test_burn_missing_fx_and_empty():
     assert burn({}, 3, "USD", {})["months_used"] == []
 
 
-def test_missing_sources_uses_coverage_and_legacy_fallback(tmp_path):
-    save(tmp_path, [L("stripe", "revenue", "1")], {}, datetime(2026, 11, 3, tzinfo=timezone.utc),
-         sources=["stripe"])
-    snap = load_all(tmp_path)[0]
-    assert snap["sources"] == ["stripe"]
-    assert missing_sources(snap, ["stripe"]) == []
-    assert missing_sources(snap, ["stripe", "hetzner"]) == ["hetzner"]
-    legacy = {"lines": [{"source": "stripe"}], "errors": {"porkbun": "down"}}
-    assert missing_sources(legacy, ["stripe", "porkbun", "hetzner"]) == ["hetzner", "porkbun"]
+OK = {"status": "ok", "error": None, "lines": 1}
+
+
+def test_coverage_records_every_snapshot_version():
+    v3 = {"sources": {"stripe": OK, "porkbun": {"status": "partial", "error": "no price for b.zz"}}}
+    assert records(v3)["porkbun"]["status"] == "partial"
+    v2 = {"sources": ["stripe", "hetzner"], "errors": {"hetzner": "no token"}}
+    assert records(v2) == {"stripe": {"status": "ok", "error": None},
+                           "hetzner": {"status": "failed", "error": "no token"}}
+    v1 = {"lines": [{"source": "stripe"}], "errors": {"porkbun": "down"}}
+    assert set(records(v1)) == {"stripe", "porkbun"}
+
+
+def test_gaps_is_the_one_completeness_rule():
+    snap = {"sources": {"stripe": OK, "porkbun": {"status": "partial", "error": "no price for b.zz"},
+                        "hetzner": {"status": "not_pulled", "error": "left out by --source"}}}
+    g = gaps(snap, ["stripe", "porkbun", "hetzner", "aws"])
+    assert set(g) == {"porkbun", "hetzner", "aws"}
+    assert "b.zz" in g["porkbun"] and "enabled after" in g["aws"]
+    assert gaps({"sources": {"stripe": OK}}, ["stripe"]) == {}
+
+
+def test_collect_boundary():
+    def bad_shape():
+        return {}["mrr"]  # sibling output changed: KeyError
+
+    r = collect("stripe", bad_shape)
+    assert r.status == "failed" and "unexpected output from stripe: KeyError" in r.error
+    r = collect("stripe", lambda: (_ for _ in ()).throw(SourceError("x", "down")))
+    assert r.status == "failed" and "down" in r.error
+
+    def our_bug():
+        return undefined_name  # noqa: F821
+
+    with pytest.raises(NameError):  # a devfinance bug is not hidden as a source failure
+        collect("stripe", our_bug)
+
+
+def test_run_cli_launch_failure_is_source_error():
+    def broken(cmd, **kw):
+        raise FileNotFoundError(2, "No such file or directory: /old/venv/bin/python")
+
+    with pytest.raises(SourceError, match="could not start"):
+        run_cli("cli-anything-stripe", ["report", "mrr"], run=broken, which=lambda e: "/bin/x")
 
 
 def test_snapshots_roundtrip(tmp_path):
-    p = save(tmp_path, [L("stripe", "revenue", "1")], {"porkbun": "not installed"},
+    p = save(tmp_path, [L("stripe", "revenue", "1")],
+             {"stripe": OK, "porkbun": {"status": "failed", "error": "not installed", "lines": 0}},
              datetime(2026, 12, 3, 10, 0, tzinfo=timezone.utc))
     assert p.name == "2026-12-03T10-00-00Z.json"
-    save(tmp_path, [L("stripe", "revenue", "2")], {}, datetime(2026, 12, 4, 10, 0, tzinfo=timezone.utc))
-    save(tmp_path, [L("stripe", "revenue", "3", month="2026-11")], {},
+    save(tmp_path, [L("stripe", "revenue", "2")], {"stripe": OK}, datetime(2026, 12, 4, 10, 0, tzinfo=timezone.utc))
+    save(tmp_path, [L("stripe", "revenue", "3", month="2026-11")], {"stripe": OK},
          datetime(2026, 11, 30, 10, 0, tzinfo=timezone.utc))
     snaps = load_all(tmp_path)
     assert [s["taken_at"][:10] for s in snaps] == ["2026-11-30", "2026-12-03", "2026-12-04"]
-    assert snaps[1]["errors"] == {"porkbun": "not installed"}
+    assert snaps[1]["sources"]["porkbun"]["error"] == "not installed"
     latest = latest_per_month(snaps)
     assert list(latest) == ["2026-11", "2026-12"]
     assert latest["2026-12"]["lines"][0]["amount"] == "2"
@@ -444,117 +481,183 @@ def test_find_unused(monkeypatch, home):
 FF = "cli-anything-firefly-iii"
 
 
-def acct(cur):
-    return {(FF, ("accounts", "get", "--id", "3")): {"data": {"id": "3", "attributes": {"currency_code": cur}}}}
+class FakeFirefly:
+    """In-memory Firefly behind `cli-anything-firefly-iii`: accounts get,
+    transactions list (paged), create, update."""
+
+    def __init__(self, currency="USD", page_size=500):
+        self.currency, self.page_size = currency, page_size
+        self.groups = []   # {"id", "description", "amount", "source_id", "tags"}
+        self.writes = []
+        self.fail_create = None
+
+    def add(self, description, amount, tags=("cli-anything-devfinance",), source_id="3"):
+        self.groups.append({"id": str(len(self.groups) + 1), "description": description,
+                            "amount": amount, "source_id": source_id, "tags": list(tags)})
+
+    def __call__(self, args):
+        opt = dict(zip(args[2::2], args[3::2]))
+        if args[:2] == ["accounts", "get"]:
+            return {"data": {"id": opt["--id"], "attributes": {"currency_code": self.currency}}}
+        if args[:2] == ["transactions", "list"]:
+            page, size = int(opt["--page"]), self.page_size
+            rows = [g for g in self.groups if g["source_id"] == opt["--source-account"]]
+            chunk = rows[(page - 1) * size: page * size]
+            return {"data": [{"id": g["id"], "attributes": {"transactions": [
+                        {"description": g["description"], "amount": g["amount"] + "0000000",
+                         "source_id": g["source_id"], "type": "withdrawal", "tags": g["tags"]}]}}
+                             for g in chunk],
+                    "meta": {"pagination": {"total_pages": max(1, -(-len(rows) // size))}}}
+        self.writes.append(args)
+        if args[:2] == ["transactions", "create"]:
+            if self.fail_create:
+                raise SourceError(FF, self.fail_create)
+            self.add(opt["--description"], opt["--amount"], tags=opt["--tags"].split(","),
+                     source_id=opt["--source-account"])
+            return {"data": {"id": self.groups[-1]["id"]}}
+        if args[:2] == ["transactions", "update"]:
+            g = next(g for g in self.groups if g["id"] == opt["--id"])
+            g["amount"] = opt["--amount"]
+            return {"data": {"id": g["id"]}}
+        raise AssertionError(args)
 
 
-def test_ledger_sync_dry_run_and_needs_yes(monkeypatch, home):
-    run = use(monkeypatch, {**ALL_OUT, **acct("USD")})
+def with_firefly(monkeypatch, ff, outputs=None):
+    run = fake_run(outputs or ALL_OUT)
+    monkeypatch.setattr(devfinance_cli, "_run", lambda exe, args: ff(list(args)) if exe == FF else run(exe, args))
+    return run
+
+
+def sync(*args):
+    return cli("ledger", "sync", "--firefly-account", "3", *args)
+
+
+def test_ledger_sync_dry_run_is_read_only_and_needs_yes(monkeypatch, home):
+    ff = FakeFirefly("USD")
+    with_firefly(monkeypatch, ff)
     cli("pull")
-    n = len(run.calls)
-    out = json.loads(cli("ledger", "sync", "--firefly-account", "3", "--dry-run").output)
-    assert out["dry_run"] is True and out["count"] == 1
+    out = json.loads(sync("--dry-run").output)
+    assert out["dry_run"] is True and [p["description"] for p in out["create"]] == ["porkbun domain:a.com 2026-12"]
     assert out["account_currency"] == "USD" and out["currency_ok"] is True and out["complete"] is True
-    assert out["planned"][0]["description"] == "porkbun domain:a.com 2026-12"
-    assert [c[1][:2] for c in run.calls[n:]] == [["accounts", "get"]]  # read only
-    r = cli("ledger", "sync", "--firefly-account", "3")
+    r = sync()
     assert r.exit_code == 1 and "--yes" in r.output
-    assert len(run.calls) == n + 1
+    assert ff.writes == []
 
 
 def test_ledger_sync_currency_filter(monkeypatch, home):
-    use(monkeypatch, {**ALL_OUT, **acct("EUR")})
+    with_firefly(monkeypatch, FakeFirefly("EUR"))
     cli("pull")
-    out = json.loads(cli("ledger", "sync", "--firefly-account", "3", "--currency", "EUR", "--dry-run").output)
-    assert out["count"] == 2 and {p["amount"] for p in out["planned"]} == {"4.51"}
+    out = json.loads(sync("--currency", "EUR", "--dry-run").output)
+    assert len(out["create"]) == 2 and {p["amount"] for p in out["create"]} == {"4.51"}
 
 
 def test_ledger_sync_refuses_account_currency_mismatch(monkeypatch, home):
-    run = use(monkeypatch, {**ALL_OUT, **acct("USD")})
+    ff = FakeFirefly("USD")
+    with_firefly(monkeypatch, ff)
     cli("pull")
-    out = json.loads(cli("ledger", "sync", "--firefly-account", "3", "--currency", "EUR", "--dry-run").output)
-    assert out["account_currency"] == "USD" and out["currency_ok"] is False
-    r = cli("ledger", "sync", "--firefly-account", "3", "--currency", "EUR", "--yes")
+    assert json.loads(sync("--currency", "EUR", "--dry-run").output)["currency_ok"] is False
+    r = sync("--currency", "EUR", "--yes")
     assert r.exit_code == 1 and "in USD, lines are EUR" in json.loads(r.output)["error"]
-    assert not any(c[1][:2] == ["transactions", "create"] for c in run.calls)
+    assert ff.writes == []
 
 
 def test_ledger_sync_refuses_partial_snapshot(monkeypatch, home):
-    outputs = {**ALL_OUT, **acct("EUR")}
+    outputs = dict(ALL_OUT)
     outputs[("cli-anything-porkbun", ("report", "renewals", "--days", "3660"))] = SourceError("p", "down")
-    run = use(monkeypatch, outputs)
+    ff = FakeFirefly("EUR")
+    with_firefly(monkeypatch, ff, outputs)
     cli("pull")
-    dry = json.loads(cli("ledger", "sync", "--firefly-account", "3", "--currency", "EUR", "--dry-run").output)
+    dry = json.loads(sync("--currency", "EUR", "--dry-run").output)
     assert dry["complete"] is False and "porkbun" in dry["source_errors"]
-    r = cli("ledger", "sync", "--firefly-account", "3", "--currency", "EUR", "--yes")
+    r = sync("--currency", "EUR", "--yes")
     assert r.exit_code == 1 and "porkbun" in r.output and "--allow-partial" in r.output
-    assert not any(c[1][:2] == ["transactions", "create"] for c in run.calls)
-    monkeypatch.setattr(devfinance_cli, "_run", lambda exe, args: {"data": {"id": "1"}} if args[0] == "transactions"
-                        else run(exe, args))
-    out = json.loads(cli("ledger", "sync", "--firefly-account", "3", "--currency", "EUR", "--yes",
-                         "--allow-partial").output)
-    assert out["created"] == 2 and out["complete"] is False and "porkbun" in out["source_errors"]
+    assert ff.writes == []
+    out = json.loads(sync("--currency", "EUR", "--yes", "--allow-partial").output)
+    assert out["created"] == 2 and out["complete"] is False
 
 
-def test_ledger_sync_yes(monkeypatch, home):
-    base = ["transactions", "create", "--source-account", "3", "--type", "withdrawal", "--date", "2026-12-01"]
-    web = (FF, tuple(base + ["--description", "hetzner server:web 2026-12", "--amount", "4.51",
-                             "--category", "devfinance:hetzner", "--tags", "cli-anything-devfinance,hetzner",
-                             "--notes", "estimate"]))
-    old = (FF, tuple(base + ["--description", "hetzner server:old 2026-12", "--amount", "4.51",
-                             "--category", "devfinance:hetzner", "--tags", "cli-anything-devfinance,hetzner",
-                             "--notes", "estimate"]))
-    run = use(monkeypatch, {**ALL_OUT, **acct("EUR"), web: {"data": {"id": "1"}},
-                            old: SourceError(FF, "Request parameter error: Duplicate of transaction #9.")})
+def test_ledger_sync_creates_then_rerun_is_unchanged_without_local_log(monkeypatch, home):
+    ff = FakeFirefly("EUR")
+    with_firefly(monkeypatch, ff)
     cli("pull")
-    r = cli("ledger", "sync", "--firefly-account", "3", "--currency", "EUR", "--yes")
-    assert r.exit_code == 0, r.output
-    out = json.loads(r.output)
-    assert out["created"] == 1 and out["skipped_duplicate"] == 1 and out["failed"] == []
-    assert run.calls[-2] == (web[0], list(web[1]))
-    log = [json.loads(x) for x in (home / "audit.jsonl").read_text().splitlines()]
-    assert [e["result"] for e in log] == ["created", "duplicate"]
+    out = json.loads(sync("--currency", "EUR", "--yes").output)
+    assert out["created"] == 2 and out["failed"] == []
+    assert ff.writes[0] == ["transactions", "create", "--source-account", "3", "--type", "withdrawal",
+                            "--date", "2026-12-01", "--description", "hetzner server:web 2026-12",
+                            "--amount", "4.51", "--category", "devfinance:hetzner",
+                            "--tags", "cli-anything-devfinance,hetzner", "--notes", "estimate"]
+    (home / "audit.jsonl").unlink()  # another machine: Firefly itself says what's booked
+    out = json.loads(sync("--currency", "EUR", "--yes").output)
+    assert out["created"] == 0 and out["updated"] == 0 and out["unchanged"] == 2 and len(ff.writes) == 2
 
 
-def test_ledger_sync_skips_changed_estimate(monkeypatch, home):
+def test_ledger_sync_updates_changed_estimate(monkeypatch, home):
     write_config(home, sources=["porkbun"])
-    created = []
-
-    def first(out):
-        run = use(monkeypatch, {("cli-anything-porkbun", ("report", "renewals", "--days", "3660")): out,
-                                **acct("USD")})
-        monkeypatch.setattr(devfinance_cli, "_run", lambda exe, args: (created.append(args), {"data": {}})[1]
-                            if args[0] == "transactions" else run(exe, args))
-
-    first(PORKBUN_OUT)
+    ff = FakeFirefly("USD")
+    ff.add("porkbun domain:a.com 2026-12", "1.00")
+    moved = {("cli-anything-porkbun", ("report", "renewals", "--days", "3660")):
+             {"domains": [{**PORKBUN_OUT["domains"][0], "renewal_cents": 2400}]}}
+    with_firefly(monkeypatch, ff, moved)
     cli("pull")
-    assert json.loads(cli("ledger", "sync", "--firefly-account", "3", "--yes").output)["created"] == 1
-    moved = {"domains": [{**PORKBUN_OUT["domains"][0], "renewal_cents": 2400}]}
-    first(moved)
-    monkeypatch.setattr(devfinance_cli, "_now", lambda: NOW.replace(hour=11))
+    dry = json.loads(sync("--dry-run").output)
+    assert dry["create"] == [] and dry["update"][0]["booked"].startswith("1.00") and dry["update"][0]["amount"] == "2.00"
+    out = json.loads(sync("--yes").output)
+    assert out["updated"] == 1 and out["created"] == 0
+    assert ff.writes == [["transactions", "update", "--id", "1", "--amount", "2.00"]]
+    assert ff.groups[0]["amount"] == "2.00"
+
+
+def test_ledger_sync_conflict_and_orphan_left_alone(monkeypatch, home):
+    write_config(home, sources=["porkbun"])
+    ff = FakeFirefly("USD")
+    ff.add("porkbun domain:a.com 2026-12", "1.00")
+    ff.add("porkbun domain:a.com 2026-12", "1.00")       # booked twice by hand
+    ff.add("porkbun domain:gone.com 2026-12", "2.00")    # not in the snapshot any more
+    ff.add("rent 2026-12", "900.00", tags=())            # not ours
+    with_firefly(monkeypatch, ff)
     cli("pull")
-    dry = json.loads(cli("ledger", "sync", "--firefly-account", "3", "--dry-run").output)
-    assert dry["count"] == 0
-    assert dry["changed_since_booked"] == [
-        {"description": "porkbun domain:a.com 2026-12", "booked": "1.00", "now": "2.00"}]
-    out = json.loads(cli("ledger", "sync", "--firefly-account", "3", "--yes").output)
-    assert out["created"] == 0 and len(created) == 1 and out["changed_since_booked"][0]["now"] == "2.00"
+    out = json.loads(sync("--yes").output)
+    assert out["conflicts"] == [{"description": "porkbun domain:a.com 2026-12", "ids": ["1", "2"], "now": "1.00"}]
+    assert out["orphans"] == [{"description": "porkbun domain:gone.com 2026-12", "ids": ["3"]}]
+    assert ff.writes == []
 
 
-def test_ledger_sync_failure_exit_1(monkeypatch, home):
-    use(monkeypatch, ALL_OUT)
+def test_ledger_sync_reads_every_page(monkeypatch, home):
+    write_config(home, sources=["porkbun"])
+    ff = FakeFirefly("USD", page_size=1)
+    ff.add("other 2026-12", "5.00", tags=())
+    ff.add("porkbun domain:a.com 2026-12", "1.00")       # on page 2
+    with_firefly(monkeypatch, ff)
     cli("pull")
-    outputs = {**ALL_OUT, **acct("USD")}
+    out = json.loads(sync("--yes").output)
+    assert out["created"] == 0 and out["unchanged"] == 1
 
-    def run(exe, args):
-        if args[:2] == ["transactions", "create"]:
-            raise SourceError(FF, "Request failed: 500")
-        return outputs[(exe, tuple(args))]
 
-    monkeypatch.setattr(devfinance_cli, "_run", run)
-    r = cli("ledger", "sync", "--firefly-account", "3", "--yes")
-    assert r.exit_code == 1
-    assert "500" in json.loads(r.output)["failed"][0]["error"]
+def test_ledger_sync_duplicate_counted_failure_exit_1(monkeypatch, home):
+    ff = FakeFirefly("USD")
+    ff.fail_create = "Request parameter error: Duplicate of transaction #9."
+    with_firefly(monkeypatch, ff)
+    cli("pull")
+    out = json.loads(sync("--yes").output)
+    assert out["skipped_duplicate"] == 1 and out["failed"] == []
+    ff.fail_create = "Request failed: 500"
+    r = sync("--yes")
+    assert r.exit_code == 1 and "500" in json.loads(r.output)["failed"][0]["error"]
+    log = [json.loads(x) for x in (home / "audit.jsonl").read_text().splitlines()]
+    assert [e["result"] for e in log] == ["duplicate", "failed"]
+
+
+def test_ledger_sync_unreadable_firefly_list_writes_nothing(monkeypatch, home):
+    ff = FakeFirefly("USD")
+    real = ff.__call__
+    ff_calls = lambda args: {"data": [{"attributes": {"transactions": [{}]}}]} \
+        if args[:2] == ["transactions", "list"] else real(args)  # noqa: E731
+    run = fake_run(ALL_OUT)
+    monkeypatch.setattr(devfinance_cli, "_run", lambda exe, a: ff_calls(list(a)) if exe == FF else run(exe, a))
+    cli("pull")
+    r = sync("--yes")
+    assert r.exit_code == 1 and "unexpected transactions list output" in r.output
+    assert ff.writes == []
 
 
 def test_ledger_sync_firefly_not_configured(monkeypatch, home):
@@ -567,7 +670,7 @@ def test_ledger_sync_firefly_not_configured(monkeypatch, home):
         return ALL_OUT[(exe, tuple(args))]
 
     monkeypatch.setattr(devfinance_cli, "_run", run)
-    r = cli("ledger", "sync", "--firefly-account", "3", "--yes")
+    r = sync("--yes")
     assert r.exit_code == 1 and "FIREFLY_III" in json.loads(r.output)["error"]
 
 
@@ -603,3 +706,41 @@ def test_minor_to_decimal_isk_ugx():
 
 def test_audit_list(home):
     assert json.loads(cli("audit", "list").output)["count"] == 0
+
+
+def test_ledger_plan_every_combination():
+    """Each description: in the snapshot or not × booked 0, 1 or 2 times × same or other
+    amount × our tag or not. Rules: create only when not booked, update only a single
+    booking with another amount, never touch a conflict, never write an orphan."""
+    import itertools
+
+    from cli_anything.devfinance.core.ledger import plan
+
+    shapes = list(itertools.product([True, False], [0, 1, 2], ["1.00", "2.00"], [True, False]))
+    broken = []
+    for combo in itertools.product(shapes, repeat=2):
+        planned, booked = [], {}
+        for i, (in_snap, n, amt, ours) in enumerate(combo):
+            d = f"src item:{i} 2026-12"
+            if in_snap:
+                planned.append({"description": d, "amount": "1.00"})
+            if n:
+                booked[d] = [{"id": f"{i}-{k}", "amount": amt + "000",
+                              "tags": ["cli-anything-devfinance"] if ours else []} for k in range(n)]
+        r = plan(planned, booked)
+        written = {p["description"] for p in r["create"]} | {p["description"] for p in r["update"]}
+        for p in r["create"]:
+            if booked.get(p["description"]):
+                broken.append(("create while booked", combo))
+        for p in r["update"]:
+            hits = booked.get(p["description"]) or []
+            if len(hits) != 1 or Decimal(hits[0]["amount"]) == Decimal(p["amount"]):
+                broken.append(("bad update", combo))
+        if written & {c["description"] for c in r["conflicts"]}:
+            broken.append(("wrote a conflict", combo))
+        if written & {o["description"] for o in r["orphans"]}:
+            broken.append(("wrote an orphan", combo))
+        accounted = written | {c["description"] for c in r["conflicts"]} | {u["description"] for u in r["unchanged"]}
+        if accounted != {p["description"] for p in planned}:
+            broken.append(("line dropped from the plan", combo))
+    assert not broken, broken[:3]

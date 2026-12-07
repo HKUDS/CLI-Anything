@@ -43,6 +43,8 @@ cli-anything-devfinance --json audit list
 
 ## Output shapes
 
+`pull`: `{"snapshot", "month", "lines", "by_source": {"stripe": 1}, "sources": {"porkbun": {"status": "partial", "error": "...", "lines": 3}}, "errors": {"porkbun": "partial: ..."}}`. Status per source: `ok`, `partial`, `failed`, `not_pulled`.
+
 `report month`:
 
 ```json
@@ -56,11 +58,13 @@ cli-anything-devfinance --json audit list
 
 `find unused`: `{"data": [{"source", "item", "reason", "monthly", "currency"}], "errors": {}}`.
 
-`ledger sync --yes`: `{"created", "skipped_duplicate", "failed": [{"description", "error"}], "changed_since_booked": [{"description", "booked", "now"}], "complete", "source_errors"}`. Exit 1 if `failed` non-empty. `changed_since_booked` non-empty → tell the user to edit those Firefly transactions. They were not sent.
+`ledger sync --dry-run`: `{"create": [...], "update": [{"description", "id", "booked", "amount"}], "unchanged": N, "conflicts": [{"description", "ids", "now"}], "orphans": [{"description", "ids"}], "account_currency", "currency_ok", "complete", "source_errors"}`.
+
+`ledger sync --yes`: same minus the lists, plus `{"created", "updated", "skipped_duplicate", "failed": [{"description", "error"}]}`. Exit 1 if `failed` non-empty. `conflicts` (booked twice) or `orphans` (booked, no longer in the snapshot) non-empty → tell the user. Devfinance never deletes.
 
 ## Errors
 
-`{"error": "...", "type": "..."}`, exit 1. A source failing during `pull` lands in `errors` and the rest still save. All sources failing → exit 1.
+`{"error": "...", "type": "..."}`, exit 1. A source failing during `pull` lands in `errors` (and `sources.<name>.status`) and the rest still save. All sources failing → exit 1.
 
 ## Config
 

@@ -12,6 +12,7 @@ Usage:
 
 from __future__ import annotations
 
+import calendar
 import functools
 import json
 import os
@@ -25,12 +26,14 @@ from pathlib import Path
 import click
 
 from cli_anything.devfinance import __version__
+from cli_anything.devfinance.core import ledger as led
 from cli_anything.devfinance.core.config import KNOWN_SOURCES, Config
+from cli_anything.devfinance.core.coverage import CONTRACT_ERRORS, collect, gaps
 from cli_anything.devfinance.core.model import Line
 from cli_anything.devfinance.core.money import fmt
 from cli_anything.devfinance.core.reports import burn, month_report, runway, to_base
-from cli_anything.devfinance.core.runner import PartialSource, SourceError, install_hint, run_cli
-from cli_anything.devfinance.core.snapshots import latest_per_month, load_all, missing_sources, save
+from cli_anything.devfinance.core.runner import SourceError, install_hint, run_cli
+from cli_anything.devfinance.core.snapshots import latest_per_month, load_all, save
 from cli_anything.devfinance.sources import SOURCES
 
 FIREFLY = "cli-anything-firefly-iii"
@@ -66,28 +69,6 @@ def _audit(entry: dict) -> None:
     row = {"ts": _now().isoformat(timespec="seconds"), **entry}
     with path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(row) + "\n")
-
-
-def _booked(account_id: int) -> dict:
-    """description -> amount last booked in Firefly by ledger sync (from audit.jsonl)."""
-    path = _home() / "audit.jsonl"
-    out: dict = {}
-    if not path.is_file():
-        return out
-    for line in path.read_text(encoding="utf-8").splitlines():
-        r = json.loads(line) if line.strip() else {}
-        if (r.get("action") == "ledger.create" and r.get("result") in ("created", "duplicate")
-                and r.get("account", account_id) == account_id):
-            out[r["description"]] = r["amount"]
-    return out
-
-
-def _gaps(snap: dict, cfg: Config) -> dict:
-    """Snapshot errors plus enabled sources the snapshot never covered."""
-    errors = dict(snap.get("errors") or {})
-    for name in missing_sources(snap, cfg.sources):
-        errors.setdefault(name, "not in this snapshot (enabled after it was taken)")
-    return errors
 
 
 def _out(st: dict, data, message: str = ""):
@@ -185,27 +166,21 @@ def pull(st, only):
     names = list(dict.fromkeys(only or cfg.sources))
     now = _now()
     month = now.strftime("%Y-%m")
+    records = {n: {"status": "not_pulled", "error": "left out by --source", "lines": 0}
+               for n in cfg.sources if n not in names}
     lines: list[Line] = []
-    counts, errors = {}, {}
-    for name in cfg.sources:
-        if name not in names:
-            errors[name] = "not pulled (left out by --source)"
     for name in names:
-        try:
-            got = SOURCES[name].fetch(_run, month)
-        except PartialSource as e:
-            got = e.lines
-            errors[name] = str(e)
-        except (SourceError, ValueError, KeyError, TypeError) as e:
-            errors[name] = str(e)
-            continue
-        lines.extend(got)
-        counts[name] = len(got)
-    if not counts:
-        raise RuntimeError("No source returned data. " + "; ".join(f"{k}: {v}" for k, v in errors.items()))
-    path = save(_home(), lines, errors, now, sources=list(cfg.sources) + names)
+        r = collect(name, lambda: SOURCES[name].fetch(_run, month))
+        records[name] = r.record()
+        lines.extend(r.lines)
+    if not any(r["status"] in ("ok", "partial") for r in records.values()):
+        raise RuntimeError("No source returned data. " + "; ".join(
+            f"{k}: {v['error']}" for k, v in records.items()))
+    path = save(_home(), lines, records, now)
+    snap = {"sources": records}
     _out(st, {"snapshot": str(path), "month": month, "lines": len(lines),
-              "by_source": counts, "errors": errors})
+              "by_source": {n: r["lines"] for n, r in records.items() if r["status"] in ("ok", "partial")},
+              "sources": dict(sorted(records.items())), "errors": gaps(snap, cfg.sources)})
 
 
 # ── reports ──────────────────────────────────────────────────────────
@@ -226,7 +201,7 @@ def report_month(st, month):
     snap = _latest_snapshot(month)
     lines = [Line.from_dict(d) for d in snap["lines"]]
     r = month_report(lines, cfg.base_currency, cfg.fx)
-    errors = _gaps(snap, cfg)
+    errors = gaps(snap, cfg.sources)
     _out(st, {"month": snap["month"], "taken_at": snap["taken_at"], **r,
               "complete": not errors, "source_errors": errors})
 
@@ -294,10 +269,10 @@ def find_unused(st):
         mod = SOURCES[name]
         if not hasattr(mod, "unused"):
             continue
-        try:
-            rows.extend(mod.unused(_run, today))
-        except (SourceError, ValueError, KeyError, TypeError) as e:
-            errors[name] = str(e)
+        r = collect(name, lambda: mod.unused(_run, today))
+        rows.extend(r.lines)
+        if r.error:
+            errors[name] = r.error
     _out(st, {"data": rows, "count": len(rows), "errors": errors})
 
 
@@ -330,77 +305,104 @@ def ledger():
 @click.pass_obj
 @handle_error
 def ledger_sync(st, firefly_account, month, currency, dry_run, yes, allow_partial):
-    """One Firefly withdrawal per spend line. Firefly rejects duplicates, so re-runs are safe.
-
-    A line already booked with another amount is not sent again. It is listed
-    in changed_since_booked so the user can edit the Firefly transaction.
+    """One Firefly withdrawal per spend line. Reads what is already booked in
+    Firefly first: new lines are created, changed amounts are updated, the
+    rest is left alone. Safe to re-run, from any machine. Rules in core/ledger.py.
     """
     cfg = _config()
     snap = _latest_snapshot(month)
-    errors = _gaps(snap, cfg)
+    errors = gaps(snap, cfg.sources)
     cur = (currency or cfg.base_currency).upper()
     planned = []
     for d in snap["lines"]:
         x = Line.from_dict(d)
         if x.kind != "spend" or x.currency != cur:
             continue
-        planned.append({"description": f"{x.source} {x.item} {x.month}", "amount": fmt(x.amount, x.currency),
+        planned.append({"description": led.description(x), "amount": fmt(x.amount, x.currency),
                         "currency": x.currency, "date": f"{x.month}-01",
                         "category": f"devfinance:{x.source}",
-                        "tags": f"cli-anything-devfinance,{x.source}", "estimate": x.estimate})
-    # Same line booked before with another amount (estimate moved between
-    # pulls): Firefly would take it as a new withdrawal, not a duplicate.
-    booked = _booked(firefly_account)
-    changed = [{"description": p["description"], "booked": booked[p["description"]], "now": p["amount"]}
-               for p in planned if p["description"] in booked and booked[p["description"]] != p["amount"]]
-    skip = {c["description"] for c in changed}
-    planned = [p for p in planned if p["description"] not in skip]
+                        "tags": f"{led.TAG},{x.source}", "estimate": x.estimate})
+    acct_cur = _firefly_currency(firefly_account)
+    todo = led.plan(planned, _firefly_booked(firefly_account, snap["month"]))
+    summary = {"month": snap["month"], "currency": cur, "account_currency": acct_cur,
+               "currency_ok": acct_cur == cur, "complete": not errors, "source_errors": errors,
+               "create": todo["create"], "update": todo["update"],
+               "unchanged": len(todo["unchanged"]), "conflicts": todo["conflicts"],
+               "orphans": todo["orphans"]}
     if dry_run:
-        acct_cur = _firefly_currency(firefly_account)
-        _out(st, {"dry_run": True, "month": snap["month"], "currency": cur,
-                  "account_currency": acct_cur, "currency_ok": acct_cur == cur,
-                  "complete": not errors, "source_errors": errors,
-                  "count": len(planned), "planned": planned, "changed_since_booked": changed},
-             "Dry run. Nothing written to Firefly.")
+        _out(st, {"dry_run": True, **summary}, "Dry run. Nothing written to Firefly.")
         return
     if not yes:
-        raise GuardError(f"Would create {len(planned)} Firefly transaction(s). "
-                         "Preview with --dry-run, then re-run with --yes.")
+        raise GuardError(f"Would create {len(todo['create'])} and update {len(todo['update'])} "
+                         "Firefly transaction(s). Preview with --dry-run, then re-run with --yes.")
     if errors and not allow_partial:
         raise GuardError(f"Snapshot for {snap['month']} is missing source(s): {', '.join(sorted(errors))}. "
                          "Their spend would be left out. Fix and re-run pull, or pass --allow-partial.")
-    acct_cur = _firefly_currency(firefly_account)
     if acct_cur != cur:
         raise GuardError(f"Firefly account {firefly_account} is in {acct_cur}, lines are {cur}. "
                          f"The Firefly CLI can't set a currency per transaction, so amounts would be "
                          f"booked as {acct_cur}. Use an account in {cur} or --currency {acct_cur}.")
-    created, dupes, failed = 0, 0, []
-    for p in planned:
+    created, updated, dupes, failed = 0, 0, 0, []
+    for p in todo["create"]:
         args = ["transactions", "create", "--source-account", str(firefly_account),
                 "--type", "withdrawal", "--date", p["date"],
                 "--description", p["description"], "--amount", p["amount"],
                 "--category", p["category"], "--tags", p["tags"]]
         if p["estimate"]:
             args += ["--notes", "estimate"]
-        entry = {"action": "ledger.create", "account": firefly_account, "description": p["description"],
-                 "amount": p["amount"], "currency": p["currency"]}
-        try:
-            _run(FIREFLY, args)
-        except SourceError as e:
-            if "duplicate" in str(e).lower():
-                dupes += 1
-                _audit({**entry, "result": "duplicate"})
-            else:
-                failed.append({"description": p["description"], "error": str(e)})
-                _audit({**entry, "result": "failed", "error": str(e)})
-            continue
-        created += 1
-        _audit({**entry, "result": "created"})
-    _out(st, {"month": snap["month"], "currency": cur, "created": created,
-              "skipped_duplicate": dupes, "failed": failed, "changed_since_booked": changed,
-              "complete": not errors, "source_errors": errors})
+        res = _firefly_write("ledger.create", firefly_account, p, args, failed)
+        if res == "ok":
+            created += 1
+        elif res == "duplicate":
+            dupes += 1
+    for p in todo["update"]:
+        args = ["transactions", "update", "--id", p["id"], "--amount", p["amount"]]
+        if _firefly_write("ledger.update", firefly_account, p, args, failed) == "ok":
+            updated += 1
+    done = {k: v for k, v in summary.items() if k not in ("create", "update")}
+    _out(st, {**done, "created": created, "updated": updated, "skipped_duplicate": dupes,
+              "failed": failed})
     if failed and not _repl_mode:
         sys.exit(1)
+
+
+def _firefly_booked(account_id: int, month: str) -> dict:
+    """Withdrawals already in Firefly for this account and month, all pages.
+    Can't read them → error before any write, never a blind create."""
+    year, mon = (int(x) for x in month.split("-"))
+    last = calendar.monthrange(year, mon)[1]
+    pages, page = [], 1
+    while True:
+        res = _run(FIREFLY, ["transactions", "list", "--start", f"{month}-01",
+                             "--end", f"{month}-{last:02d}", "--type", "withdrawal",
+                             "--source-account", str(account_id), "--limit", "500",
+                             "--page", str(page)])
+        pages.append(res)
+        total = int((((res.get("meta") or {}).get("pagination") or {}).get("total_pages")) or 1)
+        if page >= total:
+            break
+        page += 1
+    try:
+        return led.booked_from_firefly(pages, account_id)
+    except CONTRACT_ERRORS as e:
+        raise SourceError(FIREFLY, f"unexpected transactions list output: {type(e).__name__}: {e}") from None
+
+
+def _firefly_write(action: str, account_id: int, p: dict, args: list, failed: list) -> str:
+    """One Firefly write + audit row. Returns ok, duplicate or failed."""
+    entry = {"action": action, "account": account_id, "description": p["description"],
+             "amount": p["amount"], "currency": p["currency"], **({"id": p["id"]} if "id" in p else {})}
+    try:
+        _run(FIREFLY, args)
+    except SourceError as e:
+        if action == "ledger.create" and "duplicate" in str(e).lower():
+            _audit({**entry, "result": "duplicate"})
+            return "duplicate"
+        failed.append({"description": p["description"], "error": str(e)})
+        _audit({**entry, "result": "failed", "error": str(e)})
+        return "failed"
+    _audit({**entry, "result": "ok"})
+    return "ok"
 
 
 @cli.group()

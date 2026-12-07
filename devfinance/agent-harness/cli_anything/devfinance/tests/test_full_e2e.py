@@ -75,18 +75,30 @@ print(json.dumps(table[key]))
 '''
 
 FIREFLY_SCRIPT = '''#!{python}
-import json, sys
+# Fake Firefly: transactions kept in a JSON file. Writes also go to the log.
+import json, os, sys
 log = {log!r}
+store = log + ".store"
 args = sys.argv[1:]
+opt = dict(zip(args[3::2], args[4::2]))
+groups = json.load(open(store)) if os.path.exists(store) else []
 if args[1:3] == ["accounts", "get"]:
-    print(json.dumps({{"data": {{"id": args[4], "attributes": {{"currency_code": "EUR"}}}}}})); sys.exit(0)
-seen = open(log).read().splitlines() if __import__("os").path.exists(log) else []
-line = json.dumps(args)
-if line in seen:
-    sys.stderr.write("Traceback...\\nRuntimeError: Request parameter error: Duplicate of transaction #1.\\n")
-    sys.exit(1)
-open(log, "a").write(line + "\\n")
-print(json.dumps({{"data": {{"id": str(len(seen) + 1)}}}}))
+    print(json.dumps({{"data": {{"id": opt["--id"], "attributes": {{"currency_code": "EUR"}}}}}})); sys.exit(0)
+if args[1:3] == ["transactions", "list"]:
+    rows = [g for g in groups if g["source_id"] == opt["--source-account"]]
+    print(json.dumps({{"data": [{{"id": g["id"], "attributes": {{"transactions": [
+        {{"description": g["description"], "amount": g["amount"], "source_id": g["source_id"],
+          "type": "withdrawal", "tags": g["tags"]}}]}}}} for g in rows],
+        "meta": {{"pagination": {{"total_pages": 1}}}}}})); sys.exit(0)
+open(log, "a").write(json.dumps(args) + "\\n")
+if args[1:3] == ["transactions", "create"]:
+    groups.append({{"id": str(len(groups) + 1), "description": opt["--description"],
+                    "amount": opt["--amount"], "source_id": opt["--source-account"],
+                    "tags": opt["--tags"].split(",")}})
+elif args[1:3] == ["transactions", "update"]:
+    next(g for g in groups if g["id"] == opt["--id"])["amount"] = opt["--amount"]
+json.dump(groups, open(store, "w"))
+print(json.dumps({{"data": {{"id": groups[-1]["id"]}}}}))
 '''
 
 
@@ -156,22 +168,24 @@ class TestFakeSiblings:
         assert [x["item"] for x in unused["data"]] == ["server:old"]
 
         plan = ok(["ledger", "sync", "--firefly-account", "7", "--currency", "EUR", "--dry-run"])
-        assert plan["count"] == 2 and plan["currency_ok"] is True and plan["complete"] is True
+        assert len(plan["create"]) == 2 and plan["currency_ok"] is True and plan["complete"] is True
         r = _run(["--json", "ledger", "sync", "--firefly-account", "7", "--yes"], env)  # USD lines, EUR account
         assert r.returncode == 1 and "in EUR, lines are USD" in json.loads(r.stdout)["error"]
         assert not ff_log.exists()
 
         first = ok(["ledger", "sync", "--firefly-account", "7", "--currency", "EUR", "--yes"])
-        assert first["created"] == 2 and first["skipped_duplicate"] == 0
+        assert first["created"] == 2 and first["updated"] == 0
         sent = [json.loads(x) for x in ff_log.read_text().splitlines()]
         assert sent[0][:3] == ["--json", "transactions", "create"]
         assert "hetzner server:web " + month["month"] in sent[0]
 
+        # Re-run reads Firefly first: nothing new to write.
         again = ok(["ledger", "sync", "--firefly-account", "7", "--currency", "EUR", "--yes"])
-        assert again["created"] == 0 and again["skipped_duplicate"] == 2
+        assert again["created"] == 0 and again["updated"] == 0 and again["unchanged"] == 2
+        assert len(ff_log.read_text().splitlines()) == 2
 
-        results = [x["result"] for x in ok(["audit", "list"])["data"]]
-        assert results == ["created", "created", "duplicate", "duplicate"]
+        results = [(x["action"], x["result"]) for x in ok(["audit", "list"])["data"]]
+        assert results == [("ledger.create", "ok"), ("ledger.create", "ok")]
         print(f"\n  Snapshot: {pulled['snapshot']}\n  Net {month['net_base']} USD/month (estimate)")
 
 

@@ -49,6 +49,8 @@ def run_cli(exe: str, args: list[str], run=subprocess.run, which=shutil.which) -
         proc = run([path, "--json", *args], capture_output=True, text=True, timeout=TIMEOUT)
     except subprocess.TimeoutExpired:
         raise SourceError(exe, f"timed out after {TIMEOUT}s") from None
+    except OSError as e:  # found on PATH but can't start: broken venv, bad shebang, no exec bit
+        raise SourceError(exe, f"could not start {path}: {e}") from None
     try:
         data = json.loads(proc.stdout) if proc.stdout.strip() else None
     except ValueError:

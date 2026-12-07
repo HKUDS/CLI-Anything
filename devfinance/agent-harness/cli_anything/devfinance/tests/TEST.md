@@ -4,7 +4,7 @@
 
 | File | Count | Needs |
 |---|---|---|
-| `test_core.py` | 53 | nothing. Fake `run` callable, Click `CliRunner`, tmp home |
+| `test_core.py` | 60 | nothing. Fake `run` callable, Click `CliRunner`, tmp home |
 | `test_full_e2e.py` `TestCLISubprocess` | 4 | installed `cli-anything-devfinance`, no siblings on PATH |
 | `test_full_e2e.py` `TestFakeSiblings` | 1 | nothing. Test writes fake sibling executables |
 | `test_full_e2e.py` `TestLive` | 1 | real sibling CLIs + their keys + `CLI_ANYTHING_DEVFINANCE_LIVE=1` |
@@ -13,17 +13,19 @@
 
 - `model`: round trip, bad kind, bad month, currency upper-cased.
 - `money`: 2 dp rounding half up, minor units for 2, 0 and 3 decimal currencies, output keeps the currency's decimals (KWD 3, JPY 0), no exponent notation in str.
-- `runner`: missing exe → pip line (+ PR number and README pointer for unmerged sources), `--json` passed + absolute path + timeout + no shell, JSON `error` used, stderr fallback, bad JSON, timeout.
+- `coverage`: records read from every snapshot version (v3 status dict, v2 list + errors, v1 lines + errors), `gaps()` flags partial, not_pulled and sources enabled after the snapshot, `collect()` turns bad sibling output into `failed` but lets a devfinance bug (NameError) raise.
+- `ledger`: plan over every combination of in-snapshot × booked 0/1/2 × same/other amount × our tag: create only when not booked, update only a single booking with another amount, conflicts and orphans never written, no line dropped from the plan.
+- `runner`: missing exe → pip line (+ PR number and README pointer for unmerged sources), `--json` passed + absolute path + timeout + no shell, JSON `error` used, stderr fallback, bad JSON, timeout, can't start (OSError) → `SourceError`.
 - `sources`: Stripe MRR per currency, Hetzner per server + off-but-billed, Porkbun renewal / 12 + unknown price → partial, not $0 + 60-day window (auto-renew on only).
 - `config`: defaults, load + upper-casing + Decimal, unknown source refused.
 - `reports`: `to_base` with and without rates, month report with fx, missing fx → null, burn over last N months, runway burning + profitable, empty burn, months with source errors left out of burn.
-- `snapshots`: source coverage saved, missing sources from coverage or legacy fallback, file name from UTC time, sorted load, latest per month wins.
-- `devfinance_cli`: sources installed flags, pull keeps per-source errors, `--source` filter marks the other enabled sources not pulled, repeated source fetched once, month pulled before a source was enabled left out of burn + month incomplete, partial source keeps priced lines + month incomplete, all fail → exit 1 + no file, report before pull, report month, runway needs cash, runway burning, runway missing fx, burn, find unused with one source down, runway `incomplete` when a spend source failed, month `complete: false`, ledger dry run (account currency read, no writes) + needs `--yes`, currency filter, account currency mismatch refused, partial snapshot refused then `--allow-partial`, estimate changed since booked → skipped + `changed_since_booked`, `--yes` exact Firefly args + duplicate counted + audit, Firefly failure → exit 1, Firefly not configured, ISK/UGX x100, audit list.
+- `snapshots`: per-source status saved, file name from UTC time, sorted load, latest per month wins.
+- `devfinance_cli`: sources installed flags, pull keeps per-source errors, `--source` filter marks the other enabled sources not pulled, repeated source fetched once, month pulled before a source was enabled left out of burn + month incomplete, partial source keeps priced lines + month incomplete, all fail → exit 1 + no file, report before pull, report month, runway needs cash, runway burning, runway missing fx, burn, find unused with one source down, runway `incomplete` when a spend source failed, month `complete: false`, ledger (in-memory fake Firefly): dry run writes nothing + needs `--yes`, currency filter, account currency mismatch refused, partial snapshot refused then `--allow-partial`, `--yes` exact create args, re-run with the local log deleted → all unchanged, changed estimate → `transactions update` of that id, double booking + orphan listed and untouched, every list page read, duplicate counted + failure exit 1 + audit, unreadable list → error and no writes, Firefly not configured, ISK/UGX x100, audit list.
 
 ### E2E scenarios
 
 - **Offline subprocess.** Help lists groups. `sources` shows none installed. `report month` before pull → error. `pull` with no siblings → exit 1, install hint.
-- **Fake siblings, real subprocess.** Solo dev with $500 MRR, two Hetzner boxes (one off), one domain. Test writes executables named like the real CLIs that print the same JSON shapes, puts them first on PATH. `sources` all installed → `pull` (4 lines) → `report month` (net 489.08 USD with EUR at 1.10) → `burn` → `runway` profitable → `find unused` (the off server) → `ledger sync --dry-run` (2, account EUR matches) → USD lines into the EUR account refused, nothing written → `--yes` (2 created, args checked in the fake Firefly log) → `--yes` again (2 duplicates) → audit = created, created, duplicate, duplicate.
+- **Fake siblings, real subprocess.** Solo dev with $500 MRR, two Hetzner boxes (one off), one domain. Test writes executables named like the real CLIs that print the same JSON shapes, puts them first on PATH. `sources` all installed → `pull` (4 lines) → `report month` (net 489.08 USD with EUR at 1.10) → `burn` → `runway` profitable → `find unused` (the off server) → `ledger sync --dry-run` (2, account EUR matches) → USD lines into the EUR account refused, nothing written → `--yes` (2 created, args checked in the fake Firefly log) → `--yes` again (reads Firefly: 2 unchanged, nothing sent) → audit = 2 creates.
 - **Live, opt-in.** Real `pull` + `report month` against whatever siblings + keys are set up.
 
 ## Part 2: results
@@ -33,7 +35,7 @@ macOS, Python 3.14.3, installed command (`CLI_ANYTHING_FORCE_INSTALLED=1`), no k
 ```
 cli_anything/devfinance/tests/test_core.py::test_line_roundtrip PASSED
 cli_anything/devfinance/tests/test_core.py::test_line_validates PASSED
-cli_anything/devfinance/tests/test_core.py::test_d2 PASSED
+cli_anything/devfinance/tests/test_core.py::test_fmt_two_decimals PASSED
 cli_anything/devfinance/tests/test_core.py::test_fmt_uses_currency_decimals PASSED
 cli_anything/devfinance/tests/test_core.py::test_month_report_keeps_three_decimals PASSED
 cli_anything/devfinance/tests/test_core.py::test_minor_to_decimal PASSED
@@ -56,7 +58,10 @@ cli_anything/devfinance/tests/test_core.py::test_month_report_with_fx PASSED
 cli_anything/devfinance/tests/test_core.py::test_month_report_missing_fx PASSED
 cli_anything/devfinance/tests/test_core.py::test_burn_and_runway PASSED
 cli_anything/devfinance/tests/test_core.py::test_burn_missing_fx_and_empty PASSED
-cli_anything/devfinance/tests/test_core.py::test_missing_sources_uses_coverage_and_legacy_fallback PASSED
+cli_anything/devfinance/tests/test_core.py::test_coverage_records_every_snapshot_version PASSED
+cli_anything/devfinance/tests/test_core.py::test_gaps_is_the_one_completeness_rule PASSED
+cli_anything/devfinance/tests/test_core.py::test_collect_boundary PASSED
+cli_anything/devfinance/tests/test_core.py::test_run_cli_launch_failure_is_source_error PASSED
 cli_anything/devfinance/tests/test_core.py::test_snapshots_roundtrip PASSED
 cli_anything/devfinance/tests/test_core.py::test_sources PASSED
 cli_anything/devfinance/tests/test_core.py::test_pull_saves_snapshot_and_keeps_errors PASSED
@@ -72,25 +77,29 @@ cli_anything/devfinance/tests/test_core.py::test_report_runway_burning PASSED
 cli_anything/devfinance/tests/test_core.py::test_report_runway_missing_fx PASSED
 cli_anything/devfinance/tests/test_core.py::test_report_burn PASSED
 cli_anything/devfinance/tests/test_core.py::test_find_unused PASSED
-cli_anything/devfinance/tests/test_core.py::test_ledger_sync_dry_run_and_needs_yes PASSED
+cli_anything/devfinance/tests/test_core.py::test_ledger_sync_dry_run_is_read_only_and_needs_yes PASSED
 cli_anything/devfinance/tests/test_core.py::test_ledger_sync_currency_filter PASSED
 cli_anything/devfinance/tests/test_core.py::test_ledger_sync_refuses_account_currency_mismatch PASSED
 cli_anything/devfinance/tests/test_core.py::test_ledger_sync_refuses_partial_snapshot PASSED
-cli_anything/devfinance/tests/test_core.py::test_ledger_sync_yes PASSED
-cli_anything/devfinance/tests/test_core.py::test_ledger_sync_skips_changed_estimate PASSED
-cli_anything/devfinance/tests/test_core.py::test_ledger_sync_failure_exit_1 PASSED
+cli_anything/devfinance/tests/test_core.py::test_ledger_sync_creates_then_rerun_is_unchanged_without_local_log PASSED
+cli_anything/devfinance/tests/test_core.py::test_ledger_sync_updates_changed_estimate PASSED
+cli_anything/devfinance/tests/test_core.py::test_ledger_sync_conflict_and_orphan_left_alone PASSED
+cli_anything/devfinance/tests/test_core.py::test_ledger_sync_reads_every_page PASSED
+cli_anything/devfinance/tests/test_core.py::test_ledger_sync_duplicate_counted_failure_exit_1 PASSED
+cli_anything/devfinance/tests/test_core.py::test_ledger_sync_unreadable_firefly_list_writes_nothing PASSED
 cli_anything/devfinance/tests/test_core.py::test_ledger_sync_firefly_not_configured PASSED
 cli_anything/devfinance/tests/test_core.py::test_burn_skips_months_with_source_errors PASSED
 cli_anything/devfinance/tests/test_core.py::test_report_runway_incomplete PASSED
 cli_anything/devfinance/tests/test_core.py::test_minor_to_decimal_isk_ugx PASSED
 cli_anything/devfinance/tests/test_core.py::test_audit_list PASSED
+cli_anything/devfinance/tests/test_core.py::test_ledger_plan_every_combination PASSED
 cli_anything/devfinance/tests/test_full_e2e.py::TestCLISubprocess::test_help PASSED
 cli_anything/devfinance/tests/test_full_e2e.py::TestCLISubprocess::test_sources_none_installed PASSED
 cli_anything/devfinance/tests/test_full_e2e.py::TestCLISubprocess::test_report_without_snapshot PASSED
 cli_anything/devfinance/tests/test_full_e2e.py::TestCLISubprocess::test_pull_with_no_siblings PASSED
 cli_anything/devfinance/tests/test_full_e2e.py::TestFakeSiblings::test_full_flow PASSED
 cli_anything/devfinance/tests/test_full_e2e.py::TestLive::test_pull_and_month SKIPPED
-======================== 58 passed, 1 skipped in 1.57s =========================
+======================== 65 passed, 1 skipped in 1.57s =========================
 ```
 
 Live run needs real keys. Not run here.

@@ -25,6 +25,3 @@ def fmt(value: Decimal, currency: str) -> str:
     """Amount as a string with the currency's own decimals (KWD 3, JPY 0, USD 2)."""
     return str(Decimal(value).quantize(Decimal(1).scaleb(-places(currency)), rounding=ROUND_HALF_UP))
 
-
-def d2(value: Decimal) -> str:
-    return fmt(value, "usd")
