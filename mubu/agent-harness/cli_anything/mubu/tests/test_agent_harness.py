@@ -78,14 +78,14 @@ class AgentHarnessPackagingTests(unittest.TestCase):
             self.assertFalse((SOFTWARE_ROOT / "setup.py").exists())
             self.assertTrue((SOFTWARE_ROOT / "agent-harness" / "setup.py").is_file())
             return
-        setup_text = (STANDALONE_ROOT / "setup.py").read_text()
+        setup_text = (STANDALONE_ROOT / "setup.py").read_text(encoding="utf-8")
         self.assertIn('find_namespace_packages(where="agent-harness"', setup_text)
         self.assertIn('package_dir={"": "agent-harness"}', setup_text)
 
     def test_setup_files_declare_click_runtime_dependency(self):
-        harness_setup = (HARNESS_ROOT / "setup.py").read_text()
+        harness_setup = (HARNESS_ROOT / "setup.py").read_text(encoding="utf-8")
         if STANDALONE_ROOT is not None:
-            root_setup = (STANDALONE_ROOT / "setup.py").read_text()
+            root_setup = (STANDALONE_ROOT / "setup.py").read_text(encoding="utf-8")
             self.assertIn('"click>=8.0"', root_setup)
         self.assertIn('"click>=8.0"', harness_setup)
 
@@ -94,7 +94,7 @@ class AgentHarnessPackagingTests(unittest.TestCase):
         self.assertTrue((HARNESS_ROOT / "templates" / "SKILL.md.template").is_file())
 
     def test_repl_skin_matches_cli_anything_copy_shape(self):
-        repl_skin = (HARNESS_ROOT / "cli_anything" / "mubu" / "utils" / "repl_skin.py").read_text()
+        repl_skin = (HARNESS_ROOT / "cli_anything" / "mubu" / "utils" / "repl_skin.py").read_text(encoding="utf-8")
         self.assertIn('"""cli-anything REPL Skin — Unified terminal interface for all CLI harnesses.', repl_skin)
         self.assertIn("Copy this file into your CLI package at:", repl_skin)
         self.assertIn("skin.print_goodbye()", repl_skin)
@@ -115,7 +115,7 @@ class AgentHarnessPackagingTests(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(result.returncode, 0, msg=result.stderr)
-            content = output_path.read_text()
+            content = output_path.read_text(encoding="utf-8")
             self.assertIn('name: >-\n  cli-anything-mubu', content)
             self.assertIn("## Command Groups", content)
             self.assertIn("### Discover", content)
