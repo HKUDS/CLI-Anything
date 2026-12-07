@@ -6,6 +6,7 @@ All operations are in-memory JSON manipulation.
 
 import json
 import os
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -17,6 +18,64 @@ from cli_anything.openscreen.core import timeline as tl_mod
 from cli_anything.openscreen.core import export as export_mod
 from cli_anything.openscreen.core import media as media_mod
 from cli_anything.openscreen.core import preview as preview_mod
+from cli_anything.openscreen.utils import ffmpeg_backend
+
+
+class TestConcatManifest:
+    def test_quoted_segment_path_is_one_file_directive(self, tmp_path, monkeypatch):
+        segment = tmp_path / "clip' name.mp4"
+        output = tmp_path / "joined.mp4"
+        captured = {}
+        monkeypatch.setattr(ffmpeg_backend, "find_ffmpeg", lambda: "ffmpeg")
+
+        def fake_run(argv, **kwargs):
+            manifest_path = Path(argv[argv.index("-i") + 1])
+            captured["path"] = manifest_path
+            captured["content"] = manifest_path.read_text(encoding="utf-8")
+            captured["argv"] = argv
+            output.write_bytes(b"video")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        monkeypatch.setattr(ffmpeg_backend.subprocess, "run", fake_run)
+        result = ffmpeg_backend.concat_segments([str(segment)], str(output))
+
+        expected_path = str(segment.resolve()).replace("'", "'\\''")
+        assert captured["content"] == f"file '{expected_path}'\n"
+        assert captured["argv"][captured["argv"].index("-safe") + 1] == "0"
+        assert not captured["path"].exists()
+        assert result["segment_count"] == 1
+
+    def test_manifest_removed_when_write_fails(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(ffmpeg_backend, "find_ffmpeg", lambda: "ffmpeg")
+        create_temp_file = tempfile.NamedTemporaryFile
+
+        def fail_write(_lines):
+            raise OSError("manifest write failed")
+
+        def create_manifest(**kwargs):
+            manifest = create_temp_file(dir=tmp_path, **kwargs)
+            monkeypatch.setattr(manifest, "writelines", fail_write)
+            return manifest
+
+        monkeypatch.setattr(tempfile, "NamedTemporaryFile", create_manifest)
+        with pytest.raises(OSError, match="manifest write failed"):
+            ffmpeg_backend.concat_segments(
+                [str(tmp_path / "clip.mp4")], str(tmp_path / "joined.mp4")
+            )
+
+        assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.parametrize("control", ["\n", "\r", "\t", "\x00", "\x7f", "\x85"])
+    def test_control_character_rejected_before_concat(self, tmp_path, monkeypatch, control):
+        monkeypatch.setattr(ffmpeg_backend, "find_ffmpeg", lambda: "ffmpeg")
+
+        def unexpected_run(*args, **kwargs):
+            pytest.fail("ffmpeg must not run for an invalid manifest path")
+
+        monkeypatch.setattr(ffmpeg_backend.subprocess, "run", unexpected_run)
+        segment = str(tmp_path / "clip.mp4") + control + "file 'other.mp4'"
+        with pytest.raises(ValueError, match="control characters"):
+            ffmpeg_backend.concat_segments([segment], str(tmp_path / "joined.mp4"))
 
 
 # ── Session Tests ─────────────────────────────────────────────────────────

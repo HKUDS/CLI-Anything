@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import subprocess
+import unicodedata
 from typing import Optional
 
 
@@ -182,6 +183,17 @@ def render_segment(
     }
 
 
+def _concat_path(path: str) -> str:
+    """Quote a path as one ffmpeg concat demuxer token."""
+    path = os.fspath(path)
+    if any(unicodedata.category(char) == "Cc" for char in path):
+        raise ValueError("Segment paths cannot contain control characters")
+    absolute_path = os.path.abspath(path)
+    if any(unicodedata.category(char) == "Cc" for char in absolute_path):
+        raise ValueError("Segment paths cannot contain control characters")
+    return "'" + absolute_path.replace("'", "'\\''") + "'"
+
+
 def concat_segments(
     segment_paths: list[str],
     output_path: str,
@@ -200,20 +212,21 @@ def concat_segments(
     exe = find_ffmpeg()
     if not segment_paths:
         raise ValueError("No segments to concatenate")
+    concat_lines = [f"file {_concat_path(sp)}\n" for sp in segment_paths]
 
     import tempfile
-    concat_file = tempfile.NamedTemporaryFile(
-        mode="w", suffix=".txt", delete=False
-    )
-    try:
-        for sp in segment_paths:
-            concat_file.write(f"file '{os.path.abspath(sp)}'\n")
-        concat_file.close()
 
+    manifest_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".txt", delete=False, encoding="utf-8"
+        ) as concat_file:
+            manifest_path = concat_file.name
+            concat_file.writelines(concat_lines)
         cmd = [
             exe, "-y" if overwrite else "-n",
             "-f", "concat", "-safe", "0",
-            "-i", concat_file.name,
+            "-i", manifest_path,
             "-c", "copy",
             output_path,
         ]
@@ -221,7 +234,8 @@ def concat_segments(
         if result.returncode != 0:
             raise RuntimeError(f"ffmpeg concat failed: {result.stderr[-500:]}")
     finally:
-        os.unlink(concat_file.name)
+        if manifest_path and os.path.exists(manifest_path):
+            os.unlink(manifest_path)
 
     return {
         "output": os.path.abspath(output_path),

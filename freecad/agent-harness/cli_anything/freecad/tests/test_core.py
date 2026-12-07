@@ -5,6 +5,7 @@ All tests use synthetic data and require no external dependencies
 beyond pytest.
 """
 
+import ast
 import json
 import math
 import os
@@ -77,6 +78,7 @@ from cli_anything.freecad.core import preview as preview_mod
 from cli_anything.freecad.core import motion as motion_mod
 from cli_anything.freecad.core.session import Session
 from cli_anything.freecad.utils import freecad_backend
+from cli_anything.freecad.utils.freecad_macro_gen import generate_macro
 
 
 # ---------------------------------------------------------------------------
@@ -1437,3 +1439,82 @@ class TestFreeCADBackend:
         assert captured["args"] == [str(wrapper), "freecad", str(script_path.resolve())]
         assert captured["timeout"] == 55
         assert captured["env"] == {"QT_QPA_PLATFORM": "offscreen"}
+
+
+class TestMacroStringLiterals:
+    def test_object_feature_names_and_origin_roles_remain_literals(self):
+        payload = "name'); __import__('os').system('run') #\n"
+        axis = "Z'); __import__('os').system('run') #\n"
+        plane = "XY'); __import__('os').system('run') #\n"
+        project = _make_project(
+            parts=[{"type": kind, "name": payload} for kind in
+                   ("box", "cylinder", "sphere", "cone", "torus")]
+            + [{"type": "unknown\n__import__('os').system('run')", "name": payload}],
+            boolean_ops=[{"type": "cut", "name": payload, "base": payload, "tool": payload}],
+            bodies=[{
+                "name": payload,
+                "features": [
+                    {"type": "additive_box", "name": payload},
+                    {"type": "linear_pattern", "name": payload},
+                    {"type": "polar_pattern", "name": payload, "axis": axis},
+                    {"type": "mirrored", "name": payload, "plane": plane},
+                    *[{"type": kind, "name": payload} for kind in
+                      ("pad", "pocket", "revolution", "chamfer", "fillet")],
+                    {"type": "unknown\n__import__('os').system('run')", "name": payload},
+                ],
+            }],
+        )
+
+        tree = ast.parse(generate_macro(project, "output.step"))
+        calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)]
+
+        def by_method(method):
+            return [node for node in calls
+                    if getattr(node.func, "attr", None) == method]
+
+        assert len(by_method("addObject")) == 7
+        assert len(by_method("newObject")) == 9
+        assert len(by_method("getObject")) == 2
+        for call in by_method("addObject") + by_method("newObject") + by_method("getObject"):
+            assert isinstance(call.args[-1], ast.Constant)
+            assert "'" not in call.args[-1].value
+            assert "\n" not in call.args[-1].value
+        roles = [ast.literal_eval(call.args[-1]) for call in calls
+                 if isinstance(call.func, ast.Name) and call.func.id == "_body_origin_ref"]
+        assert roles == ["X_Axis", f"{axis.upper()}_Axis", f"{plane.upper()}_Plane"]
+        assert not any(isinstance(node, ast.Name) and node.id == "__import__"
+                       for node in ast.walk(tree))
+
+    @pytest.mark.parametrize("export_format,method", [
+        ("step", "export"),
+        ("stl", "export"),
+        ("fcstd", "saveAs"),
+        ("unknown\n__import__('os').system('run')", "export"),
+    ])
+    def test_export_path_remains_one_literal(self, export_format, method):
+        path = "C:\\tmp\\bad'); __import__('os').system('run') #\n.step"
+        tree = ast.parse(generate_macro(_make_project(), path, export_format))
+        calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)]
+        export_call = next(node for node in calls
+                           if getattr(node.func, "attr", None) == method)
+        assert ast.literal_eval(export_call.args[-1]) == path.replace("\\", "/")
+        assert not any(isinstance(node, ast.Name) and node.id == "__import__"
+                       for node in ast.walk(tree))
+
+    def test_multi_transform_without_previous_feature_escapes_warning(self):
+        project = _make_project(
+            bodies=[{
+                "name": "Body",
+                "features": [{
+                    "type": "multi_transform",
+                    "transformations": [
+                        {"type": "bad\n__import__('os').system('run') #"},
+                    ],
+                }],
+            }],
+        )
+        macro = generate_macro(project, "output.step")
+        assert "without a previous body feature" in macro
+        tree = ast.parse(macro)
+        assert not any(isinstance(node, ast.Name) and node.id == "__import__"
+                       for node in ast.walk(tree))
