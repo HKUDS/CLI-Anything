@@ -5,8 +5,8 @@
   daily_spend_cap_cents from config.json. Live purchases with either
   cap unset are refused.
 - Every executed write lands in an append-only JSONL audit log.
-- Each new write gets a random Idempotency-Key. A retry of a purchase with
-  no known outcome reuses that attempt's key and body (open_attempt).
+- Which Idempotency-Key a write sends, and what counts against the daily
+  cap, is decided in core/attempts.py from the audit log.
 """
 
 from __future__ import annotations
@@ -14,11 +14,12 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
-import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from cli_anything.porkbun.core import attempts as att
+from cli_anything.porkbun.core.attempts import KEY_TTL_HOURS, new_key  # noqa: F401  (re-export)
 from cli_anything.porkbun.core.money import fmt_cents
 
 CONFIG_HINT = "~/.cli-anything-porkbun/config.json"
@@ -84,12 +85,6 @@ def _today() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
-def new_key() -> str:
-    """Fresh key for a new write. Random, so two purchases the user meant as
-    separate (e.g. renew twice) never collide in Porkbun's 24h replay store."""
-    return "cli-" + uuid.uuid4().hex
-
-
 class AuditLog:
     def __init__(self, path: Path):
         self.path = Path(path)
@@ -106,74 +101,12 @@ class AuditLog:
         rows = [json.loads(x) for x in self.path.read_text(encoding="utf-8").splitlines() if x.strip()]
         return rows[-limit:] if limit else rows
 
+    def attempts(self) -> list:
+        return att.load(self.read())
+
     def spent_today(self, mode: str, exclude_key: str | None = None) -> int:
-        """Today's spend for the daily cap.
-
-        Rows are read in order, grouped by (idempotency key, request_id):
-        - "pending" (written before the buy call) and "unknown" (network
-          error, 5xx) reserve their cost. Porkbun may have charged.
-        - A later "failed" row for the same key drops the reservation.
-        - A later ok row settles it: max(its cost, reserved cost), once per
-          order id.
-        - exclude_key: the open attempt a retry is about to replay. Its
-          reservation is not counted, since the retry adds the same cost.
-        """
-        today = _today()
-        rows = [r for r in self.read()
-                if r.get("action") in SPEND_ACTIONS and r.get("mode") == mode
-                and str(r.get("ts", "")).startswith(today)]
-        total, orders, reserved = 0, set(), {}
-        for r in rows:
-            # Settle by key AND request: a row for another request that reused
-            # the key says nothing about this one.
-            key = (r.get("idempotency_key"), r.get("request_id"))
-            cost = int(r.get("cost") or 0)
-            if exclude_key is not None and key[0] == exclude_key:
-                continue  # the purchase about to be sent replays this key
-            if r.get("ok"):
-                held = reserved.pop(key, 0)
-                oid = r.get("order_id")
-                if oid is not None and oid in orders:
-                    continue
-                orders.add(oid)
-                total += max(cost, held)
-            elif r.get("outcome") in ("pending", "unknown"):
-                reserved[key] = max(reserved.get(key, 0), cost)
-            elif r.get("outcome") == "failed":
-                reserved.pop(key, None)
-        return total + sum(reserved.values())
-
-    def open_attempt(self, request_id: str, mode: str) -> dict | None:
-        """Newest unsettled attempt (pending/unknown, any day) of this order.
-
-        Returns {"key", "ts", "row"}: ts = first row with that key, row = its
-        latest row (holds the cost that was sent). None when all settled.
-        """
-        open_: dict[str, dict] = {}
-        for r in self.read():
-            if r.get("request_id") != request_id or r.get("mode") != mode:
-                continue
-            key = r.get("idempotency_key")
-            if r.get("ok") or r.get("outcome") == "failed":
-                open_.pop(key, None)
-            elif r.get("outcome") in ("pending", "unknown") and key:
-                first = open_.pop(key, {}).get("ts", r.get("ts"))
-                open_[key] = {"key": key, "ts": first, "row": r}  # newest last
-        return next(reversed(open_.values()), None) if open_ else None
-
-    def last_row(self, key: str) -> dict | None:
-        rows = [r for r in self.read() if r.get("idempotency_key") == key]
-        return rows[-1] if rows else None
-
-
-# Porkbun stores an Idempotency-Key response for 24 hours (API spec). After
-# that a retry is a new order, so older open attempts are not replayed.
-KEY_TTL_HOURS = 23
-
-
-def is_stale(ts: str, now: datetime | None = None) -> bool:
-    now = now or datetime.now(timezone.utc)
-    return (now - datetime.fromisoformat(ts)).total_seconds() > KEY_TTL_HOURS * 3600
+        """Today's spend for the cap. Rules in attempts.spend_total."""
+        return att.spend_total(self.attempts(), mode, _today(), SPEND_ACTIONS, exclude_key)
 
 
 def request_id(path: str, body: dict) -> str:

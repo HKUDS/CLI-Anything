@@ -14,16 +14,24 @@ Phase 2 (domains) of [HKUDS/CLI-Anything#791](https://github.com/HKUDS/CLI-Anyth
 - Server-side `dryRun` on billable calls returns exact cost, balance, `wouldSucceed`.
 - Server-side monthly API spend limit ($100 default) on top of this CLI's caps.
 
+## Attempts (`core/attempts.py`)
+
+Audit rows are grouped into attempts (one per idempotency key + request). An attempt is `pending` or `unknown` (open: Porkbun may have done it), `ok`, or `failed`. `decide()` picks the key for every write (register, renew, auto-renew). One rule: never send a call that could repeat an open attempt, unless it replays that attempt's own key while Porkbun still keeps it (23h of its 24h).
+
+- No open attempt → new random key. Renewing twice on purpose renews twice.
+- One open attempt under 23h → replay it: original cost, original key, no quote, no availability check (the first try may have registered the name). Porkbun replays a stored response only for an identical body.
+- Open attempt over 23h, two open attempts, or an open key also used for another request → refused until you check the account and run `audit resolve --key K --outcome ok|failed`.
+- Every write goes through `_send`: `pending` row, call, outcome row. Decide and send run under one file lock, so two runs of the same purchase can't both pick a new key.
+- `tests/test_attempts.py` runs every combination of earlier attempts (state, age, request, key; over 1900 cases) against these rules.
+
 ## Purchase flow (`_purchase` in `porkbun_cli.py`)
 
-0. Open attempt of the same order (a `pending` / `unknown` audit row, same path and body minus cost, never settled)?
-   - Older than 23h → refuse. Porkbun keeps idempotency keys 24h, so a retry could be a 2nd order. Check the account, then `audit resolve --key K --outcome ok|failed`.
-   - Newer → replay it: original cost, original `Idempotency-Key`, no quote, no availability check (the first try may have registered the name). Porkbun replays a stored response only for an identical body. Its reservation isn't counted again in step 5.
+0. Under the lock: `decide()`. Replay → skip to step 4 with the attempt's cost. Refused → stop.
 1. `checkDomain` → available? premium? price, `minDuration`, renewal price.
 2. Guess cost: register = price × minDuration, renew = renewal price.
 3. Same call with `dryRun: true`. If server cost ≠ guess, quote again with server cost. `wouldSucceed` false → stop with server `message`.
 4. `--max-price` check against quote.
-5. `check_spend`: `max_order_cents`, `daily_spend_cap_cents` from `~/.cli-anything-porkbun/config.json`. Live + cap missing → refuse. Today's spend = audit rows grouped by (idempotency key, request). `pending` / `unknown` reserve the cost, a later `failed` drops it, a later ok counts max(its cost, reserved cost) once per order id. Cap check, buy and audit run under a file lock.
+5. `check_spend`: `max_order_cents`, `daily_spend_cap_cents` from `~/.cli-anything-porkbun/config.json`. Live + cap missing → refuse. Today's spend = attempts started today: open ones reserve their cost, `failed` counts 0, `ok` counts its cost (max seen) once per order id. A replayed attempt isn't counted twice.
 6. `--dry-run` → print quote with `allowed` + `blocked_by`, stop. Exit 0 even when caps block it, so you can see the price before setting caps.
 7. No `--yes` → refuse, show cost.
 8. `pending` audit row, then real call with quoted cost + `Idempotency-Key`. New purchase → new random key, so renewing twice on purpose renews twice. Step 0 replay → the open attempt's key and body, so a retry (even after UTC midnight) can't buy twice. Log not writable → error, nothing bought.

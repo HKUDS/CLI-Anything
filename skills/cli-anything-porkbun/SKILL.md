@@ -21,14 +21,13 @@ export PORKBUN_SECRET_API_KEY=sk1_sb_...
 - Put `--json` right after the command name.
 - Before any `register` or `renew`: run it with `--dry-run`, show the user `cost_display`, get a yes for that exact amount. Then run with `--yes`.
 - Dry run `allowed: false` → read `blocked_by` (usually caps missing in config). Ask the user to set caps. Don't edit them yourself.
-- A purchase that failed with a network error may still have gone through. Re-run the same command (same idempotency key) rather than changing it.
 - Pass `--max-price` with the amount the user agreed to. CLI refuses anything higher.
 - Live key → fails without `--live`. Don't add `--live` yourself. Ask.
 - `domain check` limit: 10 per 10 s. Batch ideas, don't loop fast.
 - Errors: exit 1 + `{"error", "type", "code", "retryable"}`. `retryable: true` → wait, retry. `GuardError` → safety rule, read message, don't retry.
-- Purchase failed with a network error / 5xx / timeout → re-run the exact same command within 23h. It replays that attempt's key and body, so no double charge.
+- Purchase or auto-renew failed with a network error / 5xx / timeout → re-run the exact same command within 23h. It replays that attempt's key and body, so no double charge. Don't change the command: a changed one is a new purchase.
 - Purchase succeeded → don't re-run it. A re-run buys again (e.g. a 2nd renewal year).
-- Error says `audit resolve --key K`: an old purchase has no known outcome. Ask the user to check their Porkbun account. Run `audit resolve --key K --outcome ok|failed` only with their answer.
+- Error says `audit resolve --key K`: an earlier purchase or auto-renew change has no known outcome. Ask the user to check their Porkbun account. Run `audit resolve --key K --outcome ok|failed` only with their answer.
 
 ## Commands
 

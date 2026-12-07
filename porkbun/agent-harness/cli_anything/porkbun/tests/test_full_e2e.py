@@ -127,5 +127,8 @@ class TestSandbox:
         forecast = self._json(["report", "renewals", "--days", "400"], tmp_path)
         assert name in [d["domain"] for d in forecast["domains"]]
 
-        actions = [e["action"] for e in self._json(["audit", "list"], tmp_path)["data"]]
-        assert actions == ["domain.register", "domain.auto_renew"]
+        rows = self._json(["audit", "list"], tmp_path)["data"]
+        # Each write: a pending row before the call, then its outcome row.
+        assert [(e["action"], e.get("outcome"), e["ok"]) for e in rows] == [
+            ("domain.register", "pending", False), ("domain.register", None, True),
+            ("domain.auto_renew", "pending", False), ("domain.auto_renew", None, True)]

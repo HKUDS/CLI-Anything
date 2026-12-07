@@ -172,12 +172,15 @@ def test_audit_spent_today(tmp_path):
     log = AuditLog(tmp_path / "a.jsonl")
     log.append({"action": "domain.register", "mode": "live", "cost": 973, "ok": True})
     log.append({"action": "domain.renew", "mode": "live", "cost": 1000, "ok": True})
-    log.append({"action": "domain.renew", "mode": "live", "cost": 5000, "ok": False})
+    log.append({"action": "domain.renew", "mode": "live", "cost": 5000, "ok": False, "outcome": "failed"})
     log.append({"action": "domain.register", "mode": "sandbox", "cost": 999, "ok": True})
     log.append({"action": "domain.auto_renew", "mode": "live", "ok": True})
     assert log.spent_today("live") == 1973
     assert log.spent_today("sandbox") == 999
     assert len(log.read(limit=2)) == 2 and "ts" in log.read()[0]
+    # No outcome recorded = not known to have failed: stays reserved.
+    log.append({"action": "domain.renew", "mode": "live", "cost": 70, "ok": False})
+    assert log.spent_today("live") == 2043
 
 
 def test_new_key_random():
@@ -402,6 +405,19 @@ def test_auto_renew(fake, home):
     assert porkbun_cli.AuditLog(home / "audit.jsonl").read()[-1]["action"] == "domain.auto_renew"
 
 
+def test_auto_renew_logs_pending_and_retry_replays_key(fake, home):
+    # Same path as purchases: pending row first, unknown on a network error,
+    # and the retry reuses that key instead of sending a second change.
+    fake.queue(porkbun_cli.PorkbunError("Could not reach Porkbun", code="NETWORK"))
+    assert run("domain", "auto-renew", "x.com", "on").exit_code == 1
+    rows = porkbun_cli.AuditLog(home / "audit.jsonl").read()
+    assert [r.get("outcome") for r in rows] == ["pending", "unknown"]
+    key = fake.calls[-1][3]
+    fake.queue({"status": "SUCCESS"})
+    assert run("domain", "auto-renew", "x.com", "on").exit_code == 0
+    assert fake.calls[-1][3] == key
+
+
 def test_auto_renew_dry_run(fake):
     out = json.loads(run("domain", "auto-renew", "x.com", "on", "--dry-run").output)
     assert out["dry_run"] is True and fake.calls == []
@@ -479,7 +495,8 @@ def test_purchase_cap_check_buy_and_audit_inside_lock(fake, home, monkeypatch):
         "buy" if body and not body.get("dryRun") and "create" in path else "net") or real_call(path, body, **k)
     r = run("domain", "register", "x.com", "--yes")
     assert r.exit_code == 0, r.output
-    assert events == ["net", "net", "lock", "cap", "audit", "buy", "audit", "unlock"]
+    # decide, check, quote, cap, buy and log all under one lock.
+    assert events == ["lock", "net", "net", "cap", "audit", "buy", "audit", "unlock"]
 
 
 def test_whois_privacy_sent_as_boolean(fake):
@@ -591,8 +608,8 @@ def test_stale_open_purchase_blocks_retry(fake, home):
     assert all(c[1].get("dryRun") or "checkDomain" in c[0] for c in fake.calls[n:])
     r = run("audit", "resolve", "--key", key, "--outcome", "failed")
     assert r.exit_code == 0, r.output
-    assert porkbun_cli.AuditLog(home / "audit.jsonl").open_attempt(
-        porkbun_cli.AuditLog(home / "audit.jsonl").read()[-1]["request_id"], "sandbox") is None
+    a = porkbun_cli.att.find(porkbun_cli.AuditLog(home / "audit.jsonl").attempts(), key)
+    assert a.state == "failed" and not a.open
 
 
 def test_replay_not_counted_twice_against_cap(fake, home):

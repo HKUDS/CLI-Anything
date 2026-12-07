@@ -57,7 +57,7 @@ No args → REPL.
   ```
   Live purchases refused until both set.
 - Premium names refused (Porkbun API can't buy them anyway).
-- Retry after a timeout or 5xx → replays that attempt's `Idempotency-Key` and body → no double charge. A new command after a success is a new purchase.
+- Retry after a timeout or 5xx → replays that attempt's `Idempotency-Key` and body → no double charge. A new command after a success is a new purchase. Open attempt older than 23h → refused until `audit resolve`. Rules: `core/attempts.py`.
 - Every write logged to `~/.cli-anything-porkbun/audit.jsonl`. `CLI_ANYTHING_PORKBUN_HOME` moves it.
 
 ## Tests

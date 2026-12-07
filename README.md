@@ -1382,7 +1382,7 @@ Each application received complete, production-ready CLI interfaces — not demo
 <td>Domains: price, check, register, renew, auto-renew, renewal forecast. Sandbox keys by default, server-quoted purchases, spend caps, audit log</td>
 <td><code>cli-anything-porkbun</code></td>
 <td>Porkbun API v3</td>
-<td align="center">✅ 64</td>
+<td align="center">✅ 74</td>
 </tr>
 <tr>
 <td align="center"><strong>🗄️ <a href="tigris/agent-harness/">Tigris</a></strong></td>
