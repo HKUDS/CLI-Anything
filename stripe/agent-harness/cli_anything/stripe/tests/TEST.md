@@ -4,19 +4,19 @@
 
 | File | Count | Needs |
 |---|---|---|
-| `test_core.py` | 81 | nothing. Fake HTTP session, fake client, Click `CliRunner` |
-| `test_attempts.py` | 10 | nothing. Pure functions. One test runs every combination of earlier attempts × key choice (over 14000 cases) |
+| `test_core.py` | 82 | nothing. Fake HTTP session, fake client, Click `CliRunner` |
+| `test_attempts.py` | 17 | nothing. Pure functions. One test runs every combination of earlier attempts × key choice (over 14000 cases) |
 | `test_full_e2e.py` `TestCLISubprocess` | 5 | installed `cli-anything-stripe` (falls back to `python -m`) |
 | `test_full_e2e.py` `TestStripeTestMode` | 4 | `STRIPE_API_KEY=sk_test_...`. Skipped without it. Live keys never used |
 
 ### Unit coverage
 
-- `core/attempts.py`: rows grouped into attempts (keyless legacy row kept as its own attempt), `decide()` safety rules over every combination of state (pending, unknown, ok, failed) × age (under/over 23h) × request (same / same charge with other params / legacy row / other charge) × key (none, same, other, new): no send past a stale open attempt, no send while another refund of the same charge is unresolved, no second key while one is open, no key reused across requests, no expired key resent, explicit key never swapped. Liveness: new key when nothing logged, replay of a fresh open attempt, new write after a success. DELETE gets an audit id and no key. Cap sum: open reserved, failed dropped, reserved max kept on replay, refund id counted once, replayed key excluded. Checked by breaking 4 rules on purpose: each one fails the test.
+- `core/attempts.py`: refund cap counts an attempt on every day from start to settlement (open: until settled), rows grouped into attempts (keyless legacy row kept as its own attempt), `decide()` safety rules over every combination of state (pending, unknown, ok, failed) × age (under/over 23h) × request (same / same charge with other params / legacy row / other charge) × key (none, same, other, new): no send past a stale open attempt, no send while another refund of the same charge is unresolved, no second key while one is open, no key reused across requests, no expired key resent, explicit key never swapped. Liveness: new key when nothing logged, replay of a fresh open attempt, new write after a success. DELETE gets an audit id and no key. Cap sum: open reserved, failed dropped, reserved max kept on replay, refund id counted once, replayed key excluded. Checked by breaking 4 rules on purpose: each one fails the test.
 - `core/money.py`: 2/0/3-decimal conversion, rejects extra decimals, zero, negative, junk.
 - `core/client.py`: bracket encoding (nested dict, list, bool, None), auth + idempotency headers, GET query vs POST body, error mapping (status, code, message), network failure → `StripeError` status 0, paging via `starting_after`, `--limit` stops early, missing key message.
 - `core/guard.py`: key prefix to mode, `pk_` refused, live key without `--live` refused, test key with `--live` refused, live refund without caps refused, per-refund and daily caps, config load + lowercase currencies, audit log append/read/daily sum (live only, ok only), cap sum delegated to the attempt model.
 - `core/reports.py`: interval normalization, status filter (active + past_due only), per-currency grouping, one-time items skipped, churn window + rate, empty churn.
-- `stripe_cli.py`: JSON errors, live block before network, dry run sends nothing (with and without key), audit entry on write, live write needs `--yes`, price amount conversion, payment link body, refund needs `--yes`, refund dry run shows amount, refund over cap blocked before POST, refund needs exactly one source, refund headroom uses the captured amount, a legacy open refund row blocks refunds until `audit resolve --key row-N`, a refund with another amount or reason refused while a refund of the same charge is unresolved, `--idempotency-key` override reaches the POST, refused for another request or once first used over 23h ago (even after a success), or while another key of the same refund is open, every write decides + sends under one lock, subscription cancel now (DELETE, no idempotency key, timed-out DELETE settled via `audit_key`) vs at period end, list output, MRR and churn reports, status balance formatting, audit list.
+- `stripe_cli.py`: JSON errors, live block before network, dry run sends nothing (with and without key), audit entry on write, live write needs `--yes`, price amount conversion, payment link body, refund needs `--yes`, refund dry run shows amount, refund over cap blocked before POST, refund needs exactly one source, refund headroom uses the captured amount, `audit resolve` under the spend lock, a legacy open refund row blocks refunds until `audit resolve --key row-N`, a refund with another amount or reason refused while a refund of the same charge is unresolved, `--idempotency-key` override reaches the POST, refused for another request or once first used over 23h ago (even after a success), or while another key of the same refund is open, every write decides + sends under one lock, subscription cancel now (DELETE, no idempotency key, timed-out DELETE settled via `audit_key`) vs at period end, list output, MRR and churn reports, status balance formatting, audit list.
 
 ### E2E scenarios
 
@@ -39,6 +39,13 @@ cli_anything/stripe/tests/test_attempts.py::test_refund_total[specs2-0] PASSED
 cli_anything/stripe/tests/test_attempts.py::test_refund_total[specs3-700] PASSED
 cli_anything/stripe/tests/test_attempts.py::test_refund_total[specs4-300] PASSED
 cli_anything/stripe/tests/test_attempts.py::test_refund_total[specs5-300] PASSED
+cli_anything/stripe/tests/test_attempts.py::test_refund_total_counts_every_day_a_refund_could_happen[rows0-2026-12-07-500] PASSED
+cli_anything/stripe/tests/test_attempts.py::test_refund_total_counts_every_day_a_refund_could_happen[rows1-2026-12-06-500] PASSED
+cli_anything/stripe/tests/test_attempts.py::test_refund_total_counts_every_day_a_refund_could_happen[rows2-2026-12-07-500] PASSED
+cli_anything/stripe/tests/test_attempts.py::test_refund_total_counts_every_day_a_refund_could_happen[rows3-2026-12-08-500] PASSED
+cli_anything/stripe/tests/test_attempts.py::test_refund_total_counts_every_day_a_refund_could_happen[rows4-2026-12-07-0] PASSED
+cli_anything/stripe/tests/test_attempts.py::test_refund_total_counts_every_day_a_refund_could_happen[rows5-2026-12-07-0] PASSED
+cli_anything/stripe/tests/test_attempts.py::test_refund_total_counts_every_day_a_refund_could_happen[rows6-2026-12-07-0] PASSED
 cli_anything/stripe/tests/test_attempts.py::test_refund_total_excludes_replayed_key PASSED
 cli_anything/stripe/tests/test_core.py::test_to_minor_two_decimal PASSED
 cli_anything/stripe/tests/test_core.py::test_to_minor_zero_decimal PASSED
@@ -116,6 +123,7 @@ cli_anything/stripe/tests/test_core.py::test_explicit_key_of_old_success_refused
 cli_anything/stripe/tests/test_core.py::test_new_explicit_key_refused_while_attempt_open PASSED
 cli_anything/stripe/tests/test_core.py::test_refund_with_other_amount_refused_while_same_charge_unresolved PASSED
 cli_anything/stripe/tests/test_core.py::test_legacy_open_refund_blocks_refunds_until_resolved PASSED
+cli_anything/stripe/tests/test_core.py::test_audit_resolve_runs_under_spend_lock PASSED
 cli_anything/stripe/tests/test_core.py::test_refund_headroom_uses_captured_amount PASSED
 cli_anything/stripe/tests/test_core.py::test_failed_row_for_other_request_keeps_reservation PASSED
 cli_anything/stripe/tests/test_core.py::test_explicit_key_replay_of_success_not_counted_twice PASSED
@@ -130,7 +138,7 @@ cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_status SKIP
 cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_sell_flow SKIPPED
 cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_report_mrr SKIPPED
 cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_refund_unknown_payment_intent_fails_cleanly SKIPPED
-======================== 96 passed, 4 skipped in 0.37s =========================
+======================== 104 passed, 4 skipped in 0.37s ========================
 ```
 
 Test-mode run: `STRIPE_API_KEY=sk_test_... python3 -m pytest cli_anything/stripe/tests/test_full_e2e.py -v -s`. Results go here once run with a test key.

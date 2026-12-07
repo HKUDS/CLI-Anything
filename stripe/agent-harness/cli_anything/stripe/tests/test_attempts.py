@@ -118,6 +118,29 @@ def test_refund_total(specs, want):
     assert refund_total(load(_rows(*specs)), "usd", "live", "2026-12-07") == want
 
 
+Y, T, M = "2026-12-06T23:59:00+00:00", "2026-12-07T00:01:00+00:00", "2026-12-08T09:00:00+00:00"
+
+
+def _dated(*rows):
+    return [{"ts": ts, "action": "refund.create", "mode": "live", "amount": 500, "currency": "usd",
+             "audit_key": k, "idempotency_key": k, "request_id": "r",
+             **({"ok": True, "id": "re_" + k} if out == "ok" else {"ok": False, "outcome": out})}
+            for k, out, ts in rows]
+
+
+@pytest.mark.parametrize("rows,day,want", [
+    ([("A", "pending", Y), ("A", "unknown", Y), ("A", "pending", T), ("A", "ok", T)], "2026-12-07", 500),
+    ([("A", "pending", Y), ("A", "unknown", Y), ("A", "pending", T), ("A", "ok", T)], "2026-12-06", 500),
+    ([("A", "pending", Y), ("A", "unknown", Y)], "2026-12-07", 500),
+    ([("A", "pending", Y), ("A", "unknown", Y)], "2026-12-08", 500),
+    ([("A", "pending", Y), ("A", "ok", Y)], "2026-12-07", 0),
+    ([("A", "pending", Y), ("A", "unknown", Y), ("A", "failed", T)], "2026-12-07", 0),
+    ([("A", "pending", M)], "2026-12-07", 0),
+])
+def test_refund_total_counts_every_day_a_refund_could_happen(rows, day, want):
+    assert refund_total(load(_dated(*rows)), "usd", "live", day) == want
+
+
 def test_refund_total_excludes_replayed_key():
     atts = load(_rows(("A", "unknown", 100, None), ("B", "ok", 50, "re_2")))
     assert refund_total(atts, "usd", "live", "2026-12-07", exclude_key="A") == 50

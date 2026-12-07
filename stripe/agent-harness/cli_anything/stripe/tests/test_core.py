@@ -854,6 +854,27 @@ def test_legacy_open_refund_blocks_refunds_until_resolved(fake, home):
     assert run("refund", "create", "--charge", "ch_9", "--amount", "1.00", "--yes").exit_code == 0
 
 
+def test_audit_resolve_runs_under_spend_lock(fake, home, monkeypatch):
+    import contextlib
+    events = []
+
+    @contextlib.contextmanager
+    def tracking(path):
+        events.append("lock")
+        yield
+        events.append("unlock")
+
+    fake.queue(StripeError("timed out", status=0))
+    run("product", "create", "--name", "Pro", "--yes")
+    key = stripe_cli.AuditLog(home / "audit.jsonl").read()[-1]["audit_key"]
+    monkeypatch.setattr(stripe_cli, "spend_lock", tracking)
+    real = stripe_cli.AuditLog.append
+    monkeypatch.setattr(stripe_cli.AuditLog, "append",
+                        lambda self, row: events.append("append") or real(self, row))
+    assert run("audit", "resolve", "--key", key, "--outcome", "failed").exit_code == 0
+    assert events == ["lock", "append", "unlock"]
+
+
 def test_refund_headroom_uses_captured_amount(fake, home):
     (home / "config.json").write_text(json.dumps({"max_refund": {"usd": 600}}))
     # Authorized 1000, captured 600: a full refund is 6.00, inside max_refund.

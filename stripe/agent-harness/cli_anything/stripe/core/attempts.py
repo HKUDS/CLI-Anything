@@ -54,6 +54,7 @@ class Attempt:
     mode: str | None
     first_ts: str
     state: str
+    last_ts: str = ""            # ts of its latest row (when it settled)
     amount: int = 0
     currency: str | None = None
     object_id: str | None = None
@@ -84,6 +85,7 @@ def load(rows: list[dict]) -> list[Attempt]:
                                 action=r.get("action"),
                                 mode=r.get("mode"), first_ts=r.get("ts", ""), state="pending")
         a.state = _state(r)
+        a.last_ts = r.get("ts", "") or a.last_ts
         a.amount = max(a.amount, int(r.get("amount") or 0))
         a.currency = str(r.get("currency") or a.currency or "").lower() or None
         a.object_id = r.get("id") or a.object_id
@@ -188,15 +190,19 @@ def refund_total(attempts: list[Attempt], currency: str, mode: str, day: str,
                  exclude_key: str | None = None) -> int:
     """Refunds that count against today's cap, in minor units.
 
-    An attempt counts on the day it started. open → its amount is reserved
-    (Stripe may have refunded). ok → its amount, once per refund id.
+    Days: we don't know which send Stripe acted on (the first, or a replay
+    days later), so an attempt counts on every day it could have: from the
+    day it started to the day it settled; while open, every day from its
+    start on. Counting one refund on two days only tightens the cap.
+
+    open → its amount is reserved (Stripe may have refunded). ok → its amount, once per refund id.
     failed → nothing. exclude_key: the attempt the next call replays; the
     caller adds that amount itself.
     """
     total, seen = 0, set()
     for a in attempts:
         if (a.action != "refund.create" or a.mode != mode or a.currency != currency.lower()
-                or not a.first_ts.startswith(day) or a.key == exclude_key):
+                or not _counts_on(a, day) or a.key == exclude_key):
             continue
         if a.state == "ok":
             if a.object_id in seen:
@@ -206,6 +212,12 @@ def refund_total(attempts: list[Attempt], currency: str, mode: str, day: str,
         elif a.open:
             total += a.amount
     return total
+
+
+def _counts_on(a: Attempt, day: str) -> bool:
+    if a.first_ts[:10] > day:
+        return False
+    return a.open or a.last_ts[:10] >= day
 
 
 def find(attempts: list[Attempt], key: str) -> Attempt | None:
