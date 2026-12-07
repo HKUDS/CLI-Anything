@@ -27,6 +27,20 @@ STATUSES = ("ok", "partial", "failed", "not_pulled")
 CONTRACT_ERRORS = (KeyError, TypeError, ValueError, ArithmeticError, AttributeError)
 
 
+def need(out, key: str, kind: type | tuple):
+    """out[key], checked. A sibling reply missing a field it always sends, or
+    with the wrong type, is a broken contract: raise (→ failed source), never
+    read it as empty or zero."""
+    if not isinstance(out, dict):
+        raise TypeError(f"reply is {type(out).__name__}, not a JSON object")
+    if key not in out:
+        raise KeyError(f"reply has no {key!r} field (sibling CLI too old or broken?)")
+    v = out[key]
+    if not isinstance(v, kind) or (kind is str and not v):
+        raise TypeError(f"reply field {key!r} is {v!r}, not {getattr(kind, '__name__', kind)}")
+    return v
+
+
 @dataclass
 class SourceResult:
     name: str

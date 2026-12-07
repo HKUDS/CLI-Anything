@@ -4,7 +4,7 @@
 
 | File | Count | Needs |
 |---|---|---|
-| `test_core.py` | 60 | nothing. Fake `run` callable, Click `CliRunner`, tmp home |
+| `test_core.py` | 78 | nothing. Fake `run` callable, Click `CliRunner`, tmp home |
 | `test_full_e2e.py` `TestCLISubprocess` | 4 | installed `cli-anything-devfinance`, no siblings on PATH |
 | `test_full_e2e.py` `TestFakeSiblings` | 1 | nothing. Test writes fake sibling executables |
 | `test_full_e2e.py` `TestLive` | 1 | real sibling CLIs + their keys + `CLI_ANYTHING_DEVFINANCE_LIVE=1` |
@@ -16,7 +16,7 @@
 - `coverage`: records read from every snapshot version (v3 status dict, v2 list + errors, v1 lines + errors), `gaps()` flags partial, not_pulled and sources enabled after the snapshot, `collect()` turns bad sibling output into `failed` but lets a devfinance bug (NameError) raise.
 - `ledger`: plan over every combination of in-snapshot × booked 0/1/2 × same/other amount × our tag: create only when not booked, update only a single booking with another amount, conflicts and orphans never written, no line dropped from the plan.
 - `runner`: missing exe → pip line (+ PR number and README pointer for unmerged sources), `--json` passed + absolute path + timeout + no shell, JSON `error` used, stderr fallback, bad JSON, timeout, can't start (OSError) → `SourceError`.
-- `sources`: Stripe MRR per currency, Hetzner per server + off-but-billed, Porkbun renewal / 12 + unknown price → partial, not $0 + 60-day window (auto-renew on only).
+- `sources`: every field each adapter reads, missing / null / wrong type → that source `failed` naming the field, others still `ok` (18 cases), Stripe MRR per currency, Hetzner per server + off-but-billed, Porkbun renewal / 12 + unknown price → partial, not $0 + 60-day window (auto-renew on only).
 - `config`: defaults, load + upper-casing + Decimal, unknown source refused.
 - `reports`: `to_base` with and without rates, month report with fx, missing fx → null, burn over last N months, runway burning + profitable, empty burn, months with source errors left out of burn.
 - `snapshots`: per-source status saved, file name from UTC time, sorted load, latest per month wins.
@@ -65,6 +65,24 @@ cli_anything/devfinance/tests/test_core.py::test_run_cli_launch_failure_is_sourc
 cli_anything/devfinance/tests/test_core.py::test_snapshots_roundtrip PASSED
 cli_anything/devfinance/tests/test_core.py::test_sources PASSED
 cli_anything/devfinance/tests/test_core.py::test_pull_saves_snapshot_and_keeps_errors PASSED
+cli_anything/devfinance/tests/test_core.py::test_sibling_reply_missing_field_fails_source_not_zero[stripe-mrr-missing] PASSED
+cli_anything/devfinance/tests/test_core.py::test_sibling_reply_missing_field_fails_source_not_zero[stripe-mrr-null] PASSED
+cli_anything/devfinance/tests/test_core.py::test_sibling_reply_missing_field_fails_source_not_zero[stripe-mrr-wrong_type] PASSED
+cli_anything/devfinance/tests/test_core.py::test_sibling_reply_missing_field_fails_source_not_zero[hetzner-currency-missing] PASSED
+cli_anything/devfinance/tests/test_core.py::test_sibling_reply_missing_field_fails_source_not_zero[hetzner-currency-null] PASSED
+cli_anything/devfinance/tests/test_core.py::test_sibling_reply_missing_field_fails_source_not_zero[hetzner-currency-wrong_type] PASSED
+cli_anything/devfinance/tests/test_core.py::test_sibling_reply_missing_field_fails_source_not_zero[hetzner-servers-missing] PASSED
+cli_anything/devfinance/tests/test_core.py::test_sibling_reply_missing_field_fails_source_not_zero[hetzner-servers-null] PASSED
+cli_anything/devfinance/tests/test_core.py::test_sibling_reply_missing_field_fails_source_not_zero[hetzner-servers-wrong_type] PASSED
+cli_anything/devfinance/tests/test_core.py::test_sibling_reply_missing_field_fails_source_not_zero[hetzner-off_but_billed-missing] PASSED
+cli_anything/devfinance/tests/test_core.py::test_sibling_reply_missing_field_fails_source_not_zero[hetzner-off_but_billed-null] PASSED
+cli_anything/devfinance/tests/test_core.py::test_sibling_reply_missing_field_fails_source_not_zero[hetzner-off_but_billed-wrong_type] PASSED
+cli_anything/devfinance/tests/test_core.py::test_sibling_reply_missing_field_fails_source_not_zero[porkbun-domains-missing] PASSED
+cli_anything/devfinance/tests/test_core.py::test_sibling_reply_missing_field_fails_source_not_zero[porkbun-domains-null] PASSED
+cli_anything/devfinance/tests/test_core.py::test_sibling_reply_missing_field_fails_source_not_zero[porkbun-domains-wrong_type] PASSED
+cli_anything/devfinance/tests/test_core.py::test_sibling_reply_missing_field_fails_source_not_zero[porkbun-unknown_tld-missing] PASSED
+cli_anything/devfinance/tests/test_core.py::test_sibling_reply_missing_field_fails_source_not_zero[porkbun-unknown_tld-null] PASSED
+cli_anything/devfinance/tests/test_core.py::test_sibling_reply_missing_field_fails_source_not_zero[porkbun-unknown_tld-wrong_type] PASSED
 cli_anything/devfinance/tests/test_core.py::test_pull_partial_source_keeps_lines_and_marks_incomplete PASSED
 cli_anything/devfinance/tests/test_core.py::test_pull_only_selected_source PASSED
 cli_anything/devfinance/tests/test_core.py::test_month_pulled_before_source_enabled_left_out_of_burn PASSED
@@ -99,7 +117,7 @@ cli_anything/devfinance/tests/test_full_e2e.py::TestCLISubprocess::test_report_w
 cli_anything/devfinance/tests/test_full_e2e.py::TestCLISubprocess::test_pull_with_no_siblings PASSED
 cli_anything/devfinance/tests/test_full_e2e.py::TestFakeSiblings::test_full_flow PASSED
 cli_anything/devfinance/tests/test_full_e2e.py::TestLive::test_pull_and_month SKIPPED
-======================== 65 passed, 1 skipped in 1.57s =========================
+======================== 83 passed, 1 skipped in 2.01s =========================
 ```
 
 Live run needs real keys. Not run here.

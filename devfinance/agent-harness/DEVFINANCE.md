@@ -54,7 +54,7 @@ Older snapshot files (an `errors` dict, or a `sources` list) are read the same w
 
 ### Errors
 
-`collect()` is the one boundary between devfinance and a sibling CLI. `run_cli` turns every process failure into `SourceError` (not installed, can't start, timeout, non-zero exit, not JSON). Output with the wrong shape (missing key, wrong type, bad number) → that source `failed` with `unexpected output from <name>`. Any other exception is a devfinance bug and is not caught, so it can't hide as a source failure.
+`collect()` is the one boundary between devfinance and a sibling CLI. `run_cli` turns every process failure into `SourceError` (not installed, can't start, timeout, non-zero exit, not JSON). Output with the wrong shape (missing key, wrong type, bad number) → that source `failed` with `unexpected output from <name>`. Adapters read top-level fields with `need(out, key, type)`, never `.get(key) or []`: a stale sibling that drops `mrr` or `servers` is a failed source, not zero revenue or zero spend. Any other exception is a devfinance bug and is not caught, so it can't hide as a source failure.
 
 ## Currencies
 

@@ -145,7 +145,8 @@ def test_hetzner_fetch_and_unused():
 
 def test_porkbun_fetch_amortizes():
     out = {"domains": [
-        {"domain": "a.com", "expireDate": "2027-01-10", "auto_renew": True, "renewal_cents": 1200}]}
+        {"domain": "a.com", "expireDate": "2027-01-10", "auto_renew": True, "renewal_cents": 1200}],
+        "unknown_tld": []}
     run = fake_run({("cli-anything-porkbun", ("report", "renewals", "--days", "3660")): out})
     lines = porkbun.fetch(run, "2026-12")
     assert len(lines) == 1
@@ -169,7 +170,7 @@ def test_porkbun_unused_window():
         {"domain": "soon.com", "expireDate": "2027-01-02", "auto_renew": True, "renewal_cents": 1200},
         {"domain": "later.com", "expireDate": "2027-03-03", "auto_renew": True, "renewal_cents": 1200},
         {"domain": "manual.com", "expireDate": "2027-01-02", "auto_renew": False, "renewal_cents": 1200},
-    ]}
+    ], "unknown_tld": []}
     run = fake_run({("cli-anything-porkbun", ("report", "renewals", "--days", "3660")): out})
     got = porkbun.unused(run, today=date(2026, 12, 3))
     assert got == [{"source": "porkbun", "item": "domain:soon.com",
@@ -321,7 +322,7 @@ HETZNER_OUT = {"currency": "EUR",
                            {"id": 2, "name": "old", "status": "off", "monthly_gross": "4.51"}],
                "off_but_billed": [{"id": 2, "name": "old", "monthly_gross": "4.51"}]}
 PORKBUN_OUT = {"domains": [{"domain": "a.com", "expireDate": "2026-12-20", "auto_renew": True,
-                            "renewal_cents": 1200}]}
+                            "renewal_cents": 1200}], "unknown_tld": []}
 ALL_OUT = {
     ("cli-anything-stripe", ("report", "mrr")): STRIPE_OUT,
     ("cli-anything-hetzner", ("report", "cost")): HETZNER_OUT,
@@ -371,6 +372,34 @@ def test_pull_saves_snapshot_and_keeps_errors(monkeypatch, home):
     assert out["by_source"] == {"stripe": 1, "hetzner": 2}
     assert "not installed" in out["errors"]["porkbun"]
     assert (home / "snapshots" / "2026-12-03T10-00-00Z.json").is_file()
+
+
+REQUIRED = {  # source → (exe, args, every field its adapter reads)
+    "stripe": (("cli-anything-stripe", ("report", "mrr")), ["mrr"]),
+    "hetzner": (("cli-anything-hetzner", ("report", "cost")), ["currency", "servers", "off_but_billed"]),
+    "porkbun": (("cli-anything-porkbun", ("report", "renewals", "--days", "3660")), ["domains", "unknown_tld"]),
+}
+BROKEN = [(src, field, how) for src, (_, fields) in REQUIRED.items() for field in fields
+          for how in ("missing", "null", "wrong_type")]
+
+
+@pytest.mark.parametrize("src,field,how", BROKEN)
+def test_sibling_reply_missing_field_fails_source_not_zero(monkeypatch, home, src, field, how):
+    route, _ = REQUIRED[src]
+    reply = dict(ALL_OUT[route])
+    if how == "missing":
+        del reply[field]
+    else:
+        reply[field] = None if how == "null" else 7
+    use(monkeypatch, {**ALL_OUT, route: reply})
+    out = json.loads(cli("pull").output)
+    if field == "off_but_billed":  # read by `find unused`, not by pull
+        r = json.loads(cli("find", "unused").output)
+        assert src in r["errors"], r
+        return
+    assert out["sources"][src]["status"] == "failed", out["sources"][src]
+    assert field in out["sources"][src]["error"]
+    assert all(st["status"] == "ok" for name, st in out["sources"].items() if name != src)
 
 
 def test_pull_partial_source_keeps_lines_and_marks_incomplete(monkeypatch, home):
@@ -596,7 +625,7 @@ def test_ledger_sync_updates_changed_estimate(monkeypatch, home):
     ff = FakeFirefly("USD")
     ff.add("porkbun domain:a.com 2026-12", "1.00")
     moved = {("cli-anything-porkbun", ("report", "renewals", "--days", "3660")):
-             {"domains": [{**PORKBUN_OUT["domains"][0], "renewal_cents": 2400}]}}
+             {"domains": [{**PORKBUN_OUT["domains"][0], "renewal_cents": 2400}], "unknown_tld": []}}
     with_firefly(monkeypatch, ff, moved)
     cli("pull")
     dry = json.loads(sync("--dry-run").output)

@@ -1368,7 +1368,7 @@ Each application received complete, production-ready CLI interfaces — not demo
 <td>Solo-dev revenue, spend, burn, runway from the Stripe, Hetzner and Porkbun harnesses. Snapshots, user-set FX only, waste finder, Firefly III sync with dry run + audit</td>
 <td><code>cli-anything-devfinance</code></td>
 <td>subprocess over sibling cli-anything harnesses</td>
-<td align="center">✅ 65</td>
+<td align="center">✅ 83</td>
 </tr>
 <tr>
 <td align="center"><strong>🗺️ <a href="QGIS/agent-harness/">QGIS</a></strong></td>

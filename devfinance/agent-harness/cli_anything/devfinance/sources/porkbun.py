@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 from decimal import Decimal
 
+from cli_anything.devfinance.core.coverage import need
 from cli_anything.devfinance.core.model import Line
 from cli_anything.devfinance.core.money import fmt
 from cli_anything.devfinance.core.runner import PartialSource
@@ -27,12 +28,12 @@ def _monthly(cents: int) -> Decimal:
 
 def fetch(run, month: str) -> list[Line]:
     out = run(EXE, ARGS)
-    domains = out.get("domains") or []
+    domains = need(out, "domains", list)
     lines = [Line(NAME, "spend", month, f"domain:{d['domain']}",
                   _monthly(d["renewal_cents"]).quantize(Decimal("0.01")), "USD", True)
              for d in domains if d.get("renewal_cents")]
     unpriced = sorted({d["domain"] for d in domains if not d.get("renewal_cents")}
-                      | set(out.get("unknown_tld") or []))
+                      | set(need(out, "unknown_tld", list)))
     if unpriced:
         raise PartialSource(lines, f"{NAME}: no renewal price for {', '.join(unpriced)}. "
                                    "Their spend is left out.")
@@ -43,7 +44,7 @@ def unused(run, today: date) -> list[dict]:
     out = run(EXE, ARGS)
     horizon = today + timedelta(days=REVIEW_DAYS)
     rows = []
-    for d in out.get("domains") or []:
+    for d in need(out, "domains", list):
         exp = date.fromisoformat(str(d.get("expireDate"))[:10])
         if d.get("auto_renew") and d.get("renewal_cents") and exp <= horizon:
             rows.append({"source": NAME, "item": f"domain:{d['domain']}",

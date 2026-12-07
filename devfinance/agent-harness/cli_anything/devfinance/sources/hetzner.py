@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 
+from cli_anything.devfinance.core.coverage import need
 from cli_anything.devfinance.core.model import Line
 
 NAME = "hetzner"
@@ -13,14 +14,14 @@ EXE = "cli-anything-hetzner"
 
 def fetch(run, month: str) -> list[Line]:
     out = run(EXE, ["report", "cost"])
-    cur = out.get("currency") or "EUR"
+    cur = need(out, "currency", str)
     return [Line(NAME, "spend", month, f"server:{s['name']}", Decimal(s["monthly_gross"]), cur, True)
-            for s in out.get("servers") or []]
+            for s in need(out, "servers", list)]
 
 
 def unused(run, today: date) -> list[dict]:
     out = run(EXE, ["report", "cost"])
-    cur = out.get("currency") or "EUR"
+    cur = need(out, "currency", str)
     return [{"source": NAME, "item": f"server:{s['name']}", "reason": "powered off, still billed",
              "monthly": s["monthly_gross"], "currency": cur}
-            for s in out.get("off_but_billed") or []]
+            for s in need(out, "off_but_billed", list)]
