@@ -340,6 +340,10 @@ assets/gen_typing_gif.py
 /notebooklm/*
 /notebooklm/.*
 !/notebooklm/agent-harness/
+!/porkbun/
+/porkbun/*
+/porkbun/.*
+!/porkbun/agent-harness/
 !/intelwatch/
 !/intelwatch/agent-harness/
 !/jumpserver/
