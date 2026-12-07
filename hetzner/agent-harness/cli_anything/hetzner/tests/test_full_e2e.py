@@ -98,6 +98,7 @@ _SPEND = _TOKEN and os.environ.get("CLI_ANYTHING_HETZNER_E2E_SPEND") == "1"
 
 
 @pytest.mark.skipif(not _SPEND, reason="needs HCLOUD_TOKEN and CLI_ANYTHING_HETZNER_E2E_SPEND=1 (real money)")
+@pytest.mark.skipif(os.name == "nt", reason="creates without --ssh-key: password creates are refused on Windows")
 class TestSpend:
     def test_create_list_delete(self, tmp_path):
         cheapest = _json(["server-type", "list", "--arch", "x86"], tmp_path)["data"][0]

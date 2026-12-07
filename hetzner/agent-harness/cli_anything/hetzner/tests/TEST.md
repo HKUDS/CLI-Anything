@@ -7,7 +7,7 @@
 | `test_core.py` | 60 | nothing. Fake HTTP session, route-based fake client, Click `CliRunner` |
 | `test_full_e2e.py` `TestCLISubprocess` | 3 | installed `cli-anything-hetzner` |
 | `test_full_e2e.py` `TestReadOnly` | 4 | `HCLOUD_TOKEN`. Read-only real API |
-| `test_full_e2e.py` `TestSpend` | 1 | `HCLOUD_TOKEN` + `CLI_ANYTHING_HETZNER_E2E_SPEND=1`. Real server, about 0.01 EUR |
+| `test_full_e2e.py` `TestSpend` | 1 | `HCLOUD_TOKEN` + `CLI_ANYTHING_HETZNER_E2E_SPEND=1`, not Windows (no `--ssh-key`). Real server, about 0.01 EUR |
 
 ### Unit coverage
 
