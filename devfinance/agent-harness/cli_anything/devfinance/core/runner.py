@@ -20,6 +20,15 @@ class SourceError(RuntimeError):
         self.message = message
 
 
+class PartialSource(Exception):
+    """A source returned some lines but knows it left items out. pull keeps
+    the lines and records the error, so the snapshot is marked incomplete."""
+
+    def __init__(self, lines: list, message: str):
+        super().__init__(message)
+        self.lines = lines
+
+
 def run_cli(exe: str, args: list[str], run=subprocess.run, which=shutil.which) -> dict:
     path = which(exe)
     if not path:

@@ -25,7 +25,7 @@ Sources: `cli-anything-stripe`, `cli-anything-hetzner`, `cli-anything-porkbun`. 
 - `report runway` needs `cash` in config. Ask the user. Don't guess a balance.
 - `ledger sync` writes to the user's books. Run `--dry-run`, show the plan, get a yes, then `--yes`.
 - Dry run `currency_ok: false` → pick `--currency` matching `account_currency`, or another account. `complete: false` → fix the failed source and `pull` again. Only use `--allow-partial` if the user says so.
-- `report month` `complete: false` or burn/runway `incomplete_months` non-empty → say which source failed. Runway `status: incomplete` = no number, not "profitable".
+- `report month` `complete: false` or burn/runway `incomplete_months` non-empty → say which source failed or came back partial (e.g. porkbun domain with no renewal price). Never treat the missing part as $0. Runway `status: incomplete` = no number, not "profitable".
 - Numbers, not advice. Don't recommend cancelling things the user didn't ask about.
 
 ## Commands

@@ -29,7 +29,7 @@ from cli_anything.devfinance.core.config import KNOWN_SOURCES, Config
 from cli_anything.devfinance.core.model import Line
 from cli_anything.devfinance.core.money import d2
 from cli_anything.devfinance.core.reports import burn, month_report, runway, to_base
-from cli_anything.devfinance.core.runner import SourceError, run_cli
+from cli_anything.devfinance.core.runner import PartialSource, SourceError, run_cli
 from cli_anything.devfinance.core.snapshots import latest_per_month, load_all, save
 from cli_anything.devfinance.sources import SOURCES
 
@@ -165,6 +165,9 @@ def pull(st, only):
     for name in names:
         try:
             got = SOURCES[name].fetch(_run, month)
+        except PartialSource as e:
+            got = e.lines
+            errors[name] = str(e)
         except (SourceError, ValueError, KeyError, TypeError) as e:
             errors[name] = str(e)
             continue

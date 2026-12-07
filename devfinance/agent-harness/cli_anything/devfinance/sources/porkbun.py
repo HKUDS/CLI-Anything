@@ -1,4 +1,8 @@
-"""Domain spend from cli-anything-porkbun: yearly renewal / 12 (estimate, USD)."""
+"""Domain spend from cli-anything-porkbun: yearly renewal / 12 (estimate, USD).
+
+A domain without a renewal price is not counted as $0. fetch raises
+PartialSource so the snapshot is marked incomplete and burn skips the month.
+"""
 
 from __future__ import annotations
 
@@ -7,10 +11,13 @@ from decimal import Decimal
 
 from cli_anything.devfinance.core.model import Line
 from cli_anything.devfinance.core.money import d2
+from cli_anything.devfinance.core.runner import PartialSource
 
 NAME = "porkbun"
 EXE = "cli-anything-porkbun"
-ARGS = ["report", "renewals", "--days", "365"]
+# Porkbun registers up to 10 years ahead. A shorter window would drop
+# domains paid for several years and read as lower spend.
+ARGS = ["report", "renewals", "--days", "3660"]
 REVIEW_DAYS = 60
 
 
@@ -20,9 +27,16 @@ def _monthly(cents: int) -> Decimal:
 
 def fetch(run, month: str) -> list[Line]:
     out = run(EXE, ARGS)
-    return [Line(NAME, "spend", month, f"domain:{d['domain']}",
-                 _monthly(d["renewal_cents"]).quantize(Decimal("0.01")), "USD", True)
-            for d in out.get("domains") or [] if d.get("renewal_cents")]
+    domains = out.get("domains") or []
+    lines = [Line(NAME, "spend", month, f"domain:{d['domain']}",
+                  _monthly(d["renewal_cents"]).quantize(Decimal("0.01")), "USD", True)
+             for d in domains if d.get("renewal_cents")]
+    unpriced = sorted({d["domain"] for d in domains if not d.get("renewal_cents")}
+                      | set(out.get("unknown_tld") or []))
+    if unpriced:
+        raise PartialSource(lines, f"{NAME}: no renewal price for {', '.join(unpriced)}. "
+                                   "Their spend is left out.")
+    return lines
 
 
 def unused(run, today: date) -> list[dict]:

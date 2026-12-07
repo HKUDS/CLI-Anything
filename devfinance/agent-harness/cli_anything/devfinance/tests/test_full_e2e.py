@@ -59,7 +59,7 @@ FAKES = {
         "servers": [{"id": 1, "name": "web", "status": "running", "monthly_gross": "4.51"},
                     {"id": 2, "name": "old", "status": "off", "monthly_gross": "4.51"}],
         "off_but_billed": [{"id": 2, "name": "old", "monthly_gross": "4.51"}]}},
-    "cli-anything-porkbun": {("report", "renewals", "--days", "365"): {"domains": [
+    "cli-anything-porkbun": {("report", "renewals", "--days", "3660"): {"domains": [
         {"domain": "mine.dev", "expireDate": "2099-01-01", "auto_renew": True, "renewal_cents": 1200}]}},
 }
 

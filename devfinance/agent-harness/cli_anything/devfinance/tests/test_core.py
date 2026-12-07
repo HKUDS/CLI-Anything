@@ -8,7 +8,7 @@ import pytest
 
 from cli_anything.devfinance.core.model import Line
 from cli_anything.devfinance.core.money import d2, minor_to_decimal
-from cli_anything.devfinance.core.runner import SourceError, run_cli
+from cli_anything.devfinance.core.runner import PartialSource, SourceError, run_cli
 
 
 # ── model / money / runner ───────────────────────────────────────────
@@ -129,14 +129,25 @@ def test_hetzner_fetch_and_unused():
          "monthly": "4.51", "currency": "EUR"}]
 
 
-def test_porkbun_fetch_amortizes_and_skips_unknown_price():
+def test_porkbun_fetch_amortizes():
     out = {"domains": [
-        {"domain": "a.com", "expireDate": "2027-01-10", "auto_renew": True, "renewal_cents": 1200},
-        {"domain": "b.zz", "expireDate": "2027-02-01", "auto_renew": True, "renewal_cents": None}]}
-    run = fake_run({("cli-anything-porkbun", ("report", "renewals", "--days", "365")): out})
+        {"domain": "a.com", "expireDate": "2027-01-10", "auto_renew": True, "renewal_cents": 1200}]}
+    run = fake_run({("cli-anything-porkbun", ("report", "renewals", "--days", "3660")): out})
     lines = porkbun.fetch(run, "2026-12")
     assert len(lines) == 1
     assert lines[0].amount == Decimal("1.00") and lines[0].currency == "USD" and lines[0].item == "domain:a.com"
+
+
+def test_porkbun_fetch_unknown_price_is_partial_not_zero():
+    out = {"domains": [
+        {"domain": "a.com", "expireDate": "2027-01-10", "auto_renew": True, "renewal_cents": 1200},
+        {"domain": "b.zz", "expireDate": "2027-02-01", "auto_renew": True, "renewal_cents": None}],
+        "unknown_tld": ["b.zz"]}
+    run = fake_run({("cli-anything-porkbun", ("report", "renewals", "--days", "3660")): out})
+    with pytest.raises(PartialSource) as e:
+        porkbun.fetch(run, "2026-12")
+    assert [x.item for x in e.value.lines] == ["domain:a.com"]
+    assert "b.zz" in str(e.value)
 
 
 def test_porkbun_unused_window():
@@ -145,7 +156,7 @@ def test_porkbun_unused_window():
         {"domain": "later.com", "expireDate": "2027-03-03", "auto_renew": True, "renewal_cents": 1200},
         {"domain": "manual.com", "expireDate": "2027-01-02", "auto_renew": False, "renewal_cents": 1200},
     ]}
-    run = fake_run({("cli-anything-porkbun", ("report", "renewals", "--days", "365")): out})
+    run = fake_run({("cli-anything-porkbun", ("report", "renewals", "--days", "3660")): out})
     got = porkbun.unused(run, today=date(2026, 12, 3))
     assert got == [{"source": "porkbun", "item": "domain:soon.com",
                     "reason": "auto-renews 2027-01-02, still used?", "monthly": "1.00", "currency": "USD"}]
@@ -252,7 +263,7 @@ PORKBUN_OUT = {"domains": [{"domain": "a.com", "expireDate": "2026-12-20", "auto
 ALL_OUT = {
     ("cli-anything-stripe", ("report", "mrr")): STRIPE_OUT,
     ("cli-anything-hetzner", ("report", "cost")): HETZNER_OUT,
-    ("cli-anything-porkbun", ("report", "renewals", "--days", "365")): PORKBUN_OUT,
+    ("cli-anything-porkbun", ("report", "renewals", "--days", "3660")): PORKBUN_OUT,
 }
 NOW = datetime(2026, 12, 3, 10, 0, tzinfo=timezone.utc)
 
@@ -288,7 +299,7 @@ def test_sources(monkeypatch, home):
 
 def test_pull_saves_snapshot_and_keeps_errors(monkeypatch, home):
     outputs = dict(ALL_OUT)
-    outputs[("cli-anything-porkbun", ("report", "renewals", "--days", "365"))] = SourceError(
+    outputs[("cli-anything-porkbun", ("report", "renewals", "--days", "3660"))] = SourceError(
         "cli-anything-porkbun", "not installed")
     use(monkeypatch, outputs)
     r = cli("pull")
@@ -298,6 +309,21 @@ def test_pull_saves_snapshot_and_keeps_errors(monkeypatch, home):
     assert out["by_source"] == {"stripe": 1, "hetzner": 2}
     assert "not installed" in out["errors"]["porkbun"]
     assert (home / "snapshots" / "2026-12-03T10-00-00Z.json").is_file()
+
+
+def test_pull_partial_source_keeps_lines_and_marks_incomplete(monkeypatch, home):
+    outputs = dict(ALL_OUT)
+    outputs[("cli-anything-porkbun", ("report", "renewals", "--days", "3660"))] = {
+        "domains": PORKBUN_OUT["domains"] + [
+            {"domain": "b.zz", "expireDate": "2027-02-01", "auto_renew": True, "renewal_cents": None}],
+        "unknown_tld": ["b.zz"]}
+    use(monkeypatch, outputs)
+    out = json.loads(cli("pull").output)
+    assert out["by_source"]["porkbun"] == 1 and "b.zz" in out["errors"]["porkbun"]
+    rep = json.loads(cli("report", "month").output)
+    assert rep["complete"] is False and "porkbun" in rep["source_errors"]
+    b = json.loads(cli("report", "burn", "--months", "1").output)
+    assert b["months_used"] == [] and "2026-12" in b["incomplete_months"]
 
 
 def test_pull_only_selected_source(monkeypatch, home):
@@ -406,7 +432,7 @@ def test_ledger_sync_refuses_account_currency_mismatch(monkeypatch, home):
 
 def test_ledger_sync_refuses_partial_snapshot(monkeypatch, home):
     outputs = {**ALL_OUT, **acct("EUR")}
-    outputs[("cli-anything-porkbun", ("report", "renewals", "--days", "365"))] = SourceError("p", "down")
+    outputs[("cli-anything-porkbun", ("report", "renewals", "--days", "3660"))] = SourceError("p", "down")
     run = use(monkeypatch, outputs)
     cli("pull")
     dry = json.loads(cli("ledger", "sync", "--firefly-account", "3", "--currency", "EUR", "--dry-run").output)

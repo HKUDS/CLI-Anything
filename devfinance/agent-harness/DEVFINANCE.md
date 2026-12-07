@@ -8,7 +8,7 @@ No single API. It reads other cli-anything harnesses through their `--json` outp
 |---|---|---|
 | stripe (#792) | `cli-anything-stripe --json report mrr` | revenue: MRR per currency, minor units |
 | hetzner (#794) | `cli-anything-hetzner --json report cost` | spend: monthly price per server, off-but-billed list |
-| porkbun (#793) | `cli-anything-porkbun --json report renewals --days 365` | spend: yearly renewal per domain |
+| porkbun (#793) | `cli-anything-porkbun --json report renewals --days 3660` | spend: yearly renewal per domain. 3660 days covers 10-year registrations |
 | firefly-iii | `cli-anything-firefly-iii --json transactions create ...` | write target for `ledger sync` |
 
 Phase 3a of [HKUDS/CLI-Anything#791](https://github.com/HKUDS/CLI-Anything/issues/791). AWS, OpenAI, GitHub and Vercel billing come in 3b and 3c.
@@ -39,6 +39,8 @@ Stripe, Hetzner and Porkbun only answer "what is it now". So `pull` saves a snap
 `report burn --months N` takes the latest snapshot of each month and averages the last N months that have one. Run `pull` once a month (cron) and history builds up.
 
 A month whose snapshot has a failed source is left out of the average and listed in `incomplete_months`. A missing spend source would read as zero spend and make runway look longer than it is. All months incomplete → `runway` says `status: incomplete`, no number. Don't use a source? Drop it from `sources` in config so it stops failing.
+
+A source can also come back partial. Porkbun has no renewal price for some TLDs. Those domains are not counted as $0: `pull` keeps the priced lines, puts the unpriced domains in `errors.porkbun`, and the month counts as incomplete like a failed source.
 
 ## Currencies
 
