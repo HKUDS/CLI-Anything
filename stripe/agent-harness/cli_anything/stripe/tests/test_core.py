@@ -846,3 +846,17 @@ def test_explicit_key_replay_of_success_not_counted_twice(fake, home):
     r = run("refund", "create", "--charge", "ch_1", "--amount", "3.00", "--idempotency-key", "K", "--yes")
     assert r.exit_code == 0, r.output
     assert stripe_cli.AuditLog(home / "audit.jsonl").refunded_today("usd", "test") == 300
+
+
+def test_2xx_without_json_is_unknown_not_ok(fake, home):
+    from cli_anything.stripe.core.client import StripeError as SE
+    fake.queue(SE("Stripe returned HTTP 200 without a JSON body", status=200, code="bad_response"))
+    assert run("product", "create", "--name", "Pro", "--yes").exit_code == 1
+    rows = stripe_cli.AuditLog(home / "audit.jsonl").read()
+    assert [r["outcome"] for r in rows] == ["pending", "unknown"]
+
+
+def test_reply_without_id_is_unknown(fake, home):
+    fake.queue({})
+    assert run("product", "create", "--name", "Pro", "--yes").exit_code == 1
+    assert stripe_cli.AuditLog(home / "audit.jsonl").read()[-1]["outcome"] == "unknown"

@@ -4,7 +4,7 @@
 
 | File | Count | Needs |
 |---|---|---|
-| `test_core.py` | 76 | nothing. Fake HTTP session, fake client, Click `CliRunner` |
+| `test_core.py` | 78 | nothing. Fake HTTP session, fake client, Click `CliRunner` |
 | `test_attempts.py` | 10 | nothing. Pure functions. One test runs every combination of earlier attempts × key choice (over 3000 cases) |
 | `test_full_e2e.py` `TestCLISubprocess` | 5 | installed `cli-anything-stripe` (falls back to `python -m`) |
 | `test_full_e2e.py` `TestStripeTestMode` | 4 | `STRIPE_API_KEY=sk_test_...`. Skipped without it. Live keys never used |
@@ -116,6 +116,8 @@ cli_anything/stripe/tests/test_core.py::test_explicit_key_of_old_success_refused
 cli_anything/stripe/tests/test_core.py::test_new_explicit_key_refused_while_attempt_open PASSED
 cli_anything/stripe/tests/test_core.py::test_failed_row_for_other_request_keeps_reservation PASSED
 cli_anything/stripe/tests/test_core.py::test_explicit_key_replay_of_success_not_counted_twice PASSED
+cli_anything/stripe/tests/test_core.py::test_2xx_without_json_is_unknown_not_ok PASSED
+cli_anything/stripe/tests/test_core.py::test_reply_without_id_is_unknown PASSED
 cli_anything/stripe/tests/test_full_e2e.py::TestCLISubprocess::test_help PASSED
 cli_anything/stripe/tests/test_full_e2e.py::TestCLISubprocess::test_dry_run_without_key PASSED
 cli_anything/stripe/tests/test_full_e2e.py::TestCLISubprocess::test_missing_key_error_is_json PASSED
@@ -125,7 +127,7 @@ cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_status SKIP
 cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_sell_flow SKIPPED
 cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_report_mrr SKIPPED
 cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_refund_unknown_payment_intent_fails_cleanly SKIPPED
-======================== 91 passed, 4 skipped in 0.34s =========================
+======================== 93 passed, 4 skipped in 0.35s =========================
 ```
 
 Test-mode run: `STRIPE_API_KEY=sk_test_... python3 -m pytest cli_anything/stripe/tests/test_full_e2e.py -v -s`. Results go here once run with a test key.

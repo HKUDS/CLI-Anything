@@ -21,7 +21,7 @@ from pathlib import Path
 import click
 
 from cli_anything.stripe import __version__
-from cli_anything.stripe.core.client import StripeClient, get_api_key
+from cli_anything.stripe.core.client import StripeClient, StripeError, get_api_key
 from cli_anything.stripe.core import attempts as att
 from cli_anything.stripe.core.guard import (
     AuditLog,
@@ -142,6 +142,9 @@ def _send(client, action: str, mode: str, method: str, path: str, params: dict,
     _audit().append({**entry, "ok": False, "outcome": "pending"})
     try:
         result = client.request(method, path, params, idempotency_key=d.key)
+        if not isinstance(result, dict) or not result.get("id"):
+            raise StripeError("Stripe accepted the write but sent no object id.",
+                              status=200, code="bad_response")
     except Exception as e:
         # Network error or 5xx: Stripe may have done it. Keep it as "unknown"
         # so money caps still count it. 4xx = Stripe refused = "failed".

@@ -84,7 +84,7 @@ class StripeClient:
         try:
             body = resp.json()
         except ValueError:
-            body = {}
+            body = None
         if resp.status_code >= 400:
             err = body.get("error", {}) if isinstance(body, dict) else {}
             raise StripeError(
@@ -93,6 +93,11 @@ class StripeClient:
                 code=err.get("code"),
                 type=err.get("type"),
             )
+        if not isinstance(body, (dict, list)):
+            # 2xx but unreadable: the call may have worked, we can't tell.
+            # Never read it as an empty success.
+            raise StripeError(f"Stripe returned HTTP {resp.status_code} without a JSON body",
+                              status=resp.status_code, code="bad_response")
         return body
 
     def list_all(self, path: str, params: dict | None = None,
