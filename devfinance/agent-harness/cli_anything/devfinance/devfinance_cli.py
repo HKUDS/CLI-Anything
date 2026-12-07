@@ -27,7 +27,7 @@ import click
 from cli_anything.devfinance import __version__
 from cli_anything.devfinance.core.config import KNOWN_SOURCES, Config
 from cli_anything.devfinance.core.model import Line
-from cli_anything.devfinance.core.money import d2
+from cli_anything.devfinance.core.money import fmt
 from cli_anything.devfinance.core.reports import burn, month_report, runway, to_base
 from cli_anything.devfinance.core.runner import PartialSource, SourceError, run_cli
 from cli_anything.devfinance.core.snapshots import latest_per_month, load_all, save
@@ -66,6 +66,20 @@ def _audit(entry: dict) -> None:
     row = {"ts": _now().isoformat(timespec="seconds"), **entry}
     with path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(row) + "\n")
+
+
+def _booked(account_id: int) -> dict:
+    """description -> amount last booked in Firefly by ledger sync (from audit.jsonl)."""
+    path = _home() / "audit.jsonl"
+    out: dict = {}
+    if not path.is_file():
+        return out
+    for line in path.read_text(encoding="utf-8").splitlines():
+        r = json.loads(line) if line.strip() else {}
+        if (r.get("action") == "ledger.create" and r.get("result") in ("created", "duplicate")
+                and r.get("account", account_id) == account_id):
+            out[r["description"]] = r["amount"]
+    return out
 
 
 def _out(st: dict, data, message: str = ""):
@@ -155,13 +169,20 @@ def sources(st):
 @click.pass_obj
 @handle_error
 def pull(st, only):
-    """Fetch every source, save a dated snapshot. One failing source doesn't stop the rest."""
+    """Fetch every source, save a dated snapshot. One failing source doesn't stop the rest.
+
+    An enabled source left out by --source is recorded in errors, so the
+    snapshot reads as incomplete and its spend is never taken as zero.
+    """
     cfg = _config()
-    names = list(only) or cfg.sources
+    names = list(dict.fromkeys(only or cfg.sources))
     now = _now()
     month = now.strftime("%Y-%m")
     lines: list[Line] = []
     counts, errors = {}, {}
+    for name in cfg.sources:
+        if name not in names:
+            errors[name] = "not pulled (left out by --source)"
     for name in names:
         try:
             got = SOURCES[name].fetch(_run, month)
@@ -233,7 +254,7 @@ def report_runway(st, months):
     missing = sorted(set(b["missing_fx"]) | set(miss_cash))
     out = {"base_currency": cfg.base_currency, "months_used": b["months_used"],
            "incomplete_months": b["incomplete_months"],
-           "cash_base": None if cash_base is None else d2(cash_base),
+           "cash_base": None if cash_base is None else fmt(cash_base, cfg.base_currency),
            "avg_net_base": b["avg_net_base"], "missing_fx": missing,
            "months": None, "status": None,
            "note": "Estimate from list prices and MRR. Not financial advice."}
@@ -302,7 +323,11 @@ def ledger():
 @click.pass_obj
 @handle_error
 def ledger_sync(st, firefly_account, month, currency, dry_run, yes, allow_partial):
-    """One Firefly withdrawal per spend line. Firefly rejects duplicates, so re-runs are safe."""
+    """One Firefly withdrawal per spend line. Firefly rejects duplicates, so re-runs are safe.
+
+    A line already booked with another amount is not sent again. It is listed
+    in changed_since_booked so the user can edit the Firefly transaction.
+    """
     cfg = _config()
     snap = _latest_snapshot(month)
     errors = snap.get("errors") or {}
@@ -312,16 +337,24 @@ def ledger_sync(st, firefly_account, month, currency, dry_run, yes, allow_partia
         x = Line.from_dict(d)
         if x.kind != "spend" or x.currency != cur:
             continue
-        planned.append({"description": f"{x.source} {x.item} {x.month}", "amount": d2(x.amount),
+        planned.append({"description": f"{x.source} {x.item} {x.month}", "amount": fmt(x.amount, x.currency),
                         "currency": x.currency, "date": f"{x.month}-01",
                         "category": f"devfinance:{x.source}",
                         "tags": f"cli-anything-devfinance,{x.source}", "estimate": x.estimate})
+    # Same line booked before with another amount (estimate moved between
+    # pulls): Firefly would take it as a new withdrawal, not a duplicate.
+    booked = _booked(firefly_account)
+    changed = [{"description": p["description"], "booked": booked[p["description"]], "now": p["amount"]}
+               for p in planned if p["description"] in booked and booked[p["description"]] != p["amount"]]
+    skip = {c["description"] for c in changed}
+    planned = [p for p in planned if p["description"] not in skip]
     if dry_run:
         acct_cur = _firefly_currency(firefly_account)
         _out(st, {"dry_run": True, "month": snap["month"], "currency": cur,
                   "account_currency": acct_cur, "currency_ok": acct_cur == cur,
                   "complete": not errors, "source_errors": errors,
-                  "count": len(planned), "planned": planned}, "Dry run. Nothing written to Firefly.")
+                  "count": len(planned), "planned": planned, "changed_since_booked": changed},
+             "Dry run. Nothing written to Firefly.")
         return
     if not yes:
         raise GuardError(f"Would create {len(planned)} Firefly transaction(s). "
@@ -342,7 +375,7 @@ def ledger_sync(st, firefly_account, month, currency, dry_run, yes, allow_partia
                 "--category", p["category"], "--tags", p["tags"]]
         if p["estimate"]:
             args += ["--notes", "estimate"]
-        entry = {"action": "ledger.create", "description": p["description"],
+        entry = {"action": "ledger.create", "account": firefly_account, "description": p["description"],
                  "amount": p["amount"], "currency": p["currency"]}
         try:
             _run(FIREFLY, args)
@@ -357,7 +390,7 @@ def ledger_sync(st, firefly_account, month, currency, dry_run, yes, allow_partia
         created += 1
         _audit({**entry, "result": "created"})
     _out(st, {"month": snap["month"], "currency": cur, "created": created,
-              "skipped_duplicate": dupes, "failed": failed,
+              "skipped_duplicate": dupes, "failed": failed, "changed_since_booked": changed,
               "complete": not errors, "source_errors": errors})
     if failed and not _repl_mode:
         sys.exit(1)

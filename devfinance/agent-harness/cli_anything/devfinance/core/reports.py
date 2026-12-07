@@ -9,7 +9,7 @@ from __future__ import annotations
 from decimal import ROUND_HALF_UP, Decimal
 
 from cli_anything.devfinance.core.model import Line
-from cli_anything.devfinance.core.money import d2
+from cli_anything.devfinance.core.money import fmt
 
 
 def totals(lines: list[Line]) -> dict:
@@ -33,7 +33,7 @@ def to_base(per_cur: dict, base: str, fx: dict):
 
 
 def _strs(d: dict) -> dict:
-    return {k: d2(v) for k, v in sorted(d.items())}
+    return {k: fmt(v, k) for k, v in sorted(d.items())}
 
 
 def month_report(lines: list[Line], base: str, fx: dict) -> dict:
@@ -49,9 +49,9 @@ def month_report(lines: list[Line], base: str, fx: dict) -> dict:
         "base_currency": base,
         "revenue": _strs(t["revenue"]),
         "spend": _strs(t["spend"]),
-        "revenue_base": None if missing else d2(rev),
-        "spend_base": None if missing else d2(spend),
-        "net_base": None if missing else d2(rev - spend),
+        "revenue_base": None if missing else fmt(rev, base),
+        "spend_base": None if missing else fmt(spend, base),
+        "net_base": None if missing else fmt(rev - spend, base),
         "missing_fx": missing,
         "estimate": any(x.estimate for x in lines),
         "by_source": by_source,
@@ -80,9 +80,9 @@ def burn(month_snaps: dict, months: int, base: str, fx: dict) -> dict:
         "base_currency": base,
         "months_used": used,
         "incomplete_months": incomplete,
-        "avg_revenue_base": d2(avg(revs)) if ok else None,
-        "avg_spend_base": d2(avg(spends)) if ok else None,
-        "avg_net_base": d2(avg(revs) - avg(spends)) if ok else None,
+        "avg_revenue_base": fmt(avg(revs), base) if ok else None,
+        "avg_spend_base": fmt(avg(spends), base) if ok else None,
+        "avg_net_base": fmt(avg(revs) - avg(spends), base) if ok else None,
         "missing_fx": sorted(missing),
     }
 

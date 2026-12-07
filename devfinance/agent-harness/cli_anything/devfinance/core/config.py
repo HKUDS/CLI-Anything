@@ -40,5 +40,5 @@ class Config:
             base_currency=str(raw.get("base_currency", "USD")).upper(),
             fx={str(k).upper(): Decimal(str(v)) for k, v in (raw.get("fx") or {}).items()},
             cash=(Decimal(str(cash["amount"])), str(cash["currency"]).upper()) if cash else None,
-            sources=list(sources),
+            sources=list(dict.fromkeys(sources)),
         )

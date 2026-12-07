@@ -15,7 +15,7 @@ pip install git+https://github.com/HKUDS/CLI-Anything.git#subdirectory=devfinanc
 cli-anything-devfinance --json sources     # shows which source CLIs are installed
 ```
 
-Sources: `cli-anything-stripe`, `cli-anything-hetzner`, `cli-anything-porkbun`. Each needs its own key env var.
+Sources: `cli-anything-stripe`, `cli-anything-hetzner`, `cli-anything-porkbun` (PRs #792, #793, #794; README has branch installs until they merge). Each needs its own key env var.
 
 ## Rules for agents
 
@@ -56,7 +56,7 @@ cli-anything-devfinance --json audit list
 
 `find unused`: `{"data": [{"source", "item", "reason", "monthly", "currency"}], "errors": {}}`.
 
-`ledger sync --yes`: `{"created", "skipped_duplicate", "failed": [{"description", "error"}], "complete", "source_errors"}`. Exit 1 if `failed` non-empty.
+`ledger sync --yes`: `{"created", "skipped_duplicate", "failed": [{"description", "error"}], "changed_since_booked": [{"description", "booked", "now"}], "complete", "source_errors"}`. Exit 1 if `failed` non-empty. `changed_since_booked` non-empty → tell the user to edit those Firefly transactions. They were not sent.
 
 ## Errors
 

@@ -7,7 +7,7 @@ from decimal import Decimal
 import pytest
 
 from cli_anything.devfinance.core.model import Line
-from cli_anything.devfinance.core.money import d2, minor_to_decimal
+from cli_anything.devfinance.core.money import d2, fmt, minor_to_decimal
 from cli_anything.devfinance.core.runner import PartialSource, SourceError, run_cli
 
 
@@ -31,6 +31,18 @@ def test_line_validates():
 def test_d2():
     assert d2(Decimal("1489.075")) == "1489.08"
     assert d2(Decimal("-350")) == "-350.00"
+
+
+def test_fmt_uses_currency_decimals():
+    assert fmt(Decimal("1.234"), "KWD") == "1.234"
+    assert fmt(Decimal("1500"), "jpy") == "1500"
+    assert fmt(Decimal("1.005"), "USD") == "1.01"
+
+
+def test_month_report_keeps_three_decimals():
+    lines = [Line("stripe", "revenue", "2026-12", "mrr:kwd", Decimal("1.234"), "KWD", True)]
+    r = month_report(lines, "KWD", {})
+    assert r["revenue"] == {"KWD": "1.234"} and r["revenue_base"] == "1.234"
 
 
 def test_minor_to_decimal():
@@ -330,6 +342,16 @@ def test_pull_only_selected_source(monkeypatch, home):
     run = use(monkeypatch, ALL_OUT)
     out = json.loads(cli("pull", "--source", "stripe").output)
     assert out["by_source"] == {"stripe": 1} and [c[0] for c in run.calls] == ["cli-anything-stripe"]
+    # Enabled sources left out are recorded, so the month is not read as complete.
+    assert set(out["errors"]) == {"hetzner", "porkbun"}
+    assert json.loads(cli("report", "month").output)["complete"] is False
+
+
+def test_pull_repeated_source_fetched_once(monkeypatch, home):
+    write_config(home, sources=["stripe", "stripe"])
+    run = use(monkeypatch, ALL_OUT)
+    out = json.loads(cli("pull", "--source", "stripe", "--source", "stripe").output)
+    assert out["lines"] == 1 and out["errors"] == {} and len(run.calls) == 1
 
 
 def test_pull_all_fail(monkeypatch, home):
@@ -465,6 +487,31 @@ def test_ledger_sync_yes(monkeypatch, home):
     assert run.calls[-2] == (web[0], list(web[1]))
     log = [json.loads(x) for x in (home / "audit.jsonl").read_text().splitlines()]
     assert [e["result"] for e in log] == ["created", "duplicate"]
+
+
+def test_ledger_sync_skips_changed_estimate(monkeypatch, home):
+    write_config(home, sources=["porkbun"])
+    created = []
+
+    def first(out):
+        run = use(monkeypatch, {("cli-anything-porkbun", ("report", "renewals", "--days", "3660")): out,
+                                **acct("USD")})
+        monkeypatch.setattr(devfinance_cli, "_run", lambda exe, args: (created.append(args), {"data": {}})[1]
+                            if args[0] == "transactions" else run(exe, args))
+
+    first(PORKBUN_OUT)
+    cli("pull")
+    assert json.loads(cli("ledger", "sync", "--firefly-account", "3", "--yes").output)["created"] == 1
+    moved = {"domains": [{**PORKBUN_OUT["domains"][0], "renewal_cents": 2400}]}
+    first(moved)
+    monkeypatch.setattr(devfinance_cli, "_now", lambda: NOW.replace(hour=11))
+    cli("pull")
+    dry = json.loads(cli("ledger", "sync", "--firefly-account", "3", "--dry-run").output)
+    assert dry["count"] == 0
+    assert dry["changed_since_booked"] == [
+        {"description": "porkbun domain:a.com 2026-12", "booked": "1.00", "now": "2.00"}]
+    out = json.loads(cli("ledger", "sync", "--firefly-account", "3", "--yes").output)
+    assert out["created"] == 0 and len(created) == 1 and out["changed_since_booked"][0]["now"] == "2.00"
 
 
 def test_ledger_sync_failure_exit_1(monkeypatch, home):

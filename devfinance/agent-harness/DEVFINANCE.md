@@ -24,7 +24,7 @@ Each harness is its own pip package. Importing one from another would tie versio
 Every source returns `Line(source, kind, month, item, amount, currency, estimate)`.
 
 - `kind`: `revenue` or `spend`.
-- `amount`: `Decimal`, major units. Output as strings, 2 dp. No floats anywhere.
+- `amount`: `Decimal`, major units. Output as strings with the currency's own decimals (USD 2, JPY 0, KWD 3). No floats anywhere.
 - `estimate`: true for every 3a source. MRR is list price, Hetzner monthly price is an upper bound, domain cost is renewal / 12.
 
 ## History
@@ -37,6 +37,8 @@ Stripe, Hetzner and Porkbun only answer "what is it now". So `pull` saves a snap
 ```
 
 `report burn --months N` takes the latest snapshot of each month and averages the last N months that have one. Run `pull` once a month (cron) and history builds up.
+
+`pull --source S` records every other enabled source in `errors` as `not pulled`, so a filtered snapshot is never read as complete. Repeated sources are fetched once.
 
 A month whose snapshot has a failed source is left out of the average and listed in `incomplete_months`. A missing spend source would read as zero spend and make runway look longer than it is. All months incomplete → `runway` says `status: incomplete`, no number. Don't use a source? Drop it from `sources` in config so it stops failing.
 
@@ -75,7 +77,7 @@ Writes one Firefly III withdrawal per spend line of a month:
 | Firefly field | Value |
 |---|---|
 | description | `<source> <item> <month>`, e.g. `hetzner server:web 2026-12` |
-| amount | line amount, 2 dp |
+| amount | line amount, currency's own decimals |
 | date | `<month>-01` |
 | source account | `--firefly-account` |
 | category | `devfinance:<source>` |
@@ -87,6 +89,8 @@ Only lines in one currency per run (`--currency`, default base), because a Firef
 Guards, same as the other money harnesses: `--dry-run` shows the plan, account currency and any failed sources, and writes nothing. Without `--yes` → refused. Snapshot with a failed source → refused unless `--allow-partial`, because that source's spend would be silently missing from the books. Every create attempt → `audit.jsonl` row (`created`, `duplicate`, `failed`).
 
 Re-runs: the Firefly harness sends `error_if_duplicate_hash: true`, so Firefly rejects an identical transaction. Devfinance counts that as `skipped_duplicate`, not a failure. Any other failure → listed in `failed`, exit 1.
+
+Changed estimates: a line booked before (per the local audit log) whose amount moved since, e.g. a price change between pulls, is not sent. Firefly would take it as a new withdrawal and the month would hold both. It is listed in `changed_since_booked` with the booked and new amount. Edit that transaction in Firefly by hand.
 
 ## Files
 

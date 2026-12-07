@@ -12,6 +12,14 @@ pip install git+https://github.com/HKUDS/CLI-Anything.git#subdirectory=hetzner/a
 pip install git+https://github.com/HKUDS/CLI-Anything.git#subdirectory=porkbun/agent-harness
 ```
 
+The Stripe, Hetzner and Porkbun harnesses are in PRs #792, #793 and #794. Until those merge, install them from the PR branches:
+
+```bash
+pip install "git+https://github.com/SaitamaCoderVN/CLI-Anything.git@feat/stripe-harness#subdirectory=stripe/agent-harness"
+pip install "git+https://github.com/SaitamaCoderVN/CLI-Anything.git@feat/hetzner-harness#subdirectory=hetzner/agent-harness"
+pip install "git+https://github.com/SaitamaCoderVN/CLI-Anything.git@feat/porkbun-harness#subdirectory=porkbun/agent-harness"
+```
+
 Python 3.10+. Deps: click, prompt-toolkit. Each source needs its own key (`STRIPE_API_KEY`, `HCLOUD_TOKEN`, `PORKBUN_API_KEY` + `PORKBUN_SECRET_API_KEY`). Devfinance stores none.
 
 ## Setup
@@ -45,7 +53,7 @@ cli-anything-devfinance --json ledger sync --firefly-account 3 --dry-run
 cli-anything-devfinance --json ledger sync --firefly-account 3 --yes
 ```
 
-One withdrawal per spend line, tagged `cli-anything-devfinance`. Needs `cli-anything-firefly-iii` with `FIREFLY_III_BASE_URL` + `FIREFLY_III_PAT`. Safe to re-run, Firefly rejects duplicates.
+One withdrawal per spend line, tagged `cli-anything-devfinance`. Needs `cli-anything-firefly-iii` with `FIREFLY_III_BASE_URL` + `FIREFLY_III_PAT`. Safe to re-run, Firefly rejects duplicates. A line whose amount changed since it was booked is skipped and listed in `changed_since_booked`. Edit it in Firefly.
 
 Refused when the account's currency differs from the lines (`--currency` picks which lines), or when a source failed in the snapshot (`--allow-partial` to write anyway).
 
@@ -54,7 +62,7 @@ Refused when the account's currency differs from the lines (`--currency` picks w
 | Command | Does |
 |---|---|
 | `sources` | enabled + installed per source, install line |
-| `pull [--source S]` | fetch, save snapshot. One source failing doesn't stop the rest |
+| `pull [--source S]` | fetch, save snapshot. One source failing doesn't stop the rest. Enabled sources left out by `--source` → snapshot incomplete |
 | `report month [--month YYYY-MM]` | totals per currency + base, per source |
 | `report burn [--months N]` | average revenue, spend, net |
 | `report runway [--months N]` | cash / burn. Needs `cash` in config |
