@@ -21,7 +21,8 @@ Audit rows are grouped into attempts (one per idempotency key + request). An att
 - No open attempt → new random key. Renewing twice on purpose renews twice.
 - One open attempt under 23h → replay it: original cost, original key, no quote, no availability check (the first try may have registered the name). Porkbun replays a stored response only for an identical body.
 - Open attempt for the same domain with other params (another `--years`, or a row from before request ids, key `row-N`), open attempt over 23h, two open attempts, or an open key also used for another request → refused until you check the account and run `audit resolve --key K --outcome ok|failed`.
-- `audit resolve` writes a row with the key it settles, so it closes legacy `row-N` attempts too.
+- `audit resolve` writes a row with the key it settles, so it closes legacy `row-N` attempts too. It runs under the same lock as purchases, so it can't race a retry in flight.
+- Daily cap: an attempt counts on every day it could have charged, from the day it started to the day it settled (open: every day until settled). A purchase sent before midnight and accepted on a replay after it counts on both days.
 - Every write goes through `_send`: `pending` row, call, outcome row. Decide and send run under one file lock, so two runs of the same purchase can't both pick a new key.
 - `tests/test_attempts.py` runs every combination of earlier attempts (state, age, same request / same domain with other params / legacy row / other domain, key; over 8500 cases) against these rules.
 

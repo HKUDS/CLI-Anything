@@ -106,6 +106,34 @@ def test_spend_total(specs, want):
     assert spend_total(load(_rows(*specs)), "live", "2026-12-07", SPEND) == want
 
 
+Y, T, M = "2026-12-06T23:59:00+00:00", "2026-12-07T00:01:00+00:00", "2026-12-08T09:00:00+00:00"
+
+
+def _dated(*rows):
+    return [{"ts": ts, "action": "domain.renew", "mode": "live", "cost": 500,
+             "idempotency_key": k, "request_id": "r",
+             **({"ok": True, "order_id": k} if out == "ok" else {"ok": False, "outcome": out})}
+            for k, out, ts in rows]
+
+
+@pytest.mark.parametrize("rows,day,want", [
+    # Sent yesterday, timed out, accepted on today's replay: counts today too.
+    ([("A", "pending", Y), ("A", "unknown", Y), ("A", "pending", T), ("A", "ok", T)], "2026-12-07", 500),
+    ([("A", "pending", Y), ("A", "unknown", Y), ("A", "pending", T), ("A", "ok", T)], "2026-12-06", 500),
+    # Still open from yesterday: reserved today as well.
+    ([("A", "pending", Y), ("A", "unknown", Y)], "2026-12-07", 500),
+    ([("A", "pending", Y), ("A", "unknown", Y)], "2026-12-08", 500),
+    # Settled yesterday: not today.
+    ([("A", "pending", Y), ("A", "ok", Y)], "2026-12-07", 0),
+    # Failed: never.
+    ([("A", "pending", Y), ("A", "unknown", Y), ("A", "failed", T)], "2026-12-07", 0),
+    # Started tomorrow: not today.
+    ([("A", "pending", M)], "2026-12-07", 0),
+])
+def test_spend_total_counts_every_day_an_attempt_could_charge(rows, day, want):
+    assert spend_total(load(_dated(*rows)), "live", day, SPEND) == want
+
+
 def test_spend_total_excludes_replayed_key_and_other_actions():
     rows = _rows(("A", "unknown", 100, None), ("B", "ok", 50, 2))
     rows.append({**rows[0], "action": "domain.auto_renew", "idempotency_key": "C", "cost": 999})

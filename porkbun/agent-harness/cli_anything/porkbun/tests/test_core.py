@@ -433,6 +433,27 @@ def test_legacy_open_row_blocks_until_resolved(fake, home):
     assert len(fake.calls) == 1
 
 
+def test_audit_resolve_runs_under_spend_lock(fake, home, monkeypatch):
+    import contextlib
+    events = []
+
+    @contextlib.contextmanager
+    def tracking(path):
+        events.append("lock")
+        yield
+        events.append("unlock")
+
+    fake.queue(porkbun_cli.PorkbunError("Could not reach Porkbun", code="NETWORK"))
+    run("domain", "auto-renew", "x.com", "on")
+    key = fake.calls[-1][3]
+    monkeypatch.setattr(porkbun_cli, "spend_lock", tracking)
+    real = porkbun_cli.AuditLog.append
+    monkeypatch.setattr(porkbun_cli.AuditLog, "append",
+                        lambda self, row: events.append("append") or real(self, row))
+    assert run("audit", "resolve", "--key", key, "--outcome", "failed").exit_code == 0
+    assert events == ["lock", "append", "unlock"]
+
+
 def test_auto_renew_dry_run(fake):
     out = json.loads(run("domain", "auto-renew", "x.com", "on", "--dry-run").output)
     assert out["dry_run"] is True and fake.calls == []

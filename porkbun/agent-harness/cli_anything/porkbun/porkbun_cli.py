@@ -435,22 +435,25 @@ def audit_list(st, limit):
 @handle_error
 def audit_resolve(st, key, outcome, order_id):
     """Settle a purchase with no known outcome, after checking Porkbun yourself."""
-    a = att.find(_audit().attempts(), key)
-    if a is None:
-        raise ValueError(f"No audit row with idempotency_key {key}.")
-    if not a.open:
-        raise ValueError(f"{key} is already settled ({a.state}).")
-    last = a.last
-    keep = {k: last[k] for k in ("action", "mode", "domain", "cost", "idempotency_key", "request_id")
-            if k in last}
-    # Carry the key it settles, also for a legacy row (key "row-N"), so load()
-    # puts this row into the same attempt.
-    row = {**keep, "idempotency_key": a.key, "ok": outcome == "ok", "resolved_by": "user"}
-    if outcome == "ok":
-        row["order_id"] = order_id or f"manual:{key}"
-    else:
-        row["outcome"] = "failed"
-    _audit().append(row)
+    # Same lock as every write: a retry in flight can't log its outcome
+    # between our read of the attempt and our row.
+    with spend_lock(_home() / "spend.lock"):
+        a = att.find(_audit().attempts(), key)
+        if a is None:
+            raise ValueError(f"No audit row with idempotency_key {key}.")
+        if not a.open:
+            raise ValueError(f"{key} is already settled ({a.state}).")
+        last = a.last
+        keep = {k: last[k] for k in ("action", "mode", "domain", "cost", "idempotency_key", "request_id")
+                if k in last}
+        # Carry the key it settles, also for a legacy row (key "row-N"), so load()
+        # puts this row into the same attempt.
+        row = {**keep, "idempotency_key": a.key, "ok": outcome == "ok", "resolved_by": "user"}
+        if outcome == "ok":
+            row["order_id"] = order_id or f"manual:{key}"
+        else:
+            row["outcome"] = "failed"
+        _audit().append(row)
     _out(st, row, f"Settled {key} as {outcome}.")
 
 

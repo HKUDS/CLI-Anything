@@ -53,6 +53,7 @@ class Attempt:
     mode: str | None
     first_ts: str
     state: str
+    last_ts: str = ""             # ts of its latest row (when it settled)
     amount: int = 0               # cents sent as "cost"
     object_id: str | None = None  # Porkbun order id
     last: dict | None = None
@@ -79,6 +80,7 @@ def load(rows: list[dict]) -> list[Attempt]:
                                 action=r.get("action"),
                                 mode=r.get("mode"), first_ts=r.get("ts", ""), state="pending")
         a.state = _state(r)
+        a.last_ts = r.get("ts", "") or a.last_ts
         a.amount = max(a.amount, int(r.get("cost") or 0))
         a.object_id = r.get("order_id") or a.object_id
         a.last = r
@@ -154,15 +156,20 @@ def spend_total(attempts: list[Attempt], mode: str, day: str, actions,
                 exclude_key: str | None = None) -> int:
     """Purchases that count against today's cap, in cents.
 
-    An attempt counts on the day it started. open → its cost is reserved
-    (Porkbun may have charged). ok → its cost, once per order id. failed →
-    nothing. exclude_key: the attempt the next call replays; the caller adds
-    that cost itself.
+    Days: we don't know which send Porkbun charged on (the first, or a
+    replay days later), so an attempt counts on every day it could have:
+    from the day it started to the day it settled; while open, every day
+    from its start on. Counting one charge on two days only tightens the cap.
+
+    open → its cost is reserved (Porkbun may have charged). ok → its cost,
+    once per order id. failed → nothing. exclude_key: the attempt the next
+    call replays; the caller adds that cost itself.
     """
     total, seen = 0, set()
     for a in attempts:
-        if (a.action not in actions or a.mode != mode or not a.first_ts.startswith(day)
-                or a.key == exclude_key):
+        if a.action not in actions or a.mode != mode or a.key == exclude_key:
+            continue
+        if not _counts_on(a, day):
             continue
         if a.state == "ok":
             if a.object_id is not None and a.object_id in seen:
@@ -172,6 +179,12 @@ def spend_total(attempts: list[Attempt], mode: str, day: str, actions,
         elif a.open:
             total += a.amount
     return total
+
+
+def _counts_on(a: Attempt, day: str) -> bool:
+    if a.first_ts[:10] > day:
+        return False
+    return a.open or a.last_ts[:10] >= day
 
 
 def find(attempts: list[Attempt], key: str) -> Attempt | None:
