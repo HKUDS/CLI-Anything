@@ -1,6 +1,6 @@
 from setuptools import setup, find_namespace_packages
 
-with open("cli_anything/jumpserver/README.md", "r") as fh:
+with open("cli_anything/jumpserver/README.md", "r", encoding="utf-8") as fh:
     long_description = fh.read()
 
 setup(
