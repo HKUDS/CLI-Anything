@@ -17,7 +17,7 @@ Other harnesses edit files. Undo exists. This one moves money. A wrong refund ca
    - Earlier attempt of the same request (method, path, params) with no known outcome (timeout, 5xx, crash) → reuse its key. Stripe replays it, no 2nd write, even after UTC midnight.
    - That attempt older than 23h → Stripe may have pruned the key (kept at least 24h). Refunds refuse until you check Stripe and run `audit resolve --key K --outcome ok|failed`. Other writes get a new key.
    - Otherwise a new random key. A new command after a success is a new write.
-   - `refund create --idempotency-key K` sets it by hand. Refused if K was logged for a different request, or is a stale open attempt.
+   - `refund create --idempotency-key K` sets it by hand. Refused if K was logged for a different request, or was first used over 23h ago (any outcome: Stripe may have dropped it, so the POST would be a new refund).
 5. Before any write (POST or DELETE), a `pending` row goes into `~/.cli-anything-stripe/audit.jsonl`. Log not writable → error, nothing sent. After the call, one more row: `ok`, `failed` (4xx) or `unknown` (network error, 5xx).
 
 Refunds add a cap check (`core/guard.py: check_refund`):

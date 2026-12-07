@@ -754,6 +754,18 @@ def test_explicit_stale_key_refused(fake, home):
     assert r.exit_code == 1 and "audit resolve" in r.output
 
 
+def test_explicit_key_of_old_success_refused(fake, home):
+    params = {"charge": "ch_1", "amount": 300}
+    stripe_cli.AuditLog(home / "audit.jsonl").append({
+        "ts": "2000-01-01T00:00:00+00:00", "action": "refund.create", "mode": "test",
+        "currency": "usd", "amount": 300, "idempotency_key": "K", "ok": True, "id": "re_1",
+        "request_id": stripe_cli.request_id("POST", "/v1/refunds", params)})
+    fake.queue({"id": "ch_1", "amount": 1000, "amount_refunded": 300, "currency": "usd"})
+    r = run("refund", "create", "--charge", "ch_1", "--amount", "3.00", "--idempotency-key", "K", "--yes")
+    assert r.exit_code == 1 and "already succeeded" in r.output and "re_1" in r.output
+    assert not [c for c in fake.calls if c[0] == "POST"]
+
+
 def test_failed_row_for_other_request_keeps_reservation(tmp_path):
     log = AuditLog(tmp_path / "a.jsonl")
     base = {"action": "refund.create", "mode": "live", "currency": "usd", "idempotency_key": "K"}

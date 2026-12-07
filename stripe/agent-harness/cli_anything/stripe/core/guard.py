@@ -185,6 +185,10 @@ class AuditLog:
         """request_ids that already used this idempotency key."""
         return {r.get("request_id") for r in self.read() if r.get("idempotency_key") == key}
 
+    def first_ts(self, key: str) -> str | None:
+        """ts of the first row logged with this idempotency key."""
+        return next((r.get("ts") for r in self.read() if r.get("idempotency_key") == key), None)
+
     def last_row(self, key: str) -> dict | None:
         rows = [r for r in self.read() if r.get("idempotency_key") == key]
         return rows[-1] if rows else None

@@ -23,6 +23,7 @@ import click
 from cli_anything.stripe import __version__
 from cli_anything.stripe.core.client import StripeClient, get_api_key
 from cli_anything.stripe.core.guard import (
+    KEY_TTL_HOURS,
     AuditLog,
     GuardConfig,
     GuardError,
@@ -157,8 +158,10 @@ def _pick_key(action: str, method: str, path: str, params: dict, mode: str,
     - Open attempt older than KEY_TTL_HOURS -> Stripe may have pruned the key.
       Money writes refuse until `audit resolve`; other writes get a new key.
     - Otherwise a new random key: a new command is a new write.
-    - explicit (--idempotency-key) gets the same checks, and can't reuse a
-      key logged for a different request.
+    - explicit (--idempotency-key) can't reuse a key logged for a different
+      request. On a money write it is refused once its first use is older
+      than KEY_TTL_HOURS, whatever the outcome: Stripe may have pruned it,
+      so the POST would be a new refund, not a replay.
     """
     rid = request_id(method, path, params)
     att = _audit().open_attempt(rid, mode)
@@ -167,8 +170,24 @@ def _pick_key(action: str, method: str, path: str, params: dict, mode: str,
         if _audit().key_requests(explicit) - {rid}:
             raise GuardError(f"Idempotency key {explicit} was already used for a different "
                              "request. Pick a new key.")
-        if not (stale and money and att["key"] == explicit):
+        first = _audit().first_ts(explicit)
+        if not (money and first and is_stale(first)):
             return explicit
+        last = _audit().last_row(explicit) or {}
+        if last.get("ok"):
+            raise GuardError(
+                f"Idempotency key {explicit} already succeeded at {last.get('ts')} "
+                f"(id {last.get('id')}). It is over {KEY_TTL_HOURS}h old and Stripe may have "
+                "dropped it, so sending it again could pay out twice. Check Stripe "
+                "(e.g. `refund list`). For a new refund, run without --idempotency-key.")
+        if att and att["key"] == explicit:
+            raise GuardError(
+                f"Idempotency key {explicit} has no known outcome since {first} and Stripe "
+                "may have dropped it. Check Stripe (e.g. `refund list`), then run "
+                f"`audit resolve --key {explicit} --outcome ok|failed`.")
+        raise GuardError(
+            f"Idempotency key {explicit} was first used at {first}, over {KEY_TTL_HOURS}h "
+            "ago. Stripe may have dropped it. Run without --idempotency-key for a new write.")
     if att and not stale:
         return att["key"]
     if att and money:
