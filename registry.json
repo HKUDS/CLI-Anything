@@ -1513,6 +1513,25 @@
           "url": "https://github.com/workcr"
         }
       ]
+    },
+    {
+      "name": "visio",
+      "display_name": "Microsoft Visio",
+      "version": "0.1.1",
+      "description": "Drive Microsoft Visio from the CLI: render flowchart/swimlane diagrams from a JSON spec, or draw shape-by-shape in a stateful session (Windows + Visio 2013+).",
+      "requires": "Microsoft Visio 2013+ (Windows)",
+      "homepage": "https://www.microsoft.com/microsoft-365/visio/flowchart-software",
+      "source_url": "https://github.com/renguoming/cli-anything-visio",
+      "install_cmd": "pip install git+https://github.com/renguoming/cli-anything-visio.git",
+      "entry_point": "cli-anything-visio",
+      "skill_md": "https://github.com/renguoming/cli-anything-visio/blob/main/cli_anything/visio/skills/SKILL.md",
+      "category": "diagrams",
+      "contributors": [
+        {
+          "name": "renguoming",
+          "url": "https://github.com/renguoming"
+        }
+      ]
     }
   ]
 }
