@@ -836,6 +836,24 @@ def test_refund_with_other_amount_refused_while_same_charge_unresolved(fake, hom
     assert len([c for c in fake.calls if c[0] == "POST"]) == 1
 
 
+def test_legacy_open_refund_blocks_refunds_until_resolved(fake, home):
+    # Row from before request_id: timed-out refund, no charge recorded.
+    import datetime as dt
+    ts = dt.datetime.now(dt.timezone.utc).isoformat()
+    (home / "audit.jsonl").write_text(json.dumps(
+        {"ts": ts, "action": "refund.create", "mode": "test", "method": "POST",
+         "path": "/v1/refunds", "amount": 300, "currency": "usd", "ok": False,
+         "error": "timed out"}) + "\n")
+    fake.queue({"id": "ch_9", "amount": 1000, "amount_refunded": 0, "currency": "usd"})
+    r = run("refund", "create", "--charge", "ch_9", "--amount", "1.00", "--yes")
+    assert r.exit_code == 1 and "before request ids" in r.output
+    assert not [c for c in fake.calls if c[0] == "POST"]
+    assert run("audit", "resolve", "--key", "row-0", "--outcome", "failed").exit_code == 0
+    fake.queue({"id": "ch_9", "amount": 1000, "amount_refunded": 0, "currency": "usd"},
+               {"id": "re_1", "amount": 100})
+    assert run("refund", "create", "--charge", "ch_9", "--amount", "1.00", "--yes").exit_code == 0
+
+
 def test_refund_headroom_uses_captured_amount(fake, home):
     (home / "config.json").write_text(json.dumps({"max_refund": {"usd": 600}}))
     # Authorized 1000, captured 600: a full refund is 6.00, inside max_refund.

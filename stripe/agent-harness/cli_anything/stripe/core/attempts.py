@@ -16,7 +16,9 @@ new write, not a replay.
 
 Each attempt also has a scope: the thing the write changes. A refund's scope
 is its charge, so a refund with another --amount or --reason is a different
-request but the same scope. Other writes use their request as scope.
+request but the same scope. Other writes use their request as scope. A row
+from before request_id existed doesn't say which object it changed: its
+scope is every write to that endpoint (legacy_scope), until audit resolve.
 
 decide() is the only place that picks the key for a write. One rule covers
 every write, money or not: never send a POST while any attempt in the same
@@ -77,7 +79,9 @@ def load(rows: list[dict]) -> list[Attempt]:
         if a is None:
             # Rows from before scope existed: their request is their scope.
             a = by[k] = Attempt(key=key, request_id=r.get("request_id"),
-                                scope=r.get("scope") or r.get("request_id"), action=r.get("action"),
+                                scope=r.get("scope") or r.get("request_id")
+                                or legacy_scope(r.get("method"), r.get("path")),
+                                action=r.get("action"),
                                 mode=r.get("mode"), first_ts=r.get("ts", ""), state="pending")
         a.state = _state(r)
         a.amount = max(a.amount, int(r.get("amount") or 0))
@@ -85,6 +89,10 @@ def load(rows: list[dict]) -> list[Attempt]:
         a.object_id = r.get("id") or a.object_id
         a.last = r
     return list(by.values())
+
+
+def legacy_scope(method: str | None, path: str | None) -> str:
+    return f"legacy:{method} {path}"
 
 
 @dataclass(frozen=True)
@@ -103,23 +111,27 @@ def _refuse(reason: str, resolve: str | None = None) -> Decision:
 
 def decide(attempts: list[Attempt], request_id: str, mode: str, method: str,
            explicit: str | None = None, now: datetime | None = None,
-           scope: str | None = None) -> Decision:
+           scope: str | None = None, path: str | None = None) -> Decision:
     now = now or datetime.now(timezone.utc)
     scope = scope or request_id
+    old = legacy_scope(method, path) if path else None
     if method != "POST":
         # Stripe takes no idempotency key on DELETE. The call itself is
         # idempotent (cancel twice → 4xx), so it needs only an audit id.
         return Decision(send=True, key=None, audit_key=new_key())
-    in_scope = [a for a in attempts if a.mode == mode and (a.scope == scope or a.request_id == request_id)]
+    in_scope = [a for a in attempts if a.mode == mode
+                and (a.scope in (scope, old) or a.request_id == request_id)]
     mine = [a for a in in_scope if a.request_id == request_id]
     open_ = [a for a in mine if a.open]
     stale = [a for a in in_scope if a.open and a.expired(now)]
     sibling = [a for a in in_scope if a.open and a.request_id != request_id]
     if sibling and not stale:
         a = sibling[-1]
+        why = ("logged before request ids existed, so it could be for the same object"
+               if a.request_id is None else f"for {scope} with different params")
         return _refuse(
-            f"An earlier {a.action} for {scope} has no known outcome (key {a.key}, since "
-            f"{a.first_ts}), with different params. Sending this one too could do both. Check Stripe, then run "
+            f"An earlier {a.action} has no known outcome (key {a.key}, since {a.first_ts}), "
+            f"{why}. Sending this one too could do both. Check Stripe, then run "
             f"`audit resolve --key {a.key} --outcome ok|failed`.", resolve=a.key)
     if stale:
         a = stale[-1]

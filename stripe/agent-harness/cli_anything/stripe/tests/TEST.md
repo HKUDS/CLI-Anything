@@ -4,7 +4,7 @@
 
 | File | Count | Needs |
 |---|---|---|
-| `test_core.py` | 80 | nothing. Fake HTTP session, fake client, Click `CliRunner` |
+| `test_core.py` | 81 | nothing. Fake HTTP session, fake client, Click `CliRunner` |
 | `test_attempts.py` | 10 | nothing. Pure functions. One test runs every combination of earlier attempts × key choice (over 7800 cases) |
 | `test_full_e2e.py` `TestCLISubprocess` | 5 | installed `cli-anything-stripe` (falls back to `python -m`) |
 | `test_full_e2e.py` `TestStripeTestMode` | 4 | `STRIPE_API_KEY=sk_test_...`. Skipped without it. Live keys never used |
@@ -115,6 +115,7 @@ cli_anything/stripe/tests/test_core.py::test_explicit_stale_key_refused PASSED
 cli_anything/stripe/tests/test_core.py::test_explicit_key_of_old_success_refused PASSED
 cli_anything/stripe/tests/test_core.py::test_new_explicit_key_refused_while_attempt_open PASSED
 cli_anything/stripe/tests/test_core.py::test_refund_with_other_amount_refused_while_same_charge_unresolved PASSED
+cli_anything/stripe/tests/test_core.py::test_legacy_open_refund_blocks_refunds_until_resolved PASSED
 cli_anything/stripe/tests/test_core.py::test_refund_headroom_uses_captured_amount PASSED
 cli_anything/stripe/tests/test_core.py::test_failed_row_for_other_request_keeps_reservation PASSED
 cli_anything/stripe/tests/test_core.py::test_explicit_key_replay_of_success_not_counted_twice PASSED
@@ -129,7 +130,7 @@ cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_status SKIP
 cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_sell_flow SKIPPED
 cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_report_mrr SKIPPED
 cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_refund_unknown_payment_intent_fails_cleanly SKIPPED
-======================== 95 passed, 4 skipped in 0.66s =========================
+======================== 96 passed, 4 skipped in 0.37s =========================
 ```
 
 Test-mode run: `STRIPE_API_KEY=sk_test_... python3 -m pytest cli_anything/stripe/tests/test_full_e2e.py -v -s`. Results go here once run with a test key.

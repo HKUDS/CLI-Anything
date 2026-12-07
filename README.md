@@ -1389,7 +1389,7 @@ Each application received complete, production-ready CLI interfaces — not demo
 <td>Payments: products, prices, payment links, refunds, MRR/churn. Test mode by default, refund caps, audit log</td>
 <td><code>cli-anything-stripe</code></td>
 <td>Stripe REST API</td>
-<td align="center">✅ 95</td>
+<td align="center">✅ 96</td>
 </tr>
 <tr>
 <td align="center" colspan="4"><strong>Total</strong></td>

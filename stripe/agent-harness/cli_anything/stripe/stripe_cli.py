@@ -174,7 +174,7 @@ def _decide(method: str, path: str, params: dict, mode: str,
             explicit: str | None = None, scope: str | None = None) -> att.Decision:
     """Key for this write, from the attempt model. Refused → GuardError."""
     d = att.decide(_audit().attempts(), request_id(method, path, params), mode, method,
-                   explicit=explicit, scope=scope)
+                   explicit=explicit, scope=scope, path=path)
     if not d.send:
         raise GuardError(d.reason)
     return d
@@ -598,7 +598,9 @@ def audit_resolve(st, key, outcome, object_id):
     keep = {k: last[k] for k in ("action", "mode", "method", "path", "idempotency_key", "audit_key",
                                  "request_id", "amount", "currency", "amount_display")
             if k in last}
-    row = {**keep, "ok": outcome == "ok", "resolved_by": "user"}
+    # Carry the key it settles, also for a legacy row (key "row-N"), so load()
+    # puts this row into the same attempt.
+    row = {**keep, "audit_key": a.key, "ok": outcome == "ok", "resolved_by": "user"}
     if outcome == "ok":
         row["id"] = object_id or f"manual:{key}"
     else:

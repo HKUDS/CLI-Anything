@@ -21,7 +21,9 @@ AGES = {"fresh": NOW - timedelta(hours=1), "stale": NOW - timedelta(hours=KEY_TT
 STATES = ["pending", "unknown", "ok", "failed"]
 REQ = "req-mine"
 SIB = "req-sibling"   # same charge, other --amount / --reason
-SCOPE = {REQ: "charge:ch_1", SIB: "charge:ch_1", "req-other": "charge:ch_2"}
+LEGACY = None         # row from before request_id: could be any refund
+SCOPE = {REQ: "charge:ch_1", SIB: "charge:ch_1", LEGACY: "legacy:POST /v1/refunds",
+         "req-other": "charge:ch_2"}
 
 
 def _attempt(key, req, state, age):
@@ -30,7 +32,7 @@ def _attempt(key, req, state, age):
                    object_id=f"re_{key}" if state == "ok" else None)
 
 
-ONE = [(k, r, s, a) for k in ("K1", "K2") for r in (REQ, SIB, "req-other")
+ONE = [(k, r, s, a) for k in ("K1", "K2") for r in (REQ, SIB, LEGACY, "req-other")
        for s in STATES for a in AGES]
 HISTORIES = [()] + [(x,) for x in ONE] + [(x, y) for x, y in itertools.product(ONE, ONE)
                                           if (x[0], x[1]) != (y[0], y[1])]
@@ -39,10 +41,11 @@ CASES = [(h, e) for h in HISTORIES for e in (None, "K1", "K2", "K3")]
 
 def _check(history, explicit):
     atts = [_attempt(*x) for x in history]
-    d = decide(atts, REQ, "live", "POST", explicit=explicit, now=NOW, scope=SCOPE[REQ])
+    d = decide(atts, REQ, "live", "POST", explicit=explicit, now=NOW, scope=SCOPE[REQ],
+               path="/v1/refunds")
     mine = [a for a in atts if a.request_id == REQ]
     open_ = [a for a in mine if a.state in OPEN]
-    scope_open = [a for a in atts if a.scope == SCOPE[REQ] and a.state in OPEN]
+    scope_open = [a for a in atts if a.scope in (SCOPE[REQ], SCOPE[LEGACY]) and a.state in OPEN]
     if not d.send:
         assert d.reason
         if d.resolve:
@@ -65,8 +68,8 @@ def _check(history, explicit):
 
 
 def test_decide_never_double_writes():
-    """All CASES (over 7800). Failures are listed together, one per broken rule."""
-    assert len(CASES) > 7800
+    """All CASES (over 14000). Failures are listed together, one per broken rule."""
+    assert len(CASES) > 14000
     broken = {}
     for history, explicit in CASES:
         try:
