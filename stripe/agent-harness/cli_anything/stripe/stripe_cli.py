@@ -122,17 +122,26 @@ def _write(st: dict, action: str, method: str, path: str, params: dict, *,
             f"{action}{where} changes real data. Preview with --dry-run, "
             "then re-run with --yes."
         )
-    rid = request_id(method, path, params)
-    # refund_create decides inside its spend lock and passes the decision in.
-    d = decision or _decide(method, path, params, mode)
-    key = d.key
+    if decision is not None:  # refund_create decided under its own spend lock
+        return _send(client, action, mode, method, path, params, extra, decision)
+    # Decide and send under one lock: a parallel run of the same write sees
+    # our pending row and replays its key instead of picking a new one.
+    with spend_lock(_home() / "spend.lock"):
+        d = _decide(method, path, params, mode)
+        return _send(client, action, mode, method, path, params, extra, d)
+
+
+def _send(client, action: str, mode: str, method: str, path: str, params: dict,
+          extra: dict, d: att.Decision):
+    """Log pending, call Stripe, log the outcome. Every write goes through here."""
     entry = {"action": action, "mode": mode, "method": method, "path": path,
-             "idempotency_key": key, "audit_key": d.audit_key, "request_id": rid, **extra}
+             "idempotency_key": d.key, "audit_key": d.audit_key,
+             "request_id": request_id(method, path, params), **extra}
     # Log before sending. If the audit log can't be written, nothing goes to
     # Stripe: no unrecorded write, and money caps can't be bypassed.
     _audit().append({**entry, "ok": False, "outcome": "pending"})
     try:
-        result = client.request(method, path, params, idempotency_key=key)
+        result = client.request(method, path, params, idempotency_key=d.key)
     except Exception as e:
         # Network error or 5xx: Stripe may have done it. Keep it as "unknown"
         # so money caps still count it. 4xx = Stripe refused = "failed".

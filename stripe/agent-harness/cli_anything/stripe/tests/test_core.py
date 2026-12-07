@@ -714,6 +714,28 @@ def test_stale_open_refund_blocks_retry(fake, home):
     assert [c[0] for c in fake.calls] == ["GET"]
 
 
+def test_non_refund_write_decides_and_sends_under_lock(fake, home, monkeypatch):
+    import contextlib
+
+    events = []
+
+    @contextlib.contextmanager
+    def tracking_lock(path):
+        events.append("lock")
+        yield
+        events.append("unlock")
+
+    monkeypatch.setattr(stripe_cli, "spend_lock", tracking_lock)
+    real_decide = stripe_cli._decide
+    monkeypatch.setattr(stripe_cli, "_decide", lambda *a, **k: events.append("decide") or real_decide(*a, **k))
+    real_append = stripe_cli.AuditLog.append
+    monkeypatch.setattr(stripe_cli.AuditLog, "append",
+                        lambda self, e: events.append("audit") or real_append(self, e))
+    fake.queue({"id": "prod_1"})
+    assert run("product", "create", "--name", "Pro").exit_code == 0
+    assert events == ["lock", "decide", "audit", "audit", "unlock"]
+
+
 def test_stale_open_product_create_refused(fake, home):
     params = {"name": "Pro"}
     stripe_cli.AuditLog(home / "audit.jsonl").append({

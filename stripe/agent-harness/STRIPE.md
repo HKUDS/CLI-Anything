@@ -18,6 +18,7 @@ Other harnesses edit files. Undo exists. This one moves money. A wrong refund ca
    - One open attempt under 23h → reuse its key. Stripe replays it, even after UTC midnight.
    - Open attempt over 23h, or two open attempts, or an open key also used for another request → refused until you check Stripe and run `audit resolve --key K --outcome ok|failed`.
    - `refund create --idempotency-key K`: sent as is, never swapped. Refused if K was used for a different request, if another key of the same refund is open, or if K was first used over 23h ago and didn't fail.
+   - Decide and send run under one file lock for every write, so two runs of the same write can't both pick a new key.
    - `tests/test_attempts.py` runs every combination of earlier attempts (state, age, request, key) × key choice (over 3000 cases) and checks these rules hold.
 5. Before any write (POST or DELETE), a `pending` row goes into `~/.cli-anything-stripe/audit.jsonl`. Log not writable → error, nothing sent. After the call, one more row: `ok`, `failed` (4xx) or `unknown` (network error, 5xx). Every row has an `audit_key` (the idempotency key for POST, a local id for DELETE, which Stripe sends no key for). `audit resolve --key` takes either.
 
