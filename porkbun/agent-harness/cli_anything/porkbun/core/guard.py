@@ -5,8 +5,8 @@
   daily_spend_cap_cents from config.json. Live purchases with either
   cap unset are refused.
 - Every executed write lands in an append-only JSONL audit log.
-- Which Idempotency-Key a write sends, and what counts against the daily
-  cap, is decided in core/attempts.py from the audit log.
+- Whether a write may be sent, its Idempotency-Key, and what counts
+  against the daily cap come from core/attempts.py, read from the audit log.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from cli_anything.porkbun.core import attempts as att
-from cli_anything.porkbun.core.attempts import KEY_TTL_HOURS, new_key  # noqa: F401  (re-export)
+from cli_anything.porkbun.core.attempts import new_key  # noqa: F401  (re-export)
 from cli_anything.porkbun.core.money import fmt_cents
 
 CONFIG_HINT = "~/.cli-anything-porkbun/config.json"
@@ -104,14 +104,14 @@ class AuditLog:
     def attempts(self) -> list:
         return att.load(self.read())
 
-    def spent_today(self, mode: str, exclude_key: str | None = None) -> int:
+    def spent_today(self, mode: str) -> int:
         """Today's spend for the cap. Rules in attempts.spend_total."""
-        return att.spend_total(self.attempts(), mode, _today(), SPEND_ACTIONS, exclude_key)
+        return att.spend_total(self.attempts(), mode, _today(), SPEND_ACTIONS)
 
 
 def request_id(path: str, body: dict) -> str:
-    """Day-free, cost-free hash of a purchase. Links retries of the same order
-    even when a later quote has a different price."""
+    """Hash of a write (no secrets, no cost), logged so audit rows can be
+    matched to commands."""
     clean = {k: v for k, v in body.items() if k not in SECRET_FIELDS | {"cost", "dryRun"}}
     payload = json.dumps([path, clean], sort_keys=True, default=str)
     return hashlib.sha256(payload.encode()).hexdigest()[:32]

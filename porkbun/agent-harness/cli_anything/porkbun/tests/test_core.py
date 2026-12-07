@@ -405,34 +405,6 @@ def test_auto_renew(fake, home):
     assert porkbun_cli.AuditLog(home / "audit.jsonl").read()[-1]["action"] == "domain.auto_renew"
 
 
-def test_auto_renew_logs_pending_and_retry_replays_key(fake, home):
-    # Same path as purchases: pending row first, unknown on a network error,
-    # and the retry reuses that key instead of sending a second change.
-    fake.queue(porkbun_cli.PorkbunError("Could not reach Porkbun", code="NETWORK"))
-    assert run("domain", "auto-renew", "x.com", "on").exit_code == 1
-    rows = porkbun_cli.AuditLog(home / "audit.jsonl").read()
-    assert [r.get("outcome") for r in rows] == ["pending", "unknown"]
-    key = fake.calls[-1][3]
-    fake.queue({"status": "SUCCESS"})
-    assert run("domain", "auto-renew", "x.com", "on").exit_code == 0
-    assert fake.calls[-1][3] == key
-
-
-def test_legacy_open_row_blocks_until_resolved(fake, home):
-    # A row from before request_id existed: timed-out auto-renew, ok false, no key.
-    import datetime as dt
-    ts = dt.datetime.now(dt.timezone.utc).isoformat()
-    (home / "audit.jsonl").write_text(json.dumps(
-        {"ts": ts, "action": "domain.auto_renew", "mode": "sandbox", "domain": "x.com",
-         "state": "on", "ok": False, "error": "timed out"}) + "\n")
-    r = run("domain", "auto-renew", "x.com", "on", "--yes")
-    assert r.exit_code == 1 and "before request ids existed" in r.output and fake.calls == []
-    assert run("audit", "resolve", "--key", "row-0", "--outcome", "failed").exit_code == 0
-    fake.queue({"status": "SUCCESS"})
-    assert run("domain", "auto-renew", "x.com", "on", "--yes").exit_code == 0
-    assert len(fake.calls) == 1
-
-
 def test_audit_resolve_runs_under_spend_lock(fake, home, monkeypatch):
     import contextlib
     events = []
@@ -577,13 +549,12 @@ def test_4xx_purchase_counts_as_failed(fake, home):
     assert log.read()[-1]["outcome"] == "failed" and log.spent_today("sandbox") == 0
 
 
-def test_spent_today_settles_unknown_and_dedups_orders(tmp_path):
+def test_spent_today_settles_unknown_once(tmp_path):
     log = porkbun_cli.AuditLog(tmp_path / "a.jsonl")
     base = {"action": "domain.register", "mode": "live", "cost": 1000}
     log.append({**base, "ok": False, "outcome": "unknown", "idempotency_key": "k1"})
     assert log.spent_today("live") == 1000
-    log.append({**base, "ok": True, "order_id": 7, "idempotency_key": "k1"})
-    log.append({**base, "ok": True, "order_id": 7, "idempotency_key": "k1"})  # replay
+    log.append({**base, "ok": True, "order_id": 7, "idempotency_key": "k1"})  # resolved ok
     assert log.spent_today("live") == 1000
 
 
@@ -609,55 +580,6 @@ def test_spent_today_pending_and_unknown_same_key_count_once(tmp_path):
     assert log.spent_today("live") == 1100
 
 
-def _age_audit(home, hours):
-    from datetime import datetime, timedelta, timezone
-    ts = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat(timespec="seconds")
-    audit = home / "audit.jsonl"
-    rows = [json.loads(x) for x in audit.read_text().splitlines()]
-    for r in rows:
-        r["ts"] = ts
-    audit.write_text("".join(json.dumps(r) + "\n" for r in rows))
-
-
-def test_retry_after_midnight_replays_original_body_and_key(fake, home):
-    fake.queue(CHECK_OK, QUOTE_OK, porkbun_cli.PorkbunError("Could not reach Porkbun", code="NETWORK"))
-    run("domain", "register", "x.com", "--yes")
-    first_path, first_body, _, first_key = fake.calls[-1]
-    _age_audit(home, 2)  # e.g. 23:30 -> 01:30, another UTC day
-    taken = {"status": "SUCCESS", "response": {**CHECK_OK["response"], "avail": "no"}}
-    fake.queue(taken, {"status": "SUCCESS", "orderId": 9})  # first try went through  # no new quote, price may differ
-    r = run("domain", "register", "x.com", "--yes")
-    assert r.exit_code == 0, r.output
-    assert fake.calls[-1] == (first_path, first_body, True, first_key)
-    assert not any(c[1].get("dryRun") for c in fake.calls[3:])
-
-
-def test_stale_open_purchase_blocks_retry(fake, home):
-    fake.queue(CHECK_OK, QUOTE_OK, porkbun_cli.PorkbunError("Could not reach Porkbun", code="NETWORK"))
-    run("domain", "register", "x.com", "--yes")
-    key = fake.calls[-1][3]
-    _age_audit(home, 30)
-    n = len(fake.calls)
-    fake.queue(CHECK_OK)
-    r = run("domain", "register", "x.com", "--yes")
-    assert r.exit_code == 1 and f"audit resolve --key {key}" in r.output
-    assert all(c[1].get("dryRun") or "checkDomain" in c[0] for c in fake.calls[n:])
-    r = run("audit", "resolve", "--key", key, "--outcome", "failed")
-    assert r.exit_code == 0, r.output
-    a = porkbun_cli.att.find(porkbun_cli.AuditLog(home / "audit.jsonl").attempts(), key)
-    assert a.state == "failed" and not a.open
-
-
-def test_replay_not_counted_twice_against_cap(fake, home):
-    (home / "config.json").write_text(json.dumps({"daily_spend_cap_cents": 973}))
-    fake.queue(CHECK_OK, QUOTE_OK, porkbun_cli.PorkbunError("Could not reach Porkbun", code="NETWORK"))
-    run("domain", "register", "x.com", "--yes")
-    fake.queue(CHECK_OK, {"status": "SUCCESS", "orderId": 9})
-    r = run("domain", "register", "x.com", "--yes")
-    assert r.exit_code == 0, r.output
-    assert porkbun_cli.AuditLog(home / "audit.jsonl").spent_today("sandbox") == 973
-
-
 @pytest.mark.parametrize("err,outcome", [
     (porkbun_cli.PorkbunError("Porkbun returned HTTP 200 with no JSON body", http_status=200), "unknown"),
     (porkbun_cli.PorkbunError("in use", code="IDEMPOTENCY_KEY_IN_USE", http_status=409), "unknown"),
@@ -677,9 +599,48 @@ def test_second_renew_after_success_gets_new_key(fake, home):
     assert len(keys) == 2 and keys[0] != keys[1]
 
 
-def test_failed_row_for_other_request_keeps_reservation(tmp_path):
-    log = porkbun_cli.AuditLog(tmp_path / "a.jsonl")
-    base = {"action": "domain.renew", "mode": "live", "idempotency_key": "K"}
-    log.append({**base, "request_id": "r1", "cost": 1100, "ok": False, "outcome": "unknown"})
-    log.append({**base, "request_id": "r2", "cost": 900, "ok": False, "outcome": "failed"})
-    assert log.spent_today("live") == 1100
+# ── one rule: an open attempt blocks every write in its mode ─────────
+
+NET = porkbun_cli.PorkbunError("Could not reach Porkbun", code="NETWORK")
+
+
+def test_retry_after_timeout_refused_until_resolved(fake, home):
+    fake.queue(CHECK_OK, QUOTE_OK, NET)
+    assert run("domain", "register", "x.com", "--yes").exit_code == 1
+    key = fake.calls[-1][3]
+    n = len(fake.calls)
+    r = run("domain", "register", "x.com", "--yes")
+    assert r.exit_code == 1 and f"audit resolve --key {key}" in r.output
+    assert len(fake.calls) == n  # refused before any call, not even a quote
+    assert run("audit", "resolve", "--key", key, "--outcome", "failed").exit_code == 0
+    fake.queue(CHECK_OK, QUOTE_OK, ORDER_OK)
+    assert run("domain", "register", "x.com", "--yes").exit_code == 0
+    assert fake.calls[-1][3] not in (None, key)
+
+
+def test_open_auto_renew_blocks_purchases(fake, home):
+    fake.queue(NET)
+    assert run("domain", "auto-renew", "x.com", "on").exit_code == 1
+    key = fake.calls[-1][3]
+    r = run("domain", "renew", "y.com", "--yes")
+    assert r.exit_code == 1 and key in r.output and len(fake.calls) == 1
+
+
+def test_open_sandbox_attempt_does_not_block_live(fake, home, monkeypatch):
+    fake.queue(NET)
+    run("domain", "auto-renew", "x.com", "on")
+    monkeypatch.setenv("PORKBUN_API_KEY", "pk1_live")
+    fake.queue({"status": "SUCCESS"})
+    r = CliRunner().invoke(porkbun_cli.cli, ["--json", "--live", "domain", "auto-renew", "x.com", "on", "--yes"])
+    assert r.exit_code == 0, r.output
+
+
+def test_keyless_open_row_blocks_until_resolved_as_row_n(fake, home):
+    (home / "audit.jsonl").write_text(json.dumps(
+        {"ts": "2026-01-01T00:00:00+00:00", "action": "domain.renew", "mode": "sandbox",
+         "domain": "x.com", "cost": 1100, "ok": False, "error": "timed out"}) + "\n")
+    r = run("domain", "auto-renew", "y.com", "on", "--yes")
+    assert r.exit_code == 1 and "row-0" in r.output and fake.calls == []
+    assert run("audit", "resolve", "--key", "row-0", "--outcome", "failed").exit_code == 0
+    fake.queue({"status": "SUCCESS"})
+    assert run("domain", "auto-renew", "y.com", "on", "--yes").exit_code == 0

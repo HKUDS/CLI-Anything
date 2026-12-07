@@ -106,11 +106,11 @@ def _yesno(v) -> bool:
     return str(v).lower() in ("yes", "1", "true")
 
 
-def _decide(rid: str, mode: str, entry: dict) -> att.Decision:
-    """Key for this write, from the attempt model. Refused → GuardError.
-    Call it under spend_lock, together with _send, so two runs at once can't
-    both pick a new key for the same write."""
-    d = att.decide(_audit().attempts(), rid, mode, scope=att.scope_of(entry))
+def _decide(mode: str) -> att.Decision:
+    """Key for this write, from the audit log. Refused → GuardError.
+    Call it under spend_lock, together with _send, so a parallel write sees
+    our pending row and is refused."""
+    d = att.decide(_audit().attempts(), mode)
     if not d.send:
         raise GuardError(d.reason)
     return d
@@ -135,46 +135,35 @@ def _purchase(st, client, mode, action: str, path: str, domain: str, body: dict,
               precheck, max_price: str | None, dry_run: bool, yes: bool):
     """Quote with server dryRun, check guards, then buy. Returns order or None.
 
-    precheck() runs only for a new attempt and returns the price guess (it
-    may refuse, e.g. "not available"). An attempt with no known outcome is
-    replayed instead: same body, same cost, same key, no new quote and no
-    precheck, since it may already have gone through.
+    precheck() returns the price guess (it may refuse, e.g. "not available").
     """
     rid = request_id(path, body)
     cfg = GuardConfig.load(_home() / "config.json")
-    # One lock over decide → quote → cap → call → log: a parallel run of the
-    # same purchase sees our pending row and replays it instead of buying again.
+    # One lock over decide → quote → cap → call → log: a parallel purchase
+    # sees our pending row and is refused instead of buying too.
     with spend_lock(_home() / "spend.lock"):
-        d = _decide(rid, mode, {"action": action, "domain": domain})
-        if d.replay:
-            cost = d.attempt.amount
-            summary = {"dry_run": True, "mode": mode, "action": action, "domain": domain,
-                       "cost": cost, "cost_display": fmt_cents(cost), "retry_of": d.key,
-                       "message": "Replays an earlier attempt with no known outcome. "
-                                  "Same body and key, so Porkbun won't charge twice."}
-        else:
-            guess = precheck()
-            quote = client.call(path, {**body, "cost": guess, "dryRun": True})
-            if not quote.get("wouldSucceed") and quote.get("cost") and quote["cost"] != guess:
-                quote = client.call(path, {**body, "cost": quote["cost"], "dryRun": True})
-            cost = int(quote.get("cost") or guess)
-            summary = {
-                "dry_run": True, "mode": mode, "action": action, "domain": domain,
-                "cost": cost, "cost_display": fmt_cents(cost),
-                "would_succeed": bool(quote.get("wouldSucceed")),
-                "balance": quote.get("balance"),
-                "sufficient_funds": quote.get("sufficientFunds"),
-                "within_monthly_spend_limit": quote.get("withinMonthlySpendLimit"),
-                "message": quote.get("message"),
-            }
-            if not quote.get("wouldSucceed"):
-                raise PorkbunError(f"Porkbun says {action} would fail: "
-                                   f"{quote.get('message') or 'no reason given'}")
+        d = _decide(mode)
+        guess = precheck()
+        quote = client.call(path, {**body, "cost": guess, "dryRun": True})
+        if not quote.get("wouldSucceed") and quote.get("cost") and quote["cost"] != guess:
+            quote = client.call(path, {**body, "cost": quote["cost"], "dryRun": True})
+        cost = int(quote.get("cost") or guess)
+        summary = {
+            "dry_run": True, "mode": mode, "action": action, "domain": domain,
+            "cost": cost, "cost_display": fmt_cents(cost),
+            "would_succeed": bool(quote.get("wouldSucceed")),
+            "balance": quote.get("balance"),
+            "sufficient_funds": quote.get("sufficientFunds"),
+            "within_monthly_spend_limit": quote.get("withinMonthlySpendLimit"),
+            "message": quote.get("message"),
+        }
+        if not quote.get("wouldSucceed"):
+            raise PorkbunError(f"Porkbun says {action} would fail: "
+                               f"{quote.get('message') or 'no reason given'}")
         if max_price is not None and cost > to_cents(max_price):
             raise GuardError(f"Quote {fmt_cents(cost)} is over --max-price {fmt_cents(to_cents(max_price))}.")
         try:
-            # A replay can't charge twice: its own reservation is left out.
-            check_spend(cfg, mode, cost, _audit().spent_today(mode, exclude_key=d.key))
+            check_spend(cfg, mode, cost, _audit().spent_today(mode))
             blocked = None
         except GuardError as e:
             if not dry_run:
@@ -384,7 +373,7 @@ def domain_auto_renew(st, name, state, dry_run, yes):
     entry = {"action": "domain.auto_renew", "mode": mode, "domain": name, "state": state,
              "request_id": rid}
     with spend_lock(_home() / "spend.lock"):
-        d = _decide(rid, mode, entry)
+        d = _decide(mode)
         r = _send(entry, d, lambda key: client.call(path, body, idempotency_key=key))
     _out(st, r, f"Auto-renew {state} for {name}")
 
@@ -446,7 +435,7 @@ def audit_resolve(st, key, outcome, order_id):
         last = a.last
         keep = {k: last[k] for k in ("action", "mode", "domain", "cost", "idempotency_key", "request_id")
                 if k in last}
-        # Carry the key it settles, also for a legacy row (key "row-N"), so load()
+        # Carry the key it settles (also "row-N" for a keyless row), so load()
         # puts this row into the same attempt.
         row = {**keep, "idempotency_key": a.key, "ok": outcome == "ok", "resolved_by": "user"}
         if outcome == "ok":

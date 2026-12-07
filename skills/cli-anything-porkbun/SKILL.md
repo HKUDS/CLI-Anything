@@ -24,8 +24,8 @@ export PORKBUN_SECRET_API_KEY=sk1_sb_...
 - Pass `--max-price` with the amount the user agreed to. CLI refuses anything higher.
 - Live key → fails without `--live`. Don't add `--live` yourself. Ask.
 - `domain check` limit: 10 per 10 s. Batch ideas, don't loop fast.
-- Errors: exit 1 + `{"error", "type", "code", "retryable"}`. `retryable: true` → wait, retry. `GuardError` → safety rule, read message, don't retry.
-- Purchase or auto-renew failed with a network error / 5xx / timeout → re-run the exact same command within 23h. It replays that attempt's key and body, so no double charge. Don't change the command: a changed one is a new purchase.
+- Errors: exit 1 + `{"error", "type", "code", "retryable"}`. `retryable: true` on a read (`check`, `list`, `price`) → wait, retry. `GuardError` → safety rule, read message, don't retry.
+- Purchase or auto-renew failed with a network error / 5xx / timeout → don't re-run it. Porkbun may have done it. Every later write in that mode is refused until the attempt is settled (rule below).
 - Purchase succeeded → don't re-run it. A re-run buys again (e.g. a 2nd renewal year).
 - Error says `audit resolve --key K`: an earlier purchase or auto-renew change has no known outcome. Ask the user to check their Porkbun account. Run `audit resolve --key K --outcome ok|failed` only with their answer.
 
