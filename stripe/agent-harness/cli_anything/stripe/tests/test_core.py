@@ -200,10 +200,14 @@ def test_audit_log_roundtrip_and_daily_sum(tmp_path):
     log.append({"action": "refund.create", "mode": "test", "amount": 999,
                 "currency": "usd", "ok": True})
     log.append({"action": "refund.create", "mode": "live", "amount": 50,
-                "currency": "usd", "ok": False})
+                "currency": "usd", "ok": False, "outcome": "failed"})
     assert log.refunded_today("usd", "live") == 300
+    # No outcome recorded = not known to have failed: stays reserved.
+    log.append({"action": "refund.create", "mode": "live", "amount": 70,
+                "currency": "usd", "ok": False})
+    assert log.refunded_today("usd", "live") == 370
     rows = log.read()
-    assert len(rows) == 3 and "ts" in rows[0]
+    assert len(rows) == 4 and "ts" in rows[0]
     assert len(log.read(limit=1)) == 1
 
 
@@ -708,6 +712,17 @@ def test_stale_open_refund_blocks_retry(fake, home):
     r = run("refund", "create", "--charge", "ch_1", "--amount", "3.00", "--yes")
     assert r.exit_code == 1 and "audit resolve --key cli-old" in r.output
     assert [c[0] for c in fake.calls] == ["GET"]
+
+
+def test_stale_open_product_create_refused(fake, home):
+    params = {"name": "Pro"}
+    stripe_cli.AuditLog(home / "audit.jsonl").append({
+        "ts": "2000-01-01T00:00:00+00:00", "action": "product.create", "mode": "test",
+        "method": "POST", "idempotency_key": "cli-old", "audit_key": "cli-old", "ok": False,
+        "outcome": "unknown", "request_id": stripe_cli.request_id("POST", "/v1/products", params)})
+    r = run("product", "create", "--name", "Pro", "--yes")
+    assert r.exit_code == 1 and "audit resolve --key cli-old" in r.output
+    assert fake.calls == []
 
 
 def test_audit_resolve_unblocks_stale_refund(fake, home):

@@ -6,8 +6,8 @@
 - Every executed write lands in an append-only JSONL audit log.
 - spend_lock() serializes cap check + API call + audit write, so two
   commands running at once can't both pass the daily cap.
-- POSTs carry a deterministic idempotency key, so an agent that retries
-  the same command on the same day does not create a second object.
+- Which idempotency key a write sends, and what counts against the daily
+  cap, is decided in core/attempts.py from the audit log.
 """
 
 from __future__ import annotations
@@ -15,11 +15,12 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
-import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from cli_anything.stripe.core import attempts as att
+from cli_anything.stripe.core.attempts import KEY_TTL_HOURS, new_key  # noqa: F401  (re-export)
 from cli_anything.stripe.core.money import format_minor
 
 CONFIG_HINT = "~/.cli-anything-stripe/config.json"
@@ -100,13 +101,6 @@ def _today() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
-def new_key() -> str:
-    """Fresh idempotency key for a new write. Random, so two writes the user
-    meant as separate never collide. A retry of an attempt with no known
-    outcome reuses that attempt's key instead (see AuditLog.open_attempt)."""
-    return "cli-" + uuid.uuid4().hex
-
-
 class AuditLog:
     def __init__(self, path: Path):
         self.path = Path(path)
@@ -123,86 +117,12 @@ class AuditLog:
         rows = [json.loads(line) for line in self.path.read_text(encoding="utf-8").splitlines() if line.strip()]
         return rows[-limit:] if limit else rows
 
+    def attempts(self) -> list:
+        return att.load(self.read())
+
     def refunded_today(self, currency: str, mode: str, exclude_key: str | None = None) -> int:
-        """Sum of today's refunds for the cap.
-
-        Rows are read in order, grouped by (idempotency key, request_id):
-        - "pending" (written before the POST) and "unknown" (network error,
-          5xx) reserve their amount. Stripe may have refunded.
-        - A later "failed" row (4xx) for the same key drops the reservation.
-        - A later ok row settles it. It counts max(its amount, reserved
-          amount) once per refund id, so an idempotent replay never counts
-          twice and never counts less than the original attempt.
-        - exclude_key: the key the next write will send. Its rows are left
-          out (open or ok): Stripe replays that key, so the caller adds the
-          amount once.
-        """
-        today = _today()
-        rows = [r for r in self.read()
-                if r.get("action") == "refund.create"
-                and r.get("mode") == mode
-                and str(r.get("currency", "")).lower() == currency.lower()
-                and str(r.get("ts", "")).startswith(today)]
-        total, seen_ids, reserved = 0, set(), {}
-        for r in rows:
-            # A settling row must match key AND request: a 4xx for a different
-            # request that reused the key says nothing about this one.
-            key = (r.get("idempotency_key"), r.get("request_id"))
-            amount = int(r.get("amount") or 0)
-            if exclude_key is not None and key[0] == exclude_key:
-                continue  # the write about to be sent replays this key
-            if r.get("ok"):
-                held = reserved.pop(key, 0)
-                if r.get("id") in seen_ids:
-                    continue
-                seen_ids.add(r.get("id"))
-                total += max(amount, held)
-            elif r.get("outcome") in ("pending", "unknown"):
-                reserved[key] = max(reserved.get(key, 0), amount)
-            elif r.get("outcome") == "failed":
-                reserved.pop(key, None)
-        return total + sum(reserved.values())
-
-    def open_attempt(self, request_id: str, mode: str) -> dict | None:
-        """Newest unsettled attempt (pending/unknown, any day) of this request.
-
-        Returns {"key", "ts", "row"}: ts = first row with that key, row = its
-        latest row. None when every attempt is settled.
-        """
-        open_: dict[str, dict] = {}
-        for r in self.read():
-            if r.get("request_id") != request_id or r.get("mode") != mode:
-                continue
-            key = r.get("idempotency_key")
-            if r.get("ok") or r.get("outcome") == "failed":
-                open_.pop(key, None)
-            elif r.get("outcome") in ("pending", "unknown") and key:
-                first = open_.pop(key, {}).get("ts", r.get("ts"))
-                open_[key] = {"key": key, "ts": first, "row": r}  # newest last
-        return next(reversed(open_.values()), None) if open_ else None
-
-    def key_requests(self, key: str) -> set:
-        """request_ids that already used this idempotency key."""
-        return {r.get("request_id") for r in self.read() if r.get("idempotency_key") == key}
-
-    def first_ts(self, key: str) -> str | None:
-        """ts of the first row logged with this idempotency key."""
-        return next((r.get("ts") for r in self.read() if r.get("idempotency_key") == key), None)
-
-    def last_row(self, key: str) -> dict | None:
-        """Latest row whose idempotency_key or audit_key is key."""
-        rows = [r for r in self.read() if key in (r.get("idempotency_key"), r.get("audit_key"))]
-        return rows[-1] if rows else None
-
-
-# Stripe keeps idempotency keys at least 24h, then may prune them. A retry
-# with a pruned key is a new request, so older open attempts are not replayed.
-KEY_TTL_HOURS = 23
-
-
-def is_stale(ts: str, now: datetime | None = None) -> bool:
-    now = now or datetime.now(timezone.utc)
-    return (now - datetime.fromisoformat(ts)).total_seconds() > KEY_TTL_HOURS * 3600
+        """Today's refunds for the cap. Rules in attempts.refund_total."""
+        return att.refund_total(self.attempts(), currency, mode, _today(), exclude_key)
 
 
 def request_id(method: str, path: str, params: dict) -> str:

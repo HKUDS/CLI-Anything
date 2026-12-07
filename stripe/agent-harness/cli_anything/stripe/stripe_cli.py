@@ -22,15 +22,13 @@ import click
 
 from cli_anything.stripe import __version__
 from cli_anything.stripe.core.client import StripeClient, get_api_key
+from cli_anything.stripe.core import attempts as att
 from cli_anything.stripe.core.guard import (
-    KEY_TTL_HOURS,
     AuditLog,
     GuardConfig,
     GuardError,
     check_mode,
     check_refund,
-    is_stale,
-    new_key,
     request_id,
     spend_lock,
 )
@@ -106,7 +104,7 @@ def handle_error(func):
 def _write(st: dict, action: str, method: str, path: str, params: dict, *,
            dry_run: bool, yes: bool, needs_yes: bool = False,
            extra: dict | None = None, mode: str | None = None, client=None,
-           idem_key: str | None = None):
+           decision: att.Decision | None = None):
     """Run one write with the money guard. Returns the Stripe object, or None on dry run."""
     extra = extra or {}
     if dry_run:
@@ -125,12 +123,11 @@ def _write(st: dict, action: str, method: str, path: str, params: dict, *,
             "then re-run with --yes."
         )
     rid = request_id(method, path, params)
-    key = (idem_key or _pick_key(action, method, path, params, mode, money=False)
-           if method == "POST" else None)  # refund passes the key it already picked
-    # audit_key names every attempt, so `audit resolve --key` can settle a
-    # DELETE too. Stripe takes no Idempotency-Key on DELETE, so it isn't sent.
+    # refund_create decides inside its spend lock and passes the decision in.
+    d = decision or _decide(method, path, params, mode)
+    key = d.key
     entry = {"action": action, "mode": mode, "method": method, "path": path,
-             "idempotency_key": key, "audit_key": key or new_key(), "request_id": rid, **extra}
+             "idempotency_key": key, "audit_key": d.audit_key, "request_id": rid, **extra}
     # Log before sending. If the audit log can't be written, nothing goes to
     # Stripe: no unrecorded write, and money caps can't be bypassed.
     _audit().append({**entry, "ok": False, "outcome": "pending"})
@@ -151,62 +148,14 @@ def _write(st: dict, action: str, method: str, path: str, params: dict, *,
     return result
 
 
-def _pick_key(action: str, method: str, path: str, params: dict, mode: str,
-              money: bool, explicit: str | None = None) -> str:
-    """Idempotency key for a POST.
-
-    - Open attempt (timeout, 5xx, crash) of this same request -> reuse its key,
-      so the retry replays it, even after UTC midnight.
-    - Open attempt older than KEY_TTL_HOURS -> Stripe may have pruned the key.
-      Money writes refuse until `audit resolve`; other writes get a new key.
-    - Otherwise a new random key: a new command is a new write.
-    - explicit (--idempotency-key) can't reuse a key logged for a different
-      request. On a money write it is refused once its first use is older
-      than KEY_TTL_HOURS, whatever the outcome: Stripe may have pruned it,
-      so the POST would be a new refund, not a replay.
-    """
-    rid = request_id(method, path, params)
-    att = _audit().open_attempt(rid, mode)
-    stale = bool(att) and is_stale(att["ts"])
-    if explicit:
-        if _audit().key_requests(explicit) - {rid}:
-            raise GuardError(f"Idempotency key {explicit} was already used for a different "
-                             "request. Pick a new key.")
-        first = _audit().first_ts(explicit)
-        if att and att["key"] != explicit:
-            # Another key is still open for this same refund. A new key is a
-            # new POST to Stripe, so both could go through.
-            raise GuardError(
-                f"An earlier {action} with the same params has no known outcome yet "
-                f"(key {att['key']}, since {att['ts']}). Retry without --idempotency-key "
-                f"to reuse that key, or check Stripe and run `audit resolve --key {att['key']} "
-                "--outcome ok|failed` first.")
-        if not (money and first and is_stale(first)):
-            return explicit
-        last = _audit().last_row(explicit) or {}
-        if last.get("ok"):
-            raise GuardError(
-                f"Idempotency key {explicit} already succeeded at {last.get('ts')} "
-                f"(id {last.get('id')}). It is over {KEY_TTL_HOURS}h old and Stripe may have "
-                "dropped it, so sending it again could pay out twice. Check Stripe "
-                "(e.g. `refund list`). For a new refund, run without --idempotency-key.")
-        if att and att["key"] == explicit:
-            raise GuardError(
-                f"Idempotency key {explicit} has no known outcome since {first} and Stripe "
-                "may have dropped it. Check Stripe (e.g. `refund list`), then run "
-                f"`audit resolve --key {explicit} --outcome ok|failed`.")
-        raise GuardError(
-            f"Idempotency key {explicit} was first used at {first}, over {KEY_TTL_HOURS}h "
-            "ago. Stripe may have dropped it. Run without --idempotency-key for a new write.")
-    if att and not stale:
-        return att["key"]
-    if att and money:
-        raise GuardError(
-            f"An earlier {action} with the same params has no known outcome since "
-            f"{att['ts']} (key {att['key']}). Stripe may have dropped that key, so a "
-            "retry could pay out twice. Check Stripe (e.g. `refund list`), then run "
-            f"`audit resolve --key {att['key']} --outcome ok|failed`.")
-    return new_key()
+def _decide(method: str, path: str, params: dict, mode: str,
+            explicit: str | None = None) -> att.Decision:
+    """Key for this write, from the attempt model. Refused → GuardError."""
+    d = att.decide(_audit().attempts(), request_id(method, path, params), mode, method,
+                   explicit=explicit)
+    if not d.send:
+        raise GuardError(d.reason)
+    return d
 
 
 def _list(st: dict, path: str, params: dict, limit: int | None):
@@ -526,14 +475,13 @@ def refund_create(st, payment_intent, charge, amount, reason, idem_key, dry_run,
     cfg = GuardConfig.load(_home() / "config.json")
     # Lock so a parallel refund can't read the same daily total before ours is logged.
     with spend_lock(_home() / "spend.lock"):
-        key = _pick_key("refund.create", "POST", "/v1/refunds", params, mode, money=True,
-                        explicit=idem_key)
-        # A retry of an open attempt replays it: don't count its reservation twice.
-        spent = _audit().refunded_today(currency, mode, exclude_key=key)
+        d = _decide("POST", "/v1/refunds", params, mode, explicit=idem_key)
+        # A replay of an earlier attempt: don't count its amount twice.
+        spent = _audit().refunded_today(currency, mode, exclude_key=d.key)
         check_refund(cfg, mode, minor, currency, spent)
         res = _write(st, "refund.create", "POST", "/v1/refunds", params,
                      dry_run=dry_run, yes=yes, needs_yes=True, mode=mode, client=client,
-                     idem_key=key,
+                     decision=d,
                      extra={"amount": minor, "currency": currency,
                             "amount_display": format_minor(minor, currency)})
     if res is not None:
@@ -614,11 +562,12 @@ def audit_list(st, limit):
 @handle_error
 def audit_resolve(st, key, outcome, object_id):
     """Settle a write with no known outcome, after checking Stripe yourself."""
-    last = _audit().last_row(key)
-    if last is None:
+    a = att.find(_audit().attempts(), key)
+    if a is None:
         raise ValueError(f"No audit row with idempotency_key or audit_key {key}.")
-    if last.get("ok") or last.get("outcome") == "failed":
-        raise ValueError(f"{key} is already settled.")
+    if not a.open:
+        raise ValueError(f"{key} is already settled ({a.state}).")
+    last = a.last
     keep = {k: last[k] for k in ("action", "mode", "method", "path", "idempotency_key", "audit_key",
                                  "request_id", "amount", "currency", "amount_display")
             if k in last}
