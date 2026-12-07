@@ -136,7 +136,8 @@ def _send(client, action: str, mode: str, method: str, path: str, params: dict,
     """Log pending, call Stripe, log the outcome. Every write goes through here."""
     entry = {"action": action, "mode": mode, "method": method, "path": path,
              "idempotency_key": d.key, "audit_key": d.audit_key,
-             "request_id": request_id(method, path, params), **extra}
+             "request_id": request_id(method, path, params),
+             "scope": request_id(method, path, params), **extra}  # refunds pass their charge
     # Log before sending. If the audit log can't be written, nothing goes to
     # Stripe: no unrecorded write, and money caps can't be bypassed.
     _audit().append({**entry, "ok": False, "outcome": "pending"})
@@ -160,11 +161,20 @@ def _send(client, action: str, mode: str, method: str, path: str, params: dict,
     return result
 
 
+def _refundable(charge: dict) -> int:
+    """What can still be refunded: the captured amount, not the authorized
+    one (a partial capture leaves amount > amount_captured)."""
+    captured = charge.get("amount_captured")
+    if captured is None:
+        captured = charge.get("amount") or 0
+    return captured - (charge.get("amount_refunded") or 0)
+
+
 def _decide(method: str, path: str, params: dict, mode: str,
-            explicit: str | None = None) -> att.Decision:
+            explicit: str | None = None, scope: str | None = None) -> att.Decision:
     """Key for this write, from the attempt model. Refused → GuardError."""
     d = att.decide(_audit().attempts(), request_id(method, path, params), mode, method,
-                   explicit=explicit)
+                   explicit=explicit, scope=scope)
     if not d.send:
         raise GuardError(d.reason)
     return d
@@ -468,14 +478,17 @@ def refund_create(st, payment_intent, charge, amount, reason, idem_key, dry_run,
                              {"expand": ["latest_charge"]})
         charge_obj = src.get("latest_charge")
         if isinstance(charge_obj, dict):
-            # amount_received is the original capture. Refunds live on the charge.
-            refundable = (charge_obj.get("amount") or 0) - (charge_obj.get("amount_refunded") or 0)
+            # Refunds live on the charge.
+            refundable = _refundable(charge_obj)
+            scope = f"charge:{charge_obj.get('id') or payment_intent}"
         else:
-            refundable = src.get("amount_received") or src.get("amount") or 0
+            refundable = src.get("amount_received") or 0
+            scope = f"charge:{charge_obj}" if charge_obj else f"payment_intent:{payment_intent}"
         params = {"payment_intent": payment_intent}
     else:
         src = client.request("GET", f"/v1/charges/{charge}")
-        refundable = (src.get("amount") or 0) - (src.get("amount_refunded") or 0)
+        refundable = _refundable(src)
+        scope = f"charge:{charge}"
         params = {"charge": charge}
     currency = src["currency"].lower()
     minor = to_minor(amount, currency) if amount else refundable
@@ -487,14 +500,16 @@ def refund_create(st, payment_intent, charge, amount, reason, idem_key, dry_run,
     cfg = GuardConfig.load(_home() / "config.json")
     # Lock so a parallel refund can't read the same daily total before ours is logged.
     with spend_lock(_home() / "spend.lock"):
-        d = _decide("POST", "/v1/refunds", params, mode, explicit=idem_key)
+        # Scope = the charge: an unresolved refund of it blocks any other
+        # refund of it, even with another --amount or --reason.
+        d = _decide("POST", "/v1/refunds", params, mode, explicit=idem_key, scope=scope)
         # A replay of an earlier attempt: don't count its amount twice.
         spent = _audit().refunded_today(currency, mode, exclude_key=d.key)
         check_refund(cfg, mode, minor, currency, spent)
         res = _write(st, "refund.create", "POST", "/v1/refunds", params,
                      dry_run=dry_run, yes=yes, needs_yes=True, mode=mode, client=client,
                      decision=d,
-                     extra={"amount": minor, "currency": currency,
+                     extra={"amount": minor, "currency": currency, "scope": scope,
                             "amount_display": format_minor(minor, currency)})
     if res is not None:
         _out(st, res, f"Refunded {format_minor(res.get('amount', minor), currency)} ({res['id']})")

@@ -20,15 +20,17 @@ NOW = datetime(2026, 12, 7, 12, 0, tzinfo=timezone.utc)
 AGES = {"fresh": NOW - timedelta(hours=1), "stale": NOW - timedelta(hours=KEY_TTL_HOURS + 1)}
 STATES = ["pending", "unknown", "ok", "failed"]
 REQ = "req-mine"
+SIB = "req-sibling"   # same charge, other --amount / --reason
+SCOPE = {REQ: "charge:ch_1", SIB: "charge:ch_1", "req-other": "charge:ch_2"}
 
 
 def _attempt(key, req, state, age):
-    return Attempt(key=key, request_id=req, action="refund.create", mode="live",
+    return Attempt(key=key, request_id=req, scope=SCOPE[req], action="refund.create", mode="live",
                    first_ts=AGES[age].isoformat(), state=state, amount=100, currency="usd",
                    object_id=f"re_{key}" if state == "ok" else None)
 
 
-ONE = [(k, r, s, a) for k in ("K1", "K2") for r in (REQ, "req-other")
+ONE = [(k, r, s, a) for k in ("K1", "K2") for r in (REQ, SIB, "req-other")
        for s in STATES for a in AGES]
 HISTORIES = [()] + [(x,) for x in ONE] + [(x, y) for x, y in itertools.product(ONE, ONE)
                                           if (x[0], x[1]) != (y[0], y[1])]
@@ -37,14 +39,17 @@ CASES = [(h, e) for h in HISTORIES for e in (None, "K1", "K2", "K3")]
 
 def _check(history, explicit):
     atts = [_attempt(*x) for x in history]
-    d = decide(atts, REQ, "live", "POST", explicit=explicit, now=NOW)
+    d = decide(atts, REQ, "live", "POST", explicit=explicit, now=NOW, scope=SCOPE[REQ])
     mine = [a for a in atts if a.request_id == REQ]
     open_ = [a for a in mine if a.state in OPEN]
+    scope_open = [a for a in atts if a.scope == SCOPE[REQ] and a.state in OPEN]
     if not d.send:
         assert d.reason
         if d.resolve:
-            assert any(a.key == d.resolve and a.state in OPEN for a in mine)
+            assert any(a.key == d.resolve and a.state in OPEN for a in scope_open)
         return d
+    # S5: nothing else may be unresolved on the same charge, whatever its params.
+    assert all(a.request_id == REQ for a in scope_open), "sent while the same charge is unresolved"
     # S1: an unknown outcome past the key TTL blocks every write of that request.
     assert not any(a.expired(NOW) for a in open_), "sent past a stale open attempt"
     # S2: never a second key while another attempt of this request may have happened.
@@ -60,8 +65,8 @@ def _check(history, explicit):
 
 
 def test_decide_never_double_writes():
-    """All CASES (> 3000). Failures are listed together, one per broken rule."""
-    assert len(CASES) > 3000
+    """All CASES (over 7800). Failures are listed together, one per broken rule."""
+    assert len(CASES) > 7800
     broken = {}
     for history, explicit in CASES:
         try:

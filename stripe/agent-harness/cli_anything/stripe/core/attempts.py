@@ -14,9 +14,13 @@ first row is older than KEY_TTL_HOURS is "expired": Stripe keeps idempotency
 keys at least 24h and may prune them after, so resending that key could be a
 new write, not a replay.
 
+Each attempt also has a scope: the thing the write changes. A refund's scope
+is its charge, so a refund with another --amount or --reason is a different
+request but the same scope. Other writes use their request as scope.
+
 decide() is the only place that picks the key for a write. One rule covers
-every write, money or not: never send a POST that could repeat an attempt
-whose outcome is unknown, unless it replays that attempt's own live key.
+every write, money or not: never send a POST while any attempt in the same
+scope has an unknown outcome, unless it replays that attempt's own live key.
 """
 
 from __future__ import annotations
@@ -43,6 +47,7 @@ def _state(row: dict) -> str:
 class Attempt:
     key: str
     request_id: str | None
+    scope: str | None
     action: str | None
     mode: str | None
     first_ts: str
@@ -70,7 +75,9 @@ def load(rows: list[dict]) -> list[Attempt]:
         k = (key, r.get("request_id"))
         a = by.get(k)
         if a is None:
-            a = by[k] = Attempt(key=key, request_id=r.get("request_id"), action=r.get("action"),
+            # Rows from before scope existed: their request is their scope.
+            a = by[k] = Attempt(key=key, request_id=r.get("request_id"),
+                                scope=r.get("scope") or r.get("request_id"), action=r.get("action"),
                                 mode=r.get("mode"), first_ts=r.get("ts", ""), state="pending")
         a.state = _state(r)
         a.amount = max(a.amount, int(r.get("amount") or 0))
@@ -95,19 +102,29 @@ def _refuse(reason: str, resolve: str | None = None) -> Decision:
 
 
 def decide(attempts: list[Attempt], request_id: str, mode: str, method: str,
-           explicit: str | None = None, now: datetime | None = None) -> Decision:
+           explicit: str | None = None, now: datetime | None = None,
+           scope: str | None = None) -> Decision:
     now = now or datetime.now(timezone.utc)
+    scope = scope or request_id
     if method != "POST":
         # Stripe takes no idempotency key on DELETE. The call itself is
         # idempotent (cancel twice → 4xx), so it needs only an audit id.
         return Decision(send=True, key=None, audit_key=new_key())
-    mine = [a for a in attempts if a.request_id == request_id and a.mode == mode]
+    in_scope = [a for a in attempts if a.mode == mode and (a.scope == scope or a.request_id == request_id)]
+    mine = [a for a in in_scope if a.request_id == request_id]
     open_ = [a for a in mine if a.open]
-    stale = [a for a in open_ if a.expired(now)]
+    stale = [a for a in in_scope if a.open and a.expired(now)]
+    sibling = [a for a in in_scope if a.open and a.request_id != request_id]
+    if sibling and not stale:
+        a = sibling[-1]
+        return _refuse(
+            f"An earlier {a.action} for {scope} has no known outcome (key {a.key}, since "
+            f"{a.first_ts}), with different params. Sending this one too could do both. Check Stripe, then run "
+            f"`audit resolve --key {a.key} --outcome ok|failed`.", resolve=a.key)
     if stale:
         a = stale[-1]
         return _refuse(
-            f"An earlier {a.action} with the same params has no known outcome since "
+            f"An earlier {a.action} for the same target has no known outcome since "
             f"{a.first_ts} (key {a.key}), over {KEY_TTL_HOURS}h ago. Stripe may have dropped "
             "that key, so any retry could do it twice. Check Stripe, then run "
             f"`audit resolve --key {a.key} --outcome ok|failed`.", resolve=a.key)

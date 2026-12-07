@@ -826,6 +826,26 @@ def test_new_explicit_key_refused_while_attempt_open(fake, home):
     assert not [c for c in fake.calls if c[0] == "POST"]
 
 
+def test_refund_with_other_amount_refused_while_same_charge_unresolved(fake, home):
+    fake.queue({"id": "ch_1", "amount": 1000, "amount_refunded": 0, "currency": "usd"},
+               StripeError("timed out", status=0))
+    assert run("refund", "create", "--charge", "ch_1", "--amount", "3.00", "--yes").exit_code == 1
+    fake.queue({"id": "ch_1", "amount": 1000, "amount_refunded": 0, "currency": "usd"})
+    r = run("refund", "create", "--charge", "ch_1", "--amount", "4.00", "--reason", "duplicate", "--yes")
+    assert r.exit_code == 1 and "charge:ch_1" in r.output and "audit resolve" in r.output
+    assert len([c for c in fake.calls if c[0] == "POST"]) == 1
+
+
+def test_refund_headroom_uses_captured_amount(fake, home):
+    (home / "config.json").write_text(json.dumps({"max_refund": {"usd": 600}}))
+    # Authorized 1000, captured 600: a full refund is 6.00, inside max_refund.
+    fake.queue({"id": "ch_1", "amount": 1000, "amount_captured": 600, "amount_refunded": 0,
+                "currency": "usd"}, {"id": "re_1", "amount": 600})
+    r = run("refund", "create", "--charge", "ch_1", "--yes")
+    assert r.exit_code == 0, r.output
+    assert stripe_cli.AuditLog(home / "audit.jsonl").read()[-1]["amount"] == 600
+
+
 def test_failed_row_for_other_request_keeps_reservation(tmp_path):
     log = AuditLog(tmp_path / "a.jsonl")
     base = {"action": "refund.create", "mode": "live", "currency": "usd", "idempotency_key": "K"}
