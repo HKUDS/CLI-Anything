@@ -45,6 +45,26 @@ class TestConcatManifest:
         assert not captured["path"].exists()
         assert result["segment_count"] == 1
 
+    def test_manifest_removed_when_write_fails(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(ffmpeg_backend, "find_ffmpeg", lambda: "ffmpeg")
+        create_temp_file = tempfile.NamedTemporaryFile
+
+        def fail_write(_lines):
+            raise OSError("manifest write failed")
+
+        def create_manifest(**kwargs):
+            manifest = create_temp_file(dir=tmp_path, **kwargs)
+            monkeypatch.setattr(manifest, "writelines", fail_write)
+            return manifest
+
+        monkeypatch.setattr(tempfile, "NamedTemporaryFile", create_manifest)
+        with pytest.raises(OSError, match="manifest write failed"):
+            ffmpeg_backend.concat_segments(
+                [str(tmp_path / "clip.mp4")], str(tmp_path / "joined.mp4")
+            )
+
+        assert list(tmp_path.iterdir()) == []
+
     @pytest.mark.parametrize("control", ["\n", "\r", "\t", "\x00", "\x7f", "\x85"])
     def test_control_character_rejected_before_concat(self, tmp_path, monkeypatch, control):
         monkeypatch.setattr(ffmpeg_backend, "find_ffmpeg", lambda: "ffmpeg")
