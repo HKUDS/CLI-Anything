@@ -1,5 +1,7 @@
 """Unit tests for cli-anything-stripe. No network, no Stripe key needed."""
 
+from datetime import datetime, timezone
+
 import pytest
 
 from cli_anything.stripe.core.money import format_minor, to_minor
@@ -437,6 +439,18 @@ def test_subscription_cancel_now_uses_delete_without_idem_key(fake):
     assert (method, path, key) == ("DELETE", "/v1/subscriptions/sub_1", None)
 
 
+def test_timed_out_delete_can_be_resolved(fake, home):
+    fake.queue(StripeError("timed out", status=0))
+    r = run("subscription", "cancel", "sub_1", "--yes")
+    assert r.exit_code == 1
+    rows = stripe_cli.AuditLog(home / "audit.jsonl").read()
+    assert rows[-1]["outcome"] == "unknown" and rows[-1]["idempotency_key"] is None
+    k = rows[-1]["audit_key"]
+    assert k and rows[-1]["request_id"]
+    out = json.loads(run("audit", "resolve", "--key", k, "--outcome", "ok", "--id", "sub_1").output)
+    assert out["ok"] is True and out["audit_key"] == k
+
+
 def test_product_list(fake):
     fake.queue([{"id": "prod_1", "name": "A", "active": True}])
     out = json.loads(run("product", "list", "--limit", "5").output)
@@ -763,6 +777,15 @@ def test_explicit_key_of_old_success_refused(fake, home):
     fake.queue({"id": "ch_1", "amount": 1000, "amount_refunded": 300, "currency": "usd"})
     r = run("refund", "create", "--charge", "ch_1", "--amount", "3.00", "--idempotency-key", "K", "--yes")
     assert r.exit_code == 1 and "already succeeded" in r.output and "re_1" in r.output
+    assert not [c for c in fake.calls if c[0] == "POST"]
+
+
+def test_new_explicit_key_refused_while_attempt_open(fake, home):
+    _open_refund(home, datetime.now(timezone.utc).isoformat(timespec="seconds"))
+    fake.queue({"id": "ch_1", "amount": 1000, "amount_refunded": 0, "currency": "usd"})
+    r = run("refund", "create", "--charge", "ch_1", "--amount", "3.00",
+            "--idempotency-key", "cli-fresh", "--yes")
+    assert r.exit_code == 1 and "cli-old" in r.output and "no known outcome" in r.output
     assert not [c for c in fake.calls if c[0] == "POST"]
 
 

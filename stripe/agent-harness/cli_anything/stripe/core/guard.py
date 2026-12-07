@@ -190,7 +190,8 @@ class AuditLog:
         return next((r.get("ts") for r in self.read() if r.get("idempotency_key") == key), None)
 
     def last_row(self, key: str) -> dict | None:
-        rows = [r for r in self.read() if r.get("idempotency_key") == key]
+        """Latest row whose idempotency_key or audit_key is key."""
+        rows = [r for r in self.read() if key in (r.get("idempotency_key"), r.get("audit_key"))]
         return rows[-1] if rows else None
 
 

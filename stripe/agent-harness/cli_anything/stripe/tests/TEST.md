@@ -4,7 +4,7 @@
 
 | File | Count | Needs |
 |---|---|---|
-| `test_core.py` | 72 | nothing. Fake HTTP session, fake client, Click `CliRunner` |
+| `test_core.py` | 74 | nothing. Fake HTTP session, fake client, Click `CliRunner` |
 | `test_full_e2e.py` `TestCLISubprocess` | 5 | installed `cli-anything-stripe` (falls back to `python -m`) |
 | `test_full_e2e.py` `TestStripeTestMode` | 4 | `STRIPE_API_KEY=sk_test_...`. Skipped without it. Live keys never used |
 
@@ -14,7 +14,7 @@
 - `core/client.py`: bracket encoding (nested dict, list, bool, None), auth + idempotency headers, GET query vs POST body, error mapping (status, code, message), network failure → `StripeError` status 0, paging via `starting_after`, `--limit` stops early, missing key message.
 - `core/guard.py`: key prefix to mode, `pk_` refused, live key without `--live` refused, test key with `--live` refused, live refund without caps refused, per-refund and daily caps, config load + lowercase currencies, audit log append/read/daily sum (live only, ok only), random key per new write, open attempt reused, stale open attempt refused until `audit resolve`, settle by key + request.
 - `core/reports.py`: interval normalization, status filter (active + past_due only), per-currency grouping, one-time items skipped, churn window + rate, empty churn.
-- `stripe_cli.py`: JSON errors, live block before network, dry run sends nothing (with and without key), audit entry on write, live write needs `--yes`, price amount conversion, payment link body, refund needs `--yes`, refund dry run shows amount, refund over cap blocked before POST, refund needs exactly one source, `--idempotency-key` override reaches the POST, refused for another request or once first used over 23h ago (even after a success), subscription cancel now (DELETE, no idempotency key) vs at period end, list output, MRR and churn reports, status balance formatting, audit list.
+- `stripe_cli.py`: JSON errors, live block before network, dry run sends nothing (with and without key), audit entry on write, live write needs `--yes`, price amount conversion, payment link body, refund needs `--yes`, refund dry run shows amount, refund over cap blocked before POST, refund needs exactly one source, `--idempotency-key` override reaches the POST, refused for another request or once first used over 23h ago (even after a success), or while another key of the same refund is open, subscription cancel now (DELETE, no idempotency key, timed-out DELETE settled via `audit_key`) vs at period end, list output, MRR and churn reports, status balance formatting, audit list.
 
 ### E2E scenarios
 
@@ -68,6 +68,7 @@ cli_anything/stripe/tests/test_core.py::test_refund_over_cap_blocked PASSED
 cli_anything/stripe/tests/test_core.py::test_refund_requires_exactly_one_source PASSED
 cli_anything/stripe/tests/test_core.py::test_subscription_cancel_at_period_end PASSED
 cli_anything/stripe/tests/test_core.py::test_subscription_cancel_now_uses_delete_without_idem_key PASSED
+cli_anything/stripe/tests/test_core.py::test_timed_out_delete_can_be_resolved PASSED
 cli_anything/stripe/tests/test_core.py::test_product_list PASSED
 cli_anything/stripe/tests/test_core.py::test_report_mrr PASSED
 cli_anything/stripe/tests/test_core.py::test_report_churn PASSED
@@ -98,6 +99,7 @@ cli_anything/stripe/tests/test_core.py::test_new_command_after_success_gets_new_
 cli_anything/stripe/tests/test_core.py::test_explicit_key_used_for_other_request_refused PASSED
 cli_anything/stripe/tests/test_core.py::test_explicit_stale_key_refused PASSED
 cli_anything/stripe/tests/test_core.py::test_explicit_key_of_old_success_refused PASSED
+cli_anything/stripe/tests/test_core.py::test_new_explicit_key_refused_while_attempt_open PASSED
 cli_anything/stripe/tests/test_core.py::test_failed_row_for_other_request_keeps_reservation PASSED
 cli_anything/stripe/tests/test_core.py::test_explicit_key_replay_of_success_not_counted_twice PASSED
 cli_anything/stripe/tests/test_full_e2e.py::TestCLISubprocess::test_help PASSED
@@ -109,7 +111,7 @@ cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_status SKIP
 cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_sell_flow SKIPPED
 cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_report_mrr SKIPPED
 cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_refund_unknown_payment_intent_fails_cleanly SKIPPED
-======================== 77 passed, 4 skipped in 0.77s =========================
+======================== 79 passed, 4 skipped in 0.26s =========================
 ```
 
 Test-mode run: `STRIPE_API_KEY=sk_test_... python3 -m pytest cli_anything/stripe/tests/test_full_e2e.py -v -s`. Results go here once run with a test key.

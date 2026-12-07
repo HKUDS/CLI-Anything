@@ -124,11 +124,13 @@ def _write(st: dict, action: str, method: str, path: str, params: dict, *,
             f"{action}{where} changes real data. Preview with --dry-run, "
             "then re-run with --yes."
         )
-    rid = request_id(method, path, params) if method == "POST" else None
+    rid = request_id(method, path, params)
     key = (idem_key or _pick_key(action, method, path, params, mode, money=False)
            if method == "POST" else None)  # refund passes the key it already picked
+    # audit_key names every attempt, so `audit resolve --key` can settle a
+    # DELETE too. Stripe takes no Idempotency-Key on DELETE, so it isn't sent.
     entry = {"action": action, "mode": mode, "method": method, "path": path,
-             "idempotency_key": key, "request_id": rid, **extra}
+             "idempotency_key": key, "audit_key": key or new_key(), "request_id": rid, **extra}
     # Log before sending. If the audit log can't be written, nothing goes to
     # Stripe: no unrecorded write, and money caps can't be bypassed.
     _audit().append({**entry, "ok": False, "outcome": "pending"})
@@ -171,6 +173,14 @@ def _pick_key(action: str, method: str, path: str, params: dict, mode: str,
             raise GuardError(f"Idempotency key {explicit} was already used for a different "
                              "request. Pick a new key.")
         first = _audit().first_ts(explicit)
+        if att and att["key"] != explicit:
+            # Another key is still open for this same refund. A new key is a
+            # new POST to Stripe, so both could go through.
+            raise GuardError(
+                f"An earlier {action} with the same params has no known outcome yet "
+                f"(key {att['key']}, since {att['ts']}). Retry without --idempotency-key "
+                f"to reuse that key, or check Stripe and run `audit resolve --key {att['key']} "
+                "--outcome ok|failed` first.")
         if not (money and first and is_stale(first)):
             return explicit
         last = _audit().last_row(explicit) or {}
@@ -596,7 +606,7 @@ def audit_list(st, limit):
 
 
 @audit.command("resolve")
-@click.option("--key", required=True, help="idempotency_key of the open attempt (see audit list).")
+@click.option("--key", required=True, help="idempotency_key or audit_key of the open attempt (see audit list).")
 @click.option("--outcome", required=True, type=click.Choice(["ok", "failed"]),
               help="ok = Stripe did it (check the dashboard). failed = it did not.")
 @click.option("--id", "object_id", help="Stripe object id when outcome is ok, e.g. re_123.")
@@ -606,10 +616,10 @@ def audit_resolve(st, key, outcome, object_id):
     """Settle a write with no known outcome, after checking Stripe yourself."""
     last = _audit().last_row(key)
     if last is None:
-        raise ValueError(f"No audit row with idempotency_key {key}.")
+        raise ValueError(f"No audit row with idempotency_key or audit_key {key}.")
     if last.get("ok") or last.get("outcome") == "failed":
         raise ValueError(f"{key} is already settled.")
-    keep = {k: last[k] for k in ("action", "mode", "method", "path", "idempotency_key",
+    keep = {k: last[k] for k in ("action", "mode", "method", "path", "idempotency_key", "audit_key",
                                  "request_id", "amount", "currency", "amount_display")
             if k in last}
     row = {**keep, "ok": outcome == "ok", "resolved_by": "user"}

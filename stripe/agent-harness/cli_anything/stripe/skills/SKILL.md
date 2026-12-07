@@ -27,7 +27,7 @@ export STRIPE_API_KEY=sk_test_...   # or rk_test_... restricted key
 - Write failed with a network error / 5xx / timeout → re-run the exact same command. It reuses that attempt's idempotency key, so Stripe won't do it twice.
 - Write succeeded → don't re-run it. A re-run is a new write (2nd refund, 2nd product).
 - A timed-out refund keeps counting against `daily_refund_cap` until a retry settles it.
-- Error says `audit resolve --key K`: an old refund has no known outcome. Ask the user to check the Stripe dashboard. Run `audit resolve --key K --outcome ok|failed` only with their answer.
+- Error says `audit resolve --key K`: an earlier refund has no known outcome. Ask the user to check the Stripe dashboard. Run `audit resolve --key K --outcome ok|failed` only with their answer.
 - Error says `already succeeded`: that `--idempotency-key` was used for a refund over 23h ago. Don't retry with it. Check `refund list`.
 
 ## Commands
@@ -63,7 +63,7 @@ cli-anything-stripe --json report mrr                 # {"mrr": {"usd": 150000},
 cli-anything-stripe --json report churn --days 30     # {"canceled", "active", "rate", "lost_mrr", ...}
 
 cli-anything-stripe --json audit list [--limit 50]
-cli-anything-stripe --json audit resolve --key KEY --outcome ok|failed [--id re_123]
+cli-anything-stripe --json audit resolve --key KEY --outcome ok|failed [--id re_123]   # KEY = idempotency_key or audit_key (DELETE rows)
 ```
 
 Global flags: `--json`, `--live`. Every write takes `--dry-run`. List commands take `--limit` (default 20).
