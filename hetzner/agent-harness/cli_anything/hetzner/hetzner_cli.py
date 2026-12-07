@@ -22,7 +22,16 @@ import click
 
 from cli_anything.hetzner import __version__
 from cli_anything.hetzner.core.client import HetznerClient, HetznerError, get_token
-from cli_anything.hetzner.core.guard import AuditLog, Budget, GuardError, check_create, check_secret_dir, save_secret
+from cli_anything.hetzner.core.guard import (
+    AuditLog,
+    Budget,
+    GuardError,
+    check_create,
+    check_secret_dir,
+    outcome,
+    save_secret,
+    write_lock,
+)
 from cli_anything.hetzner.core.pricing import fleet_cost, fmt, ipv4_price, type_price
 
 _repl_mode = False
@@ -57,7 +66,25 @@ def _d4(v: Decimal) -> str:
 
 
 def _currency(client) -> dict:
-    return client.request("GET", "/pricing").get("pricing") or {}
+    """GET /pricing. Its currency labels every amount, so a reply without one
+    is an error, not a blank."""
+    pricing = client.request("GET", "/pricing").get("pricing")
+    if not isinstance(pricing, dict) or not pricing.get("currency"):
+        raise HetznerError("Hetzner /pricing reply has no currency. Can't price anything.",
+                           code="bad_response")
+    return pricing
+
+
+def _send(entry: dict, call):
+    """Log pending, make the call, log ok / failed / unknown. Every write goes
+    through here. If the audit log can't be written, nothing is sent."""
+    _audit().append({**entry, "ok": False, "outcome": "pending"})
+    try:
+        res = call()
+    except Exception as e:
+        _audit().append({**entry, "ok": False, "outcome": outcome(e), "error": str(e)})
+        raise
+    return res
 
 
 def _out(st: dict, data, message: str = "", columns: list[str] | None = None):
@@ -303,57 +330,72 @@ def server_create(st, name, type_name, image_name, location_name, ssh_keys, labe
     if stype.get("deprecation"):
         raise ValueError(f"Server type {type_name} is deprecated. Pick another from `server-type list`.")
     price = type_price(stype, location_name)
-    servers = client.list_all("/servers", "servers")
-    pricing = _currency(client)
-    currency = pricing.get("currency") or ""
-    fleet = fleet_cost(servers, pricing)
-    # No public_net in the body -> Hetzner creates and bills a new primary IPv4.
-    ipv4 = ipv4_price(pricing, location_name)["monthly_gross"]
-    now, new = fleet["total_monthly_gross"], price["monthly_gross"] + ipv4
+    # One lock from reading the fleet to logging the create: a parallel create
+    # can't read the same fleet total and pass monthly_budget too.
+    with write_lock(_home() / "write.lock"):
+        servers = client.list_all("/servers", "servers")
+        pricing = _currency(client)
+        currency = pricing["currency"]
+        fleet = fleet_cost(servers, pricing)
+        # No public_net in the body -> Hetzner creates and bills a new primary IPv4.
+        ipv4 = ipv4_price(pricing, location_name)["monthly_gross"]
+        now, new = fleet["total_monthly_gross"], price["monthly_gross"] + ipv4
 
-    body = {"name": name, "server_type": type_name, "image": image_name, "location": location_name}
-    if ssh_keys:
-        body["ssh_keys"] = list(ssh_keys)
-    if label_map:
-        body["labels"] = label_map
-    budget = _budget()
-    summary = {"action": "server.create", "name": name, "currency": currency,
-               "monthly_gross": _d2(new), "server_monthly_gross": _d2(price["monthly_gross"]),
-               "ipv4_monthly_gross": _d2(ipv4), "hourly_gross": _d4(price["hourly_gross"]),
-               "fleet_monthly_now": _d2(now), "fleet_monthly_after": _d2(now + new),
-               "monthly_budget": _d2(budget.monthly_budget), "body": body}
+        body = {"name": name, "server_type": type_name, "image": image_name, "location": location_name}
+        if ssh_keys:
+            body["ssh_keys"] = list(ssh_keys)
+        if label_map:
+            body["labels"] = label_map
+        budget = _budget()
+        summary = {"action": "server.create", "name": name, "currency": currency,
+                   "monthly_gross": _d2(new), "server_monthly_gross": _d2(price["monthly_gross"]),
+                   "ipv4_monthly_gross": _d2(ipv4), "hourly_gross": _d4(price["hourly_gross"]),
+                   "fleet_monthly_now": _d2(now), "fleet_monthly_after": _d2(now + new),
+                   "monthly_budget": _d2(budget.monthly_budget), "body": body}
 
-    try:
-        check_create(budget, new, now, max_flag)
-        blocked = None
-    except GuardError as e:
-        if not dry_run:
+        try:
+            check_create(budget, new, now, max_flag)
+            blocked = None
+        except GuardError as e:
+            if not dry_run:
+                raise
+            blocked = str(e)
+        if dry_run:
+            _out(st, {"dry_run": True, "allowed": blocked is None, "blocked_by": blocked, **summary},
+                 "Dry run. Nothing created.")
+            return
+        if not yes:
+            raise GuardError(f"Creating {name} starts billing: up to {fmt(new, currency)}/month. "
+                             "Re-run with --yes, or --dry-run to preview.")
+
+        if not ssh_keys:
+            check_secret_dir(_home(), name)  # root password is shown once, be sure we can store it
+
+        entry = {"action": "server.create", "name": name, "type": type_name,
+                 "location": location_name, "monthly_gross": _d2(new), "currency": currency}
+
+        def create():
+            res = client.request("POST", "/servers", body=body)
+            if not (res.get("server") or {}).get("id"):
+                raise HetznerError("Hetzner accepted the create but sent no server id.",
+                                   code="bad_response", status=201)
+            return res
+
+        try:
+            res = _send(entry, create)
+        except HetznerError as e:
+            if e.code == "uniqueness_error":
+                raise HetznerError(f"A server named {name} already exists. An earlier retry may have "
+                                   "created it. Check `server list` before trying again.",
+                                   code=e.code, status=e.status) from e
+            if outcome(e) == "unknown":
+                raise HetznerError(f"{e} The server may have been created. Check `server list` "
+                                   f"for {name} before retrying: Hetzner refuses a second server "
+                                   "with the same name, so a retry can't double-bill.",
+                                   code=e.code, status=e.status) from e
             raise
-        blocked = str(e)
-    if dry_run:
-        _out(st, {"dry_run": True, "allowed": blocked is None, "blocked_by": blocked, **summary},
-             "Dry run. Nothing created.")
-        return
-    if not yes:
-        raise GuardError(f"Creating {name} starts billing: up to {fmt(new, currency)}/month. "
-                         "Re-run with --yes, or --dry-run to preview.")
-
-    if not ssh_keys:
-        check_secret_dir(_home(), name)  # root password is shown once, be sure we can store it
-
-    entry = {"action": "server.create", "name": name, "type": type_name,
-             "location": location_name, "monthly_gross": _d2(new), "currency": currency}
-    try:
-        res = client.request("POST", "/servers", body=body)
-    except HetznerError as e:
-        _audit().append({**entry, "ok": False, "error": str(e)})
-        if e.code == "uniqueness_error":
-            raise HetznerError(f"A server named {name} already exists. An earlier retry may have "
-                               "created it. Check `server list` before trying again.",
-                               code=e.code, status=e.status) from e
-        raise
-    srv = res.get("server") or {}
-    _audit().append({**entry, "ok": True, "server_id": srv.get("id")})
+        srv = res["server"]
+        _audit().append({**entry, "ok": True, "server_id": srv["id"]})
     try:
         pw_file = save_secret(_home(), name, res["root_password"]) if res.get("root_password") else None
     except OSError as e:
@@ -409,7 +451,7 @@ def server_delete(st, ref, by_id, dry_run, yes):
     srv = _resolve_server(client, ref, by_id)
     pricing = _currency(client)
     row = fleet_cost([srv], pricing)["servers"][0]
-    currency = pricing.get("currency") or ""
+    currency = pricing["currency"]
     summary = {"action": "server.delete", "id": srv["id"], "name": srv["name"],
                "saves_monthly": _d2(row["monthly_gross"]), "currency": currency}
     if dry_run:
@@ -419,11 +461,7 @@ def server_delete(st, ref, by_id, dry_run, yes):
         raise GuardError(f"Deleting {srv['name']} ({srv['id']}) destroys its disk. "
                          "Re-run with --yes.")
     entry = {"action": "server.delete", "server_id": srv["id"], "name": srv["name"]}
-    try:
-        res = client.request("DELETE", f"/servers/{srv['id']}")
-    except Exception as e:
-        _audit().append({**entry, "ok": False, "error": str(e)})
-        raise
+    res = _send(entry, lambda: client.request("DELETE", f"/servers/{srv['id']}"))
     _audit().append({**entry, "ok": True})
     _out(st, {**summary, "action_status": (res.get("action") or {}).get("status")},
          f"Deleting {srv['name']}.")

@@ -24,7 +24,7 @@ export HCLOUD_TOKEN=...
 - Prefer `--ssh-key`. Without it the root password lands in a 0600 file, path in `root_password_file`. Don't print or copy that file's contents.
 - `server delete` destroys the disk. Dry run first, confirm the name with the user. Have the id → use `--id N`, not a bare number.
 - Powered-off servers still bill. `report cost` → `off_but_billed`. Suggest delete, not power off, to save money.
-- Create failed with "already exists" → check `server list` before retrying. An earlier attempt may have worked.
+- Create failed with "already exists" or "may have been created" → check `server list` before retrying. An earlier attempt may have worked. Never retry with a different name to get around it: that makes a second server.
 - Errors: exit 1 + `{"error", "type", "code", "status"}`.
 
 ## Commands

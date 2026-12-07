@@ -64,7 +64,13 @@ class HetznerClient:
             raise HetznerError(err.get("message") or f"Hetzner returned HTTP {resp.status_code}",
                                code=err.get("code"), status=resp.status_code,
                                details=err.get("details"))
-        return data if isinstance(data, dict) else {}
+        if isinstance(data, dict):
+            return data
+        if resp.status_code == 204:
+            return {}
+        # 2xx but not a JSON object: the call may have worked, we can't tell.
+        raise HetznerError(f"Hetzner returned HTTP {resp.status_code} without a JSON body",
+                           code="bad_response", status=resp.status_code)
 
     def list_all(self, path: str, key: str, params: dict | None = None) -> list[dict]:
         rows: list[dict] = []

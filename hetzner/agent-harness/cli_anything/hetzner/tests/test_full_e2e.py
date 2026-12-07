@@ -125,5 +125,8 @@ class TestSpend:
         finally:
             gone = _json(["server", "delete", "--id", str(created["id"]), "--yes"], tmp_path)
             assert gone["id"] == created["id"]
-        actions = [e["action"] for e in _json(["audit", "list"], tmp_path)["data"]]
-        assert actions == ["server.create", "server.delete"]
+        rows = _json(["audit", "list"], tmp_path)["data"]
+        # Each write: a pending row before the call, then its outcome row.
+        assert [(e["action"], e.get("outcome"), e["ok"]) for e in rows] == [
+            ("server.create", "pending", False), ("server.create", None, True),
+            ("server.delete", "pending", False), ("server.delete", None, True)]

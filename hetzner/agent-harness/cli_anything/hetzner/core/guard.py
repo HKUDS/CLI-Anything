@@ -11,6 +11,7 @@ the new one. Root passwords go to 0600 files, never stdout or the audit log.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -65,6 +66,44 @@ def check_create(budget: Budget, new_monthly: Decimal, fleet_monthly: Decimal,
             f"({fleet_monthly:.2f} now + {new_monthly:.2f}), over monthly_budget "
             f"{budget.monthly_budget:.2f}."
         )
+
+
+def outcome(e: Exception) -> str:
+    """failed = Hetzner answered with an error below 500: nothing was done.
+    unknown = network error, 5xx, unreadable reply, anything else: it may
+    have been done. Check `server list` before retrying."""
+    status = getattr(e, "status", None)
+    code = getattr(e, "code", None)
+    if code and code not in ("network", "bad_response") and status is not None and 400 <= status < 500:
+        return "failed"
+    return "unknown"
+
+
+@contextlib.contextmanager
+def write_lock(path: Path):
+    """Exclusive lock on a file. Held from reading the fleet to logging the
+    create, so two creates at once can't both pass monthly_budget."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+") as fh:
+        try:
+            import fcntl
+        except ImportError:  # Windows
+            import msvcrt
+
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+            return
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
 class AuditLog:

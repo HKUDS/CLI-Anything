@@ -57,6 +57,14 @@ def test_empty_body_ok():
     assert HetznerClient("tok", session=s).request("DELETE", "/x") == {}
 
 
+def test_2xx_without_json_is_an_error_not_empty():
+    # The call may have worked: never read an unreadable 2xx as "{}".
+    s = FakeSession([FakeResp(201, None)])
+    with pytest.raises(HetznerError) as e:
+        HetznerClient("tok", session=s).request("POST", "/servers", body={})
+    assert e.value.code == "bad_response"
+
+
 def test_error_mapping():
     body = {"error": {"code": "uniqueness_error", "message": "server name is already used",
                       "details": {"fields": [{"name": "name"}]}}}
@@ -395,7 +403,59 @@ def test_create_uniqueness_error_hint(monkeypatch, budget, home):
     make(monkeypatch, routes)
     r = run(*CREATE, "--yes")
     assert r.exit_code == 1 and "server list" in r.output
-    assert hetzner_cli.AuditLog(home / "audit.jsonl").read()[-1]["ok"] is False
+    rows = hetzner_cli.AuditLog(home / "audit.jsonl").read()
+    assert [x["outcome"] for x in rows] == ["pending", "failed"]
+
+
+@pytest.mark.parametrize("err", [
+    hetzner_cli.HetznerError("Could not reach Hetzner: timeout", code="network"),
+    hetzner_cli.HetznerError("server error", code="server_error", status=503),
+    hetzner_cli.HetznerError("no JSON", code="bad_response", status=201),
+])
+def test_create_unknown_outcome_logged_and_explained(monkeypatch, budget, home, err):
+    routes = create_routes()
+    routes[("POST", "/servers")] = err
+    make(monkeypatch, routes)
+    r = run(*CREATE, "--yes")
+    assert r.exit_code == 1 and "may have been created" in r.output
+    rows = hetzner_cli.AuditLog(home / "audit.jsonl").read()
+    assert [x["outcome"] for x in rows] == ["pending", "unknown"]
+
+
+def test_create_reply_without_server_id_is_unknown(monkeypatch, budget, home):
+    make(monkeypatch, create_routes(created={"action": {"id": 1}}))
+    r = run(*CREATE, "--yes")
+    assert r.exit_code == 1 and "may have been created" in r.output
+    assert hetzner_cli.AuditLog(home / "audit.jsonl").read()[-1]["outcome"] == "unknown"
+
+
+def test_pricing_without_currency_refused(monkeypatch, budget, home):
+    routes = create_routes()
+    routes[("GET", "/pricing")] = {"pricing": {**PRICING["pricing"], "currency": None}}
+    c = make(monkeypatch, routes)
+    r = run(*CREATE, "--yes")
+    assert r.exit_code == 1 and "no currency" in r.output and c.writes() == []
+
+
+def test_create_reads_fleet_and_posts_under_lock(monkeypatch, budget, home):
+    import contextlib
+
+    events = []
+
+    @contextlib.contextmanager
+    def tracking(path):
+        events.append("lock")
+        yield
+        events.append("unlock")
+
+    monkeypatch.setattr(hetzner_cli, "write_lock", tracking)
+    c = make(monkeypatch, create_routes())
+    real = c.list_all
+    c.list_all = lambda *a, **k: events.append("fleet") or real(*a, **k)
+    real_req = c.request
+    c.request = lambda m, p, **k: events.append(m) or real_req(m, p, **k)
+    assert run(*CREATE, "--ssh-key", "me", "--yes").exit_code == 0
+    assert events == ["GET", "lock", "fleet", "GET", "POST", "unlock"]
 
 
 def test_delete_by_name_dry_run(monkeypatch, home):
@@ -414,7 +474,9 @@ def test_delete_needs_yes_then_deletes(monkeypatch, home):
     assert r.exit_code == 1 and "--yes" in r.output and c.writes() == []
     r = run("server", "delete", "7", "--yes")
     assert r.exit_code == 0 and c.writes() == [("DELETE", "/servers/7", None, None)]
-    assert hetzner_cli.AuditLog(home / "audit.jsonl").read()[-1]["action"] == "server.delete"
+    rows = hetzner_cli.AuditLog(home / "audit.jsonl").read()
+    assert [(x["action"], x.get("outcome"), x["ok"]) for x in rows] == [
+        ("server.delete", "pending", False), ("server.delete", None, True)]
 
 
 def test_delete_unknown_name(monkeypatch, home):
