@@ -138,7 +138,15 @@ class TestExtractCliMetadata:
         assert (harness_dir / "cli_anything/testapp/skills/SKILL.md").read_text() == content
 
     @pytest.mark.parametrize("use_template", [True, False])
-    def test_uses_project_script_without_setup(self, harness_dir, use_template):
+    @pytest.mark.parametrize(
+        "bundled_tomli", [False, True], ids=["system-parser", "bundled-parser"]
+    )
+    def test_uses_project_script_without_setup(
+        self, harness_dir, use_template, bundled_tomli, monkeypatch
+    ):
+        if bundled_tomli:
+            monkeypatch.setitem(sys.modules, "tomllib", None)
+            monkeypatch.setitem(sys.modules, "tomli", None)
         (harness_dir / "setup.py").unlink()
         (harness_dir / "pyproject.toml").write_text(textwrap.dedent("""
             [project]

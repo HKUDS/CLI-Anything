@@ -170,7 +170,10 @@ def extract_cli_metadata(harness_path: str) -> SkillMetadata:
         try:
             import tomllib
         except ModuleNotFoundError:  # Python 3.10
-            import tomli as tomllib
+            try:
+                import tomli as tomllib
+            except ModuleNotFoundError:
+                from _vendor import tomli as tomllib
         with pyproject.open("rb") as f:
             project = tomllib.load(f).get("project", {})
         distribution = project.get("name", distribution)

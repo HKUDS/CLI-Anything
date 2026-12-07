@@ -83,6 +83,7 @@ try {
     Copy-Item -Path (Join-Path $canonicalPlugin "repl_skin.py") -Destination (Join-Path $resourceScripts "repl_skin.py")
     Copy-Item -Path (Join-Path $canonicalPlugin "preview_bundle.py") -Destination (Join-Path $resourceScripts "preview_bundle.py")
     Copy-Item -Path (Join-Path $canonicalPlugin "skill_generator.py") -Destination (Join-Path $resourceScripts "skill_generator.py")
+    Copy-Item -Path (Join-Path $canonicalPlugin "_vendor") -Destination $resourceScripts -Recurse
     Copy-Item -Path (Join-Path $canonicalPlugin "templates\*") -Destination $scriptTemplates
     Copy-Item -Path $previewProtocol -Destination (Join-Path $referenceDocs "PREVIEW_PROTOCOL.md")
 
