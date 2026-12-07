@@ -115,6 +115,56 @@ def minimal_harness(tmp_path):
 
 
 class TestExtractCliMetadata:
+    @pytest.mark.parametrize("use_template", [True, False])
+    def test_uses_declared_distribution_and_console_script(self, harness_dir, use_template):
+        (harness_dir / "setup.py").write_text(textwrap.dedent("""\
+            from setuptools import setup
+            setup(
+                name="published-tool",
+                entry_points={"console_scripts": [
+                    "helper-cli = cli_anything.testapp.helper:main",
+                    "actual-tool = cli_anything.testapp.testapp_cli:main",
+                ]},
+            )
+        """))
+        template = None if use_template else harness_dir / "missing.template"
+        output = harness_dir / "generated.md"
+        generate_skill_file(str(harness_dir), output_path=str(output), template_path=template)
+        content = output.read_text()
+        assert "pip install published-tool" in content
+        assert "actual-tool --help" in content
+        assert "actual-tool project new" in content
+        assert "cli-anything-testapp --help" not in content
+        assert (harness_dir / "cli_anything/testapp/skills/SKILL.md").read_text() == content
+
+    @pytest.mark.parametrize("use_template", [True, False])
+    @pytest.mark.parametrize(
+        "bundled_tomli", [False, True], ids=["system-parser", "bundled-parser"]
+    )
+    def test_uses_project_script_without_setup(
+        self, harness_dir, use_template, bundled_tomli, monkeypatch
+    ):
+        if bundled_tomli:
+            monkeypatch.setitem(sys.modules, "tomllib", None)
+            monkeypatch.setitem(sys.modules, "tomli", None)
+        (harness_dir / "setup.py").unlink()
+        (harness_dir / "pyproject.toml").write_text(textwrap.dedent("""
+            [project]
+            name = "published-tool"
+            version = "2.1.0"
+            [project.scripts]
+            helper-cli = "cli_anything.testapp.helper:main"
+            toolkit = "cli_anything.testapp.testapp_cli:main"
+        """))
+        template = None if use_template else harness_dir / "missing.template"
+        output = harness_dir / "generated.md"
+        generate_skill_file(str(harness_dir), output_path=str(output), template_path=template)
+        content = output.read_text()
+        assert "pip install published-tool" in content
+        assert "toolkit --help" in content
+        assert "toolkit project new" in content
+        assert extract_cli_metadata(str(harness_dir)).version == "2.1.0"
+
     def test_extracts_software_name(self, harness_dir):
         metadata = extract_cli_metadata(str(harness_dir))
         assert metadata.software_name == "testapp"

@@ -110,6 +110,7 @@ fi
 SKILL_GEN_SRC="$REPO_ROOT/cli-anything-plugin/skill_generator.py"
 if [ -f "$SKILL_GEN_SRC" ]; then
     cp "$SKILL_GEN_SRC" "$TARGET_DIR/scripts/skill_generator.py"
+    cp -R "$REPO_ROOT/cli-anything-plugin/_vendor" "$TARGET_DIR/scripts/"
     echo "✓ skill_generator.py copied from $SKILL_GEN_SRC"
 fi
 

@@ -111,6 +111,13 @@ class SkillMetadata:
     system_package: Optional[str] = None
     command_groups: list[CommandGroup] = field(default_factory=list)
     examples: list[Example] = field(default_factory=list)
+    distribution: str = ""
+    executable: str = ""
+
+    def __post_init__(self):
+        default_name = f"cli-anything-{self.software_name}"
+        self.distribution = self.distribution or default_name
+        self.executable = self.executable or default_name
 
 
 def extract_cli_metadata(harness_path: str) -> SkillMetadata:
@@ -151,12 +158,31 @@ def extract_cli_metadata(harness_path: str) -> SkillMetadata:
         skill_intro = extract_intro_from_readme(readme_content)
         system_package = extract_system_package(readme_content)
 
-    # Extract version from setup.py
+    # Read static packaging metadata without importing the harness.
     setup_path = harness_path / "setup.py"
     version = "1.0.0"
-
+    distribution = executable = ""
     if setup_path.exists():
         version = extract_version_from_setup(setup_path)
+        distribution, executable = _package_names(setup_path, software_name)
+    pyproject = harness_path / "pyproject.toml"
+    if pyproject.is_file():
+        try:
+            import tomllib
+        except ModuleNotFoundError:  # Python 3.10
+            try:
+                import tomli as tomllib
+            except ModuleNotFoundError:
+                from _vendor import tomli as tomllib
+        with pyproject.open("rb") as f:
+            project = tomllib.load(f).get("project", {})
+        distribution = project.get("name", distribution)
+        version = project.get("version", version)
+        module = f"cli_anything.{software_name}.{software_name}_cli"
+        for command, target in project.get("scripts", {}).items():
+            if target.partition(":")[0].strip() == module:
+                executable = command
+                break
 
     # Extract commands from CLI file
     cli_file = software_dir / f"{software_name}_cli.py"
@@ -166,7 +192,7 @@ def extract_cli_metadata(harness_path: str) -> SkillMetadata:
         command_groups = extract_commands_from_cli(cli_file)
 
     # Generate examples based on software type
-    examples = generate_examples(software_name, command_groups)
+    examples = generate_examples(software_name, command_groups, executable)
 
     # Build skill name and description
     skill_name = _canonical_skill_name(harness_path, software_name)
@@ -185,7 +211,9 @@ def extract_cli_metadata(harness_path: str) -> SkillMetadata:
         version=version,
         system_package=system_package,
         command_groups=command_groups,
-        examples=examples
+        examples=examples,
+        distribution=distribution,
+        executable=executable,
     )
 
 
@@ -243,6 +271,38 @@ def extract_version_from_setup(setup_path: Path) -> str:
     if match:
         return match.group(1)
     return "1.0.0"
+
+
+def _package_names(setup_path: Path, software_name: str) -> tuple[str, str]:
+    """Read literal setup metadata for the CLI module being documented."""
+    module = f"cli_anything.{software_name}.{software_name}_cli"
+    try:
+        tree = ast.parse(setup_path.read_text(encoding="utf-8"), filename=str(setup_path))
+    except SyntaxError:
+        return "", ""
+    for call in ast.walk(tree):
+        if not isinstance(call, ast.Call):
+            continue
+        func = call.func
+        if not ((isinstance(func, ast.Name) and func.id == "setup")
+                or (isinstance(func, ast.Attribute) and func.attr == "setup")):
+            continue
+        fields = {kw.arg: kw.value for kw in call.keywords}
+        name = fields.get("name")
+        distribution = name.value if isinstance(name, ast.Constant) and isinstance(name.value, str) else ""
+        entries = fields.get("entry_points")
+        if isinstance(entries, ast.Dict):
+            for key, scripts in zip(entries.keys, entries.values):
+                if not (isinstance(key, ast.Constant) and key.value == "console_scripts"
+                        and isinstance(scripts, (ast.List, ast.Tuple))):
+                    continue
+                for item in scripts.elts:
+                    if isinstance(item, ast.Constant) and isinstance(item.value, str):
+                        command, _, target = item.value.partition("=")
+                        if target.partition(":")[0].strip() == module:
+                            return distribution, command.strip()
+        return distribution, ""
+    return "", ""
 
 
 def extract_commands_from_cli(cli_path: Path) -> list[CommandGroup]:
@@ -338,24 +398,25 @@ def extract_commands_from_cli(cli_path: Path) -> list[CommandGroup]:
     return groups
 
 
-def generate_examples(software_name: str, command_groups: list[CommandGroup]) -> list[Example]:
+def generate_examples(software_name: str, command_groups: list[CommandGroup], executable: str = "") -> list[Example]:
     """Generate usage examples based on software type and available commands."""
     examples = []
+    executable = executable or f"cli-anything-{software_name}"
 
     # Basic project creation example
     examples.append(Example(
         title="Create a New Project",
         description=f"Create a new {software_name} project file.",
-        code=f"""cli-anything-{software_name} project new -o myproject.json
+        code=f"""{executable} project new -o myproject.json
 # Or with JSON output for programmatic use
-cli-anything-{software_name} --json project new -o myproject.json"""
+{executable} --json project new -o myproject.json"""
     ))
 
     # REPL usage example
     examples.append(Example(
         title="Interactive REPL Session",
         description="Start an interactive session with undo/redo support.",
-        code=f"""cli-anything-{software_name}
+        code=f"""{executable}
 # Enter commands interactively
 # Use 'help' to see available commands
 # Use 'undo' and 'redo' for history navigation"""
@@ -367,7 +428,7 @@ cli-anything-{software_name} --json project new -o myproject.json"""
             examples.append(Example(
                 title="Export Project",
                 description="Export the project to a final output format.",
-                code=f"""cli-anything-{software_name} --project myproject.json export render output.pdf --overwrite"""
+                code=f"""{executable} --project myproject.json export render output.pdf --overwrite"""
             ))
             break
 
@@ -408,6 +469,8 @@ def generate_skill_md(metadata: SkillMetadata, template_path: Optional[str] = No
         skill_name=metadata.skill_name,
         skill_description=metadata.skill_description,
         software_name=metadata.software_name,
+        distribution=metadata.distribution,
+        executable=metadata.executable,
         skill_intro=metadata.skill_intro,
         version=metadata.version,
         system_package=metadata.system_package,
@@ -438,10 +501,10 @@ def generate_skill_md_simple(metadata: SkillMetadata) -> str:
         "",
         "## Installation",
         "",
-        f"This CLI is installed as part of the cli-anything-{metadata.software_name} package:",
+        f"This CLI is installed as part of the {metadata.distribution} package:",
         "",
         f"```bash",
-        f"pip install cli-anything-{metadata.software_name}",
+        f"pip install {metadata.distribution}",
         f"```",
         "",
         "**Prerequisites:**",
@@ -462,16 +525,16 @@ def generate_skill_md_simple(metadata: SkillMetadata) -> str:
         "",
         "```bash",
         "# Show help",
-        f"cli-anything-{metadata.software_name} --help",
+        f"{metadata.executable} --help",
         "",
         "# Start interactive REPL mode",
-        f"cli-anything-{metadata.software_name}",
+        f"{metadata.executable}",
         "",
         "# Create a new project",
-        f"cli-anything-{metadata.software_name} project new -o project.json",
+        f"{metadata.executable} project new -o project.json",
         "",
         "# Run with JSON output (for agent consumption)",
-        f"cli-anything-{metadata.software_name} --json project info -p project.json",
+        f"{metadata.executable} --json project info -p project.json",
         "```",
         "",
     ])
