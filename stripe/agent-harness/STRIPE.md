@@ -14,13 +14,13 @@ Other harnesses edit files. Undo exists. This one moves money. A wrong refund ca
 2. Live key without `--live` → refuse before any network call.
 3. `refund create`, `subscription cancel` → need `--yes`. In live mode every write needs `--yes`.
 4. POST → `Idempotency-Key`, picked by `decide()` in `core/attempts.py`. It groups audit rows into attempts (one per key + request). An attempt is `pending` or `unknown` (open: Stripe may have done it), `ok`, or `failed` (4xx: nothing happened). One rule for every write, money or not: never send a POST that could repeat an open attempt, unless it replays that attempt's own key while Stripe still keeps it (23h, Stripe keeps keys at least 24h).
-   - Scope: each attempt also records what it changes. A refund's scope is its charge (`charge:ch_…`), other writes use their request. An unresolved refund of a charge blocks any other refund of that charge, even with another `--amount` or `--reason`, until `audit resolve`.
+   - Scope: each attempt also records what it changes. A refund's scope is its charge (`charge:ch_…`), other writes use their request. An unresolved refund of a charge blocks any other refund of that charge, even with another `--amount` or `--reason`, until `audit resolve`. A row from before request ids (key `row-N`) doesn't name its object: an open one blocks every write to its endpoint until resolved. `audit resolve` writes the key it settles, so it closes `row-N` attempts too.
    - No open attempt → new random key. A new command after a success is a new write.
    - One open attempt under 23h → reuse its key. Stripe replays it, even after UTC midnight.
    - Open attempt over 23h, or two open attempts, or an open key also used for another request → refused until you check Stripe and run `audit resolve --key K --outcome ok|failed`.
    - `refund create --idempotency-key K`: sent as is, never swapped. Refused if K was used for a different request, if another key of the same refund is open, or if K was first used over 23h ago and didn't fail.
    - Decide and send run under one file lock for every write, so two runs of the same write can't both pick a new key.
-   - `tests/test_attempts.py` runs every combination of earlier attempts (state, age, same request / same charge with other params / other charge, key) × key choice (over 7800 cases) and checks these rules hold.
+   - `tests/test_attempts.py` runs every combination of earlier attempts (state, age, same request / same charge with other params / legacy row / other charge, key) × key choice (over 14000 cases) and checks these rules hold.
 5. Before any write (POST or DELETE), a `pending` row goes into `~/.cli-anything-stripe/audit.jsonl`. Log not writable → error, nothing sent. After the call, one more row: `ok`, `failed` (4xx) or `unknown` (network error, 5xx). Every row has an `audit_key` (the idempotency key for POST, a local id for DELETE, which Stripe sends no key for). `audit resolve --key` takes either.
 
 Refunds add a cap check (`core/guard.py: check_refund`):

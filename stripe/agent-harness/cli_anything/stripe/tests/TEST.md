@@ -5,7 +5,7 @@
 | File | Count | Needs |
 |---|---|---|
 | `test_core.py` | 81 | nothing. Fake HTTP session, fake client, Click `CliRunner` |
-| `test_attempts.py` | 10 | nothing. Pure functions. One test runs every combination of earlier attempts × key choice (over 7800 cases) |
+| `test_attempts.py` | 10 | nothing. Pure functions. One test runs every combination of earlier attempts × key choice (over 14000 cases) |
 | `test_full_e2e.py` `TestCLISubprocess` | 5 | installed `cli-anything-stripe` (falls back to `python -m`) |
 | `test_full_e2e.py` `TestStripeTestMode` | 4 | `STRIPE_API_KEY=sk_test_...`. Skipped without it. Live keys never used |
 
@@ -16,7 +16,7 @@
 - `core/client.py`: bracket encoding (nested dict, list, bool, None), auth + idempotency headers, GET query vs POST body, error mapping (status, code, message), network failure → `StripeError` status 0, paging via `starting_after`, `--limit` stops early, missing key message.
 - `core/guard.py`: key prefix to mode, `pk_` refused, live key without `--live` refused, test key with `--live` refused, live refund without caps refused, per-refund and daily caps, config load + lowercase currencies, audit log append/read/daily sum (live only, ok only), cap sum delegated to the attempt model.
 - `core/reports.py`: interval normalization, status filter (active + past_due only), per-currency grouping, one-time items skipped, churn window + rate, empty churn.
-- `stripe_cli.py`: JSON errors, live block before network, dry run sends nothing (with and without key), audit entry on write, live write needs `--yes`, price amount conversion, payment link body, refund needs `--yes`, refund dry run shows amount, refund over cap blocked before POST, refund needs exactly one source, refund headroom uses the captured amount, a refund with another amount or reason refused while a refund of the same charge is unresolved, `--idempotency-key` override reaches the POST, refused for another request or once first used over 23h ago (even after a success), or while another key of the same refund is open, every write decides + sends under one lock, subscription cancel now (DELETE, no idempotency key, timed-out DELETE settled via `audit_key`) vs at period end, list output, MRR and churn reports, status balance formatting, audit list.
+- `stripe_cli.py`: JSON errors, live block before network, dry run sends nothing (with and without key), audit entry on write, live write needs `--yes`, price amount conversion, payment link body, refund needs `--yes`, refund dry run shows amount, refund over cap blocked before POST, refund needs exactly one source, refund headroom uses the captured amount, a legacy open refund row blocks refunds until `audit resolve --key row-N`, a refund with another amount or reason refused while a refund of the same charge is unresolved, `--idempotency-key` override reaches the POST, refused for another request or once first used over 23h ago (even after a success), or while another key of the same refund is open, every write decides + sends under one lock, subscription cancel now (DELETE, no idempotency key, timed-out DELETE settled via `audit_key`) vs at period end, list output, MRR and churn reports, status balance formatting, audit list.
 
 ### E2E scenarios
 
