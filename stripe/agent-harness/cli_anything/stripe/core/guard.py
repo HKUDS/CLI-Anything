@@ -66,6 +66,8 @@ class GuardConfig:
         if not path.is_file():
             return cls({}, {})
         raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError(f"{path} must be a JSON object, got {type(raw).__name__}.")
 
         def norm(d):
             return {str(k).lower(): int(v) for k, v in (d or {}).items()}
@@ -115,6 +117,8 @@ class AuditLog:
         if not self.path.is_file():
             return []
         rows = [json.loads(line) for line in self.path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        if not all(isinstance(r, dict) for r in rows):
+            raise ValueError(f"{self.path} has a line that is not a JSON object. Fix or move the file.")
         return rows[-limit:] if limit else rows
 
     def attempts(self) -> list:

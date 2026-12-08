@@ -827,3 +827,15 @@ def test_keyless_open_row_blocks_until_resolved_as_row_n(fake, home):
     assert run("audit", "resolve", "--key", "row-0", "--outcome", "failed").exit_code == 0
     fake.queue({"id": "prod_1"})
     assert run("product", "create", "--name", "Pro", "--yes").exit_code == 0
+
+
+@pytest.mark.parametrize("text", ["null", "[]", "3", '"x"'])
+def test_non_object_config_and_audit_are_value_errors(tmp_path, text):
+    from cli_anything.stripe.core.guard import AuditLog, GuardConfig
+
+    (tmp_path / "config.json").write_text(text)
+    with pytest.raises(ValueError, match="JSON object"):
+        GuardConfig.load(tmp_path / "config.json")
+    (tmp_path / "audit.jsonl").write_text('{"action": "x"}\n' + text + "\n")
+    with pytest.raises(ValueError, match="JSON object"):
+        AuditLog(tmp_path / "audit.jsonl").attempts()
