@@ -164,10 +164,14 @@ def product_list(st, limit, q):
     client, *_ = _ctx(st)
     rows = pages(client, """query($first: Int!, $after: String, $q: String) {
       products(first: $first, after: $after, query: $q, sortKey: ID) {
-        nodes { id title status variants(first: 50) { nodes { id title sku price } } }
+        nodes { id title status variantsCount { count }
+                variants(first: 100) { nodes { id title sku price } pageInfo { hasNextPage } } }
         pageInfo { hasNextPage endCursor } } }""", "products", limit, {"q": q})
     data = [{"id": p["id"], "title": p["title"], "status": p["status"],
-             "variants": (p.get("variants") or {}).get("nodes", [])} for p in rows]
+             "variants": (p.get("variants") or {}).get("nodes", []),
+             "variants_count": (p.get("variantsCount") or {}).get("count"),
+             "variants_truncated": bool(((p.get("variants") or {}).get("pageInfo") or {}).get("hasNextPage"))}
+            for p in rows]
     _out(st, {"data": data, "count": len(data)})
 
 
@@ -195,15 +199,25 @@ def order_list(st, limit, q):
     _out(st, {"data": rows, "count": len(rows)})
 
 
+# transactions is a plain list, not a connection: no pageInfo. A full page
+# means there may be more, and the refund planner can't vouch for what is left.
+TX_LIMIT = 250
+
+
 def _order(client, order_id: str) -> dict:
+    """The order, plus "truncated": nested lists Shopify cut short."""
     o = client.query(f"""query($id: ID!) {{ order(id: $id) {{ {ORDER_FIELDS}
-      lineItems(first: 100) {{ nodes {{ id title quantity sku }} }}
-      fulfillmentOrders(first: 20) {{ nodes {{ id status }} }}
-      transactions(first: 50) {{ id kind status gateway parentTransaction {{ id }} amountSet {{ {MONEY} }} }}
+      lineItems(first: 250) {{ nodes {{ id title quantity sku }} pageInfo {{ hasNextPage }} }}
+      fulfillmentOrders(first: 100) {{ nodes {{ id status }} pageInfo {{ hasNextPage }} }}
+      transactions(first: {TX_LIMIT}) {{ id kind status gateway parentTransaction {{ id }} amountSet {{ {MONEY} }} }}
     }} }}""", {"id": gid("Order", order_id)})["order"]
     if o is None:
         raise ValueError(f"No order {order_id}.")
-    return o
+    cut = [k for k in ("lineItems", "fulfillmentOrders")
+           if ((o.get(k) or {}).get("pageInfo") or {}).get("hasNextPage")]
+    if len(o.get("transactions") or []) >= TX_LIMIT:
+        cut.append("transactions")
+    return {**o, "truncated": cut}
 
 
 @order.command("get")
@@ -229,6 +243,9 @@ def order_fulfill(st, order_id, tracking_number, tracking_company, tracking_url,
     """Fulfill every open fulfillment order of ORDER_ID. Needs --yes."""
     client, store, mode, cfg = _ctx(st)
     o = _order(client, order_id)
+    if "fulfillmentOrders" in o["truncated"]:
+        raise ValueError(f"Order {o.get('name')} has more fulfillment orders than one read returns. "
+                         "Fulfill it in Shopify admin: a partial fulfill would report ok with some left open.")
     fos = [f["id"] for f in (o.get("fulfillmentOrders") or {}).get("nodes", [])
            if f.get("status") in ("OPEN", "IN_PROGRESS")]
     if not fos:

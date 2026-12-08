@@ -50,12 +50,13 @@ def tx(id_, kind, amount, status="SUCCESS", parent=None, gateway="bogus"):
             "parentTransaction": {"id": f"gid://shopify/OrderTransaction/{parent}"} if parent else None}
 
 
-def order(txs, fos=(("1", "OPEN"),)):
+def order(txs, fos=(("1", "OPEN"),), more_lines=False, more_fos=False):
     return {"order": {"id": "gid://shopify/Order/1001", "name": "#1001", "test": True,
                       "currentTotalPriceSet": money("50.00"), "totalRefundedSet": money("0.00"),
-                      "lineItems": {"nodes": []},
+                      "lineItems": {"nodes": [], "pageInfo": {"hasNextPage": more_lines}},
                       "fulfillmentOrders": {"nodes": [{"id": f"gid://shopify/FulfillmentOrder/{i}", "status": s}
-                                                      for i, s in fos]},
+                                                      for i, s in fos],
+                                            "pageInfo": {"hasNextPage": more_fos}},
                       "transactions": txs}}
 
 
@@ -345,3 +346,45 @@ def test_non_object_config_and_audit_refused(tmp_path, text):
     (tmp_path / "audit.jsonl").write_text('{"key": "k"}\n' + text + "\n")
     with pytest.raises(sg.GuardError, match="line 2 is unreadable"):
         sg.Audit(tmp_path / "audit.jsonl").rows()
+
+
+
+# ── truncated nested lists (Codex #823) ──────────────────────────────
+
+
+def test_order_get_reports_truncated_lists(sess, home):
+    cfg(home)
+    sess.replies.append(ok(order([tx(1, "SALE", "50.00")], more_lines=True)))
+    out = json.loads(run("order", "get", "1001").output)
+    assert out["truncated"] == ["lineItems"]
+    sess.replies.append(ok(order([tx(1, "SALE", "50.00")])))
+    assert json.loads(run("order", "get", "1001").output)["truncated"] == []
+
+
+def test_refund_refused_when_transactions_may_be_cut(sess, home):
+    cfg(home)
+    many = [tx(i, "SALE", "1.00") for i in range(cli_mod.TX_LIMIT)]
+    sess.replies.append(ok(order(many)))
+    r = run("refund", "create", "1001", "--amount", "1", "--dry-run")
+    assert r.exit_code == 1 and "more transactions" in json.loads(r.output)["error"] and len(sess.calls) == 1
+    assert f"transactions(first: {cli_mod.TX_LIMIT})" in sess.calls[0]["body"]["query"]
+
+
+def test_fulfill_refused_when_fulfillment_orders_cut(sess, home):
+    cfg(home)
+    sess.replies.append(ok(order([], more_fos=True)))
+    r = run("order", "fulfill", "1001", "--yes")
+    assert r.exit_code == 1 and "more fulfillment orders" in json.loads(r.output)["error"]
+    assert len(sess.calls) == 1 and not audit_rows(home)
+
+
+def test_product_list_flags_truncated_variants(sess, home):
+    cfg(home)
+    sess.replies.append(ok({"products": {"nodes": [
+        {"id": "p1", "title": "Big", "status": "ACTIVE", "variantsCount": {"count": 180},
+         "variants": {"nodes": [{"id": "v1"}], "pageInfo": {"hasNextPage": True}}},
+        {"id": "p2", "title": "Small", "status": "ACTIVE", "variantsCount": {"count": 1},
+         "variants": {"nodes": [{"id": "v2"}], "pageInfo": {"hasNextPage": False}}}],
+        "pageInfo": {"hasNextPage": False}}}))
+    out = json.loads(run("product", "list").output)["data"]
+    assert [(p["variants_truncated"], p["variants_count"]) for p in out] == [(True, 180), (False, 1)]

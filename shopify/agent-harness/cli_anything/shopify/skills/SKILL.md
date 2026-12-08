@@ -26,6 +26,7 @@ export SHOPIFY_ACCESS_TOKEN=shpat_...
 - Error says `audit resolve --key K` → ask the user to check the order in Shopify admin. Resolve only with their answer.
 - Refund succeeded → don't re-run. A re-run refunds again.
 - `retryable: true` on a read → wait, retry once.
+- `order get` `truncated` not empty, or a product with `variants_truncated: true` → the list is cut. Say so; don't treat it as all of them.
 
 ## Commands
 

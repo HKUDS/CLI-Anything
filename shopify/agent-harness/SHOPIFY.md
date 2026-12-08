@@ -37,6 +37,15 @@ Scopes: `read_products`, `read_orders`, `write_orders`, `write_draft_orders`, `w
 
 Shopify refunds against a parent payment (successful `SALE` or `CAPTURE`). Left on a parent = its amount - successful `REFUND`s that point at it. First parent with enough left is used. More than any single parent has → refused (split it, each part is its own guarded refund). A refund without a parent, a missing amount, a second currency → refused: can't tell what is left. Money only, no restock, no line items.
 
+## Nested lists
+
+Shopify returns nested lists one page at a time. The CLI never reads a cut list as whole:
+
+- `transactions` (plain list, max 250 read): a full read → refund refused, can't vouch for what is left.
+- `fulfillmentOrders` (100 per read): more → `order fulfill` refused, a partial fulfill would report ok with some left open.
+- `lineItems` (250): more → `order get` lists `lineItems` in `truncated`.
+- `variants` (100 per product): more → `variants_truncated: true` and `variants_count` on that product.
+
 ## Threat model
 
 Protects one person or agent running the CLI against: a live store by accident, refunding more than intended or more than paid, a retry that refunds twice, a loop that refunds too much in a day, a token leak.

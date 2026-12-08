@@ -34,6 +34,9 @@ def plan(order: dict, amount: Decimal) -> dict:
     txs = order.get("transactions")
     if not isinstance(txs, list):
         raise ShopifyError("order has no transactions list")
+    if "transactions" in (order.get("truncated") or []):
+        raise ShopifyError("Order has more transactions than one read returns: can't tell what is left "
+                           "to refund. Refund it in Shopify admin.")
     left: dict = {}
     info: dict = {}
     for t in txs:

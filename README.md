@@ -1158,7 +1158,7 @@ Each application received complete, production-ready CLI interfaces — not demo
 <td>Store: products, orders, fulfillment, refunds, buyer checkout links. Test store by default, live needs --live, refund caps, idempotent refunds, audit log</td>
 <td><code>cli-anything-shopify</code></td>
 <td>Shopify Admin GraphQL API</td>
-<td align="center">✅ 45</td>
+<td align="center">✅ 49</td>
 </tr>
 <tr>
 <td align="center"><strong>📖 <a href="calibre/agent-harness/">Calibre</a></strong></td>
