@@ -80,6 +80,8 @@ class Config:
         if not path.is_file():
             return cls()
         raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError(f"{path} must be a JSON object, got {type(raw).__name__}.")
         sources = raw.get("sources", DEFAULT_SOURCES)
         bad = [s for s in sources if s not in KNOWN_SOURCES]
         if bad:

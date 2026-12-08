@@ -977,3 +977,10 @@ def test_project_report_unassigned_always_present():
     r = project_report([P("aws", "spend", "5", "s @web", "web")], "USD", {}, {})
     assert r["projects"][UNASSIGNED] == {"revenue_base": "0.00", "spend_base": "0.00", "net_base": "0.00",
                                          "lines": 0}
+
+
+@pytest.mark.parametrize("text", ["null", "[]", "3", '"x"'])
+def test_non_object_config_is_value_error(tmp_path, text):
+    (tmp_path / "config.json").write_text(text)
+    with pytest.raises(ValueError, match="JSON object"):
+        Config.load(tmp_path / "config.json")
