@@ -2,9 +2,13 @@ import json
 import os
 import tempfile
 
+import pytest
+from click.testing import CliRunner
+
 from cli_anything.mermaid.core import export as export_mod
 from cli_anything.mermaid.core import project as project_mod
 from cli_anything.mermaid.core.session import Session, default_state
+from cli_anything.mermaid.mermaid_cli import cli
 from cli_anything.mermaid.utils import mermaid_backend
 
 
@@ -53,3 +57,34 @@ def test_share_payload():
     result = export_mod.share(session, mode="edit")
     assert result["mode"] == "edit"
     assert result["url"].startswith("https://mermaid.live/edit#")
+
+
+@pytest.mark.parametrize("args", [
+    ["diagram", "show"],
+    ["diagram", "set", "--text", "graph TD"],
+    ["export", "share"],
+    ["export", "render", "out.svg"],
+    ["project", "info"],
+    ["project", "save"],
+])
+def test_no_project_open_is_clean_error(args):
+    result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "Error: No project is open" in result.output
+
+    result = CliRunner().invoke(cli, ["--json"] + args)
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert json.loads(result.output)["error"] == "No project is open"
+
+
+@pytest.mark.parametrize("args", [
+    ["project", "open", "/nope/missing.mmd"],
+    ["--project", "/nope/missing.mmd", "diagram", "show"],
+])
+def test_missing_project_file_is_clean_error(args):
+    result = CliRunner().invoke(cli, ["--json"] + args)
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert json.loads(result.output)["type"] == "file_not_found"
