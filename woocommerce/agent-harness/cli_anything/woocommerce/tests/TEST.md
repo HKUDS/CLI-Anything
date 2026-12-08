@@ -20,4 +20,52 @@ Checked by breaking rules on purpose (over-left check off, status check off, ref
 ## Part 2: results
 
 ```
+cli_anything/woocommerce/tests/test_core.py::test_refund_plan_left_after_earlier_refunds PASSED
+cli_anything/woocommerce/tests/test_core.py::test_refund_plan_refuses_unreadable_or_wrong_state[o0] PASSED
+cli_anything/woocommerce/tests/test_core.py::test_refund_plan_refuses_unreadable_or_wrong_state[o1] PASSED
+cli_anything/woocommerce/tests/test_core.py::test_refund_plan_refuses_unreadable_or_wrong_state[o2] PASSED
+cli_anything/woocommerce/tests/test_core.py::test_refund_plan_refuses_unreadable_or_wrong_state[o3] PASSED
+cli_anything/woocommerce/tests/test_core.py::test_refund_plan_refuses_unreadable_or_wrong_state[o4] PASSED
+cli_anything/woocommerce/tests/test_core.py::test_refund_plan_refuses_unreadable_or_wrong_state[o5] PASSED
+cli_anything/woocommerce/tests/test_core.py::test_refund_plan_refuses_unreadable_or_wrong_state[None] PASSED
+cli_anything/woocommerce/tests/test_core.py::test_list_all_pages_and_auth PASSED
+cli_anything/woocommerce/tests/test_core.py::test_list_all_keeps_per_page_across_pages PASSED
+cli_anything/woocommerce/tests/test_core.py::test_write_outcomes[reply0-failed] PASSED
+cli_anything/woocommerce/tests/test_core.py::test_write_outcomes[reply1-unknown] PASSED
+cli_anything/woocommerce/tests/test_core.py::test_write_outcomes[reply2-unknown] PASSED
+cli_anything/woocommerce/tests/test_core.py::test_write_outcomes[reply3-unknown] PASSED
+cli_anything/woocommerce/tests/test_core.py::test_write_outcomes[reply4-failed] PASSED
+cli_anything/woocommerce/tests/test_core.py::test_read_error_never_shows_keys PASSED
+cli_anything/woocommerce/tests/test_core.py::test_store_url_must_be_https[http://shop.example.com] PASSED
+cli_anything/woocommerce/tests/test_core.py::test_store_url_must_be_https[shop.example.com] PASSED
+cli_anything/woocommerce/tests/test_core.py::test_store_url_must_be_https[https://u:p@shop.example.com] PASSED
+cli_anything/woocommerce/tests/test_core.py::test_store_url_must_be_https[https://shop.example.com?consumer_key=x] PASSED
+cli_anything/woocommerce/tests/test_core.py::test_store_url_must_be_https[] PASSED
+cli_anything/woocommerce/tests/test_core.py::test_live_store_needs_live PASSED
+cli_anything/woocommerce/tests/test_core.py::test_status PASSED
+cli_anything/woocommerce/tests/test_core.py::test_refund_gateway_by_default_no_restock PASSED
+cli_anything/woocommerce/tests/test_core.py::test_refund_manual PASSED
+cli_anything/woocommerce/tests/test_core.py::test_refund_dry_run_and_yes PASSED
+cli_anything/woocommerce/tests/test_core.py::test_refund_5xx_blocks_until_resolved PASSED
+cli_anything/woocommerce/tests/test_core.py::test_refund_over_left_refused_before_write PASSED
+cli_anything/woocommerce/tests/test_core.py::test_live_refund_needs_caps PASSED
+cli_anything/woocommerce/tests/test_core.py::test_order_complete PASSED
+cli_anything/woocommerce/tests/test_core.py::test_customer_note_needs_yes_private_note_does_not PASSED
+cli_anything/woocommerce/tests/test_core.py::test_checkout_link PASSED
+cli_anything/woocommerce/tests/test_core.py::test_checkout_link_without_payment_url_warns PASSED
+cli_anything/woocommerce/tests/test_core.py::test_bad_ids_refused PASSED
+cli_anything/woocommerce/tests/test_core.py::test_non_object_config_and_audit_refused[null] PASSED
+cli_anything/woocommerce/tests/test_core.py::test_non_object_config_and_audit_refused[[]] PASSED
+cli_anything/woocommerce/tests/test_core.py::test_non_object_config_and_audit_refused[3] PASSED
+cli_anything/woocommerce/tests/test_core.py::test_non_object_config_and_audit_refused["x"] PASSED
+cli_anything/woocommerce/tests/test_core.py::test_audit_row_with_bad_amount_refused["abc"] PASSED
+cli_anything/woocommerce/tests/test_core.py::test_audit_row_with_bad_amount_refused["NaN"] PASSED
+cli_anything/woocommerce/tests/test_core.py::test_audit_row_with_bad_amount_refused[{"x": 1}] PASSED
+cli_anything/woocommerce/tests/test_full_e2e.py::TestCLISubprocess::test_help_lists_groups PASSED
+cli_anything/woocommerce/tests/test_full_e2e.py::TestCLISubprocess::test_live_store_refused_before_network PASSED
+cli_anything/woocommerce/tests/test_full_e2e.py::TestCLISubprocess::test_bad_amount_refused_before_network PASSED
+cli_anything/woocommerce/tests/test_full_e2e.py::TestCLISubprocess::test_audit_list_empty PASSED
+cli_anything/woocommerce/tests/test_full_e2e.py::TestLive::test_status SKIPPED
+cli_anything/woocommerce/tests/test_full_e2e.py::TestLive::test_order_list SKIPPED
+======================== 45 passed, 2 skipped in 0.5s =========================
 ```
