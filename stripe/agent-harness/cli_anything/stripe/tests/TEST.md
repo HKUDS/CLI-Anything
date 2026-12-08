@@ -117,6 +117,10 @@ cli_anything/stripe/tests/test_core.py::test_retry_after_timeout_refused_until_r
 cli_anything/stripe/tests/test_core.py::test_open_product_create_blocks_refund_and_delete PASSED
 cli_anything/stripe/tests/test_core.py::test_open_test_attempt_does_not_block_live PASSED
 cli_anything/stripe/tests/test_core.py::test_keyless_open_row_blocks_until_resolved_as_row_n PASSED
+cli_anything/stripe/tests/test_core.py::test_non_object_config_and_audit_are_value_errors[null] PASSED
+cli_anything/stripe/tests/test_core.py::test_non_object_config_and_audit_are_value_errors[[]] PASSED
+cli_anything/stripe/tests/test_core.py::test_non_object_config_and_audit_are_value_errors[3] PASSED
+cli_anything/stripe/tests/test_core.py::test_non_object_config_and_audit_are_value_errors["x"] PASSED
 cli_anything/stripe/tests/test_full_e2e.py::TestCLISubprocess::test_help PASSED
 cli_anything/stripe/tests/test_full_e2e.py::TestCLISubprocess::test_dry_run_without_key PASSED
 cli_anything/stripe/tests/test_full_e2e.py::TestCLISubprocess::test_missing_key_error_is_json PASSED
@@ -126,7 +130,7 @@ cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_status SKIP
 cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_sell_flow SKIPPED
 cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_report_mrr SKIPPED
 cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_refund_unknown_payment_intent_fails_cleanly SKIPPED
-======================== 92 passed, 4 skipped in 0.5s =========================
+======================== 96 passed, 4 skipped in 0.5s =========================
 ```
 
 Test-mode run: `STRIPE_API_KEY=sk_test_... python3 -m pytest cli_anything/stripe/tests/test_full_e2e.py -v -s`. Results go here once run with a test key.
