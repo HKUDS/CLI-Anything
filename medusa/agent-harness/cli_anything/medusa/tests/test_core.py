@@ -17,9 +17,10 @@ KEY = "sk_SECRET123"
 
 
 class FakeResp:
-    def __init__(self, status, body):
+    def __init__(self, status, body, headers=None):
         self.status_code = status
         self._text = body if isinstance(body, str) else json.dumps(body)
+        self.headers = headers or {}
 
     def json(self, **kw):
         return json.loads(self._text, **kw)
@@ -29,8 +30,9 @@ class FakeSession:
     def __init__(self):
         self.replies, self.calls = [], []
 
-    def request(self, method, url, params=None, json=None, timeout=None, headers=None):
-        self.calls.append({"method": method, "url": url, "params": params, "body": json, "headers": headers})
+    def request(self, method, url, params=None, json=None, timeout=None, headers=None, allow_redirects=True):
+        self.calls.append({"method": method, "url": url, "params": params, "body": json, "headers": headers,
+                           "allow_redirects": allow_redirects})
         r = self.replies.pop(0)
         if isinstance(r, Exception):
             raise r
@@ -42,8 +44,9 @@ def ok(body):
 
 
 def pay(id_, captured, refunded=0, cur="usd"):
-    return {"id": id_, "amount": captured, "captured_amount": captured, "refunded_amount": refunded,
-            "currency_code": cur}
+    return {"id": id_, "amount": captured, "currency_code": cur,
+            "captures": [{"id": f"capt_{id_}", "amount": captured}] if captured else [],
+            "refunds": [{"id": f"ref_{id_}", "amount": refunded}] if refunded else []}
 
 
 def order(payments=(), total=50):
@@ -65,7 +68,8 @@ def test_refund_plan():
 
 @pytest.mark.parametrize("o", [
     {**order()["order"], "payment_collections": None},
-    order([{**pay("pay_1", 30), "captured_amount": None}])["order"],
+    order([{**pay("pay_1", 30), "captures": None}])["order"],
+    order([{**pay("pay_1", 30), "refunds": [{"id": "ref_1", "amount": None}]}])["order"],
     order([pay("pay_1", 30, cur="eur")])["order"],
     {**order()["order"], "currency_code": None},
     None,
@@ -73,6 +77,14 @@ def test_refund_plan():
 def test_refund_plan_refuses_unreadable(o):
     with pytest.raises(MedusaError):
         refunds.plan(o, Decimal("1"))
+
+
+def test_left_sums_every_capture_and_refund():
+    p = {**pay("pay_1", 0), "captures": [{"amount": 30}, {"amount": 20}],
+         "refunds": [{"amount": 15}, {"amount": 5.5}]}
+    assert refunds.plan(order([p])["order"], Decimal("29.5"))["left_on_payment"] == "29.5"
+    with pytest.raises(MedusaError, match="most: 29.5"):
+        refunds.plan(order([p])["order"], Decimal("29.6"))
 
 
 def test_uncaptured_payment_has_nothing_to_refund():
@@ -94,13 +106,15 @@ def test_auth_header_and_paging():
 
 @pytest.mark.parametrize("reply,state", [(FakeResp(409, {"type": "not_allowed", "message": "state"}), "failed"),
                                          (FakeResp(500, {"message": "x"}), "unknown"),
-                                         (FakeResp(200, "nope"), "unknown"), (OSError("x"), "unknown")])
+                                         (FakeResp(200, "nope"), "unknown"), (OSError("x"), "unknown"),
+                                         (FakeResp(308, "", {"Location": "https://api.example.com/admin"}), "failed")])
 def test_write_outcomes(reply, state):
     s = FakeSession()
     s.replies.append(reply)
     with pytest.raises(sg.Outcome) as e:
         MedusaClient(URL, KEY, session=s).write("/payments/pay_1/refund", {})
     assert e.value.state == state
+    assert s.calls[0]["allow_redirects"] is False
 
 
 # ── CLI ──────────────────────────────────────────────────────────────
@@ -151,12 +165,13 @@ def test_live_needs_live(sess, home):
 
 def test_refund_body_has_idempotency_key_and_number(sess, home):
     cfg(home)
-    sess.replies += [ok(order([pay("pay_1", 50)])), ok({"payment": {"id": "pay_1", "refunded_amount": 10.5}})]
+    sess.replies += [ok(order([pay("pay_1", 50)])), ok({"payment": {"id": "pay_1"}})]
     out = json.loads(run("refund", "create", "order_1", "--amount", "10.50", "--note", "late", "--yes").output)
     call = sess.calls[1]
     assert call["url"] == f"{URL}/admin/payments/pay_1/refund"
     assert call["body"] == {"amount": 10.5, "note": "late", "idempotency_key": out["key"]}
-    assert "payment_collections.payments" in sess.calls[0]["params"]["fields"]
+    fields = sess.calls[0]["params"]["fields"]
+    assert "*payment_collections.payments.captures" in fields and "*payment_collections.payments.refunds" in fields
     assert [r["outcome"] for r in rows(home)] == ["pending", "ok"]
 
 
@@ -235,4 +250,11 @@ def test_non_object_config_and_audit_refused(tmp_path, text):
         sg.Config.load(tmp_path / "config.json")
     (tmp_path / "audit.jsonl").write_text('{"key": "k"}\n' + text + "\n")
     with pytest.raises(sg.GuardError, match="line 2 is unreadable"):
+        sg.Audit(tmp_path / "audit.jsonl").rows()
+
+
+@pytest.mark.parametrize("amount", ['"abc"', '"NaN"', '{"x": 1}'])
+def test_audit_row_with_bad_amount_refused(tmp_path, amount):
+    (tmp_path / "audit.jsonl").write_text('{"key": "k", "amount": ' + amount + '}\n')
+    with pytest.raises(sg.GuardError, match="line 1 is unreadable"):
         sg.Audit(tmp_path / "audit.jsonl").rows()

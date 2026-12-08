@@ -172,7 +172,9 @@ def product_list(st, limit, q):
 # ── orders ───────────────────────────────────────────────────────────
 
 ORDER_LIST_FIELDS = "id,display_id,status,payment_status,fulfillment_status,currency_code,total,created_at"
-ORDER_FIELDS = ORDER_LIST_FIELDS + ",*items,*payment_collections,*payment_collections.payments,*fulfillments"
+ORDER_FIELDS = ORDER_LIST_FIELDS + (",*items,*payment_collections,*payment_collections.payments,"
+                                    "*payment_collections.payments.captures,"
+                                    "*payment_collections.payments.refunds,*fulfillments")
 
 
 @cli.group()
@@ -269,9 +271,7 @@ def refund_create(st, order_id, amount, note, reason_id, dry_run, yes):
     def thunk(key):
         r = client.write(f"/payments/{p['payment_id']}/refund",
                          {"amount": _number(amount), **extra, "idempotency_key": key})
-        pay = r.get("payment") or {}
-        return {"id": pay.get("id"), "amount": p["amount"], "currency": p["currency"],
-                "refunded_amount": pay.get("refunded_amount")}
+        return {"id": (r.get("payment") or {}).get("id"), "amount": p["amount"], "currency": p["currency"]}
 
     _write(st, mode, cfg, "refund.create", {"store": store, **p}, thunk, dry_run=dry_run, yes=yes,
            needs_yes=True, refund=(amount, p["currency"]))

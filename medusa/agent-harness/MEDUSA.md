@@ -32,9 +32,9 @@ No checkout link: Medusa has no hosted checkout page. Buyers pay through your ow
 
 ## Refunds (`core/refunds.py`)
 
-Order fetched with `payment_collections.payments`. Left on a payment = `captured_amount` - `refunded_amount`. First payment with enough left is used. More than any single payment has → refused. Payment in another currency, missing amounts → refused. Money only: no return, no restock.
+Order fetched with `payment_collections.payments` plus their `captures` and `refunds`. Left on a payment = sum of capture amounts - sum of refund amounts, the same sum Medusa's refund workflow checks (a payment has no `captured_amount` field). First payment with enough left is used. More than any single payment has → refused. Payment in another currency, missing amounts → refused. Money only: no return, no restock.
 
-Units: Medusa v2 stores prices in major units ($10.00 = `10`, [v1 to v2 guide](https://docs.medusajs.com/learn/introduction/from-v1-to-v2)). The refund route doesn't say; the harness assumes the same and sends `--amount` as a JSON number in major units. Check on a test backend first: dry run, refund `1`, see `refunded_amount`.
+Units: Medusa v2 stores prices in major units ($10.00 = `10`, [v1 to v2 guide](https://docs.medusajs.com/learn/introduction/from-v1-to-v2)). The refund route doesn't say; the harness assumes the same and sends `--amount` as a JSON number in major units. Check on a test backend first: dry run, refund `1`, then `order get` and look at the new refund's amount.
 
 ## Threat model
 
@@ -45,6 +45,8 @@ Assumes one `CLI_ANYTHING_MEDUSA_HOME` per backend and the audit log only writte
 ## Errors
 
 `{"error", "type", "code", "retryable"}`, exit 1. `GuardError` = safety rule. `retryable: true` only on reads.
+
+A write that gets a redirect (3xx) is not followed: `requests` would resend a POST as a GET. Recorded as failed, code `redirect`. Set `MEDUSA_URL` to the address in the error.
 
 ## Layout
 

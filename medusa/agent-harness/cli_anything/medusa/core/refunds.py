@@ -1,8 +1,9 @@
 """Which Medusa payment a refund goes to, and how much is left on it.
 
-left = captured_amount - refunded_amount, per payment in the order's payment
-collections, in the server's own units. One refund = one payment. An amount
-no single payment covers is refused.
+left = sum(captures.amount) - sum(refunds.amount), per payment in the order's
+payment collections, in the server's own units. Same sum Medusa's refund
+workflow checks: a payment has no captured_amount field. One refund = one
+payment. An amount no single payment covers is refused.
 """
 
 from __future__ import annotations
@@ -24,6 +25,14 @@ def _dec(v, what: str) -> Decimal:
     return d
 
 
+def _sum(p: dict, kind: str) -> Decimal:
+    rows = p.get(kind)
+    if not isinstance(rows, list):
+        raise MedusaError(f"payment {p.get('id')} has no {kind} list (fields not expanded?)")
+    return sum((_dec(r.get("amount") if isinstance(r, dict) else None, f"payment {p.get('id')} {kind[:-1]} amount")
+                for r in rows), Decimal(0))
+
+
 def plan(order: dict, amount: Decimal) -> dict:
     if not isinstance(order, dict) or "id" not in order:
         raise MedusaError("Order not found.")
@@ -38,8 +47,7 @@ def plan(order: dict, amount: Decimal) -> dict:
         for p in pc.get("payments") or []:
             if str(p.get("currency_code", cur)).lower() != cur.lower():
                 raise MedusaError(f"payment {p.get('id')} in {p.get('currency_code')}, order in {cur}.")
-            left[p["id"]] = (_dec(p.get("captured_amount"), f"payment {p.get('id')} captured_amount")
-                             - _dec(p.get("refunded_amount") or 0, f"payment {p.get('id')} refunded_amount"))
+            left[p["id"]] = _sum(p, "captures") - _sum(p, "refunds")
     pick = next((k for k, v in left.items() if v >= amount), None)
     if pick is None:
         best = max(left.values(), default=Decimal(0))
