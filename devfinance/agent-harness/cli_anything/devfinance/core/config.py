@@ -6,6 +6,7 @@
   "cash": {"amount": "12000", "currency": "USD"},
   "sources": ["stripe", "hetzner", "porkbun"],  # add aws, openai, github, vercel to read them
   "github": {"org": "my-org"},                  # or {"user": "me"}, needed by the github source
+  "stripe_live": true,                          # STRIPE_API_KEY is live: pass --live to its read
   "projects": {                                 # optional, see core/projects.py
     "myapp": {"stripe": ["product:prod_123"], "porkbun": ["domain:myapp.com"], "hetzner": ["server:42"]}
   }
@@ -67,6 +68,13 @@ def _github(raw) -> dict:
     return dict(raw)
 
 
+def _flag(raw: dict, name: str) -> bool:
+    v = raw.get(name, False)
+    if not isinstance(v, bool):
+        raise ValueError(f"{name} must be true or false, got {v!r}")
+    return v
+
+
 @dataclass(frozen=True)
 class Config:
     base_currency: str = "USD"
@@ -75,6 +83,7 @@ class Config:
     sources: list = field(default_factory=lambda: list(DEFAULT_SOURCES))
     projects: dict = field(default_factory=dict)
     github: dict = field(default_factory=dict)
+    stripe_live: bool = False
 
     @classmethod
     def load(cls, path: Path) -> "Config":
@@ -100,4 +109,5 @@ class Config:
             sources=list(dict.fromkeys(sources)),
             projects=_projects(raw.get("projects")),
             github=_github(raw.get("github")),
+            stripe_live=_flag(raw, "stripe_live"),
         )

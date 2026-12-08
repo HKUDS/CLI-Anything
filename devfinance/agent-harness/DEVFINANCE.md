@@ -90,11 +90,14 @@ Never converted without a rate you set. Config:
   "cash": {"amount": "12000", "currency": "USD"},
   "sources": ["stripe", "hetzner", "porkbun", "aws", "github"],
   "github": {"org": "my-org"},
+  "stripe_live": true,
   "projects": {"myapp": {"stripe": ["product:prod_123"]}}
 }
 ```
 
 `github` (`{"org": ...}` or `{"user": ...}`) is needed by the github source.
+
+`stripe_live`: set `true` when `STRIPE_API_KEY` is a live key. cli-anything-stripe refuses a live key without `--live`, reads included, so without it the stripe source fails. devfinance then sends `--live` on its one Stripe call, `report mrr --by product`, which only reads. Default `false`.
 
 `fx[EUR] = 1.08` means 1 EUR = 1.08 USD. Rates must be > 0, else config load fails. Totals per currency are always shown. A base-currency subtotal is `null` only when its own side has a currency with no rate. `net_base` and runway need both sides. `missing_fx` names the currency. No guessed rate, no FX API call.
 

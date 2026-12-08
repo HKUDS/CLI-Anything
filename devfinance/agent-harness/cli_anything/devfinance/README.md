@@ -37,13 +37,13 @@ mkdir -p ~/.cli-anything-devfinance
 cat > ~/.cli-anything-devfinance/config.json <<'JSON'
 {"base_currency": "USD", "fx": {"EUR": "1.08"}, "cash": {"amount": "12000", "currency": "USD"},
  "sources": ["stripe", "hetzner", "porkbun", "aws", "openai", "github", "vercel"],
- "github": {"org": "my-org"},
+ "github": {"org": "my-org"}, "stripe_live": true,
  "projects": {"myapp": {"porkbun": ["domain:myapp.com"]}}}
 JSON
 cli-anything-devfinance --json sources
 ```
 
-`sources` default: stripe, hetzner, porkbun. Add the spend harnesses you use. `projects` maps ids to your project names (see `report project`). `fx` is yours to set. 1 EUR = 1.08 USD here. No rate → base totals come back `null` with `missing_fx`, never a guess.
+`sources` default: stripe, hetzner, porkbun. Add the spend harnesses you use. `projects` maps ids to your project names (see `report project`). `stripe_live: true` when `STRIPE_API_KEY` is a live key: the Stripe CLI refuses a live key without `--live`, and devfinance passes it only on its read (`report mrr`). `fx` is yours to set. 1 EUR = 1.08 USD here. No rate → base totals come back `null` with `missing_fx`, never a guess.
 
 ## Use
 

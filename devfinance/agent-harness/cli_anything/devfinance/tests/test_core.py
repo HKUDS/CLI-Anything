@@ -364,6 +364,24 @@ def test_sources(monkeypatch, home):
     assert by["stripe"]["enabled"] is True and "pip install" in by["hetzner"]["install"]
 
 
+def test_pull_stripe_live_passes_live_flag(monkeypatch, home):
+    """A live Stripe key is refused without --live, reads included: stripe_live opts in."""
+    write_config(home, sources=["stripe"], stripe_live=True)
+    use(monkeypatch, {("cli-anything-stripe", ("--live", "report", "mrr", "--by", "product")): STRIPE_OUT})
+    out = json.loads(cli("pull").output)
+    assert out["sources"]["stripe"]["status"] == "ok"
+    write_config(home, sources=["stripe"])
+    use(monkeypatch, {("cli-anything-stripe", ("report", "mrr", "--by", "product")): STRIPE_OUT})
+    assert json.loads(cli("pull").output)["sources"]["stripe"]["status"] == "ok"
+
+
+@pytest.mark.parametrize("v", ["yes", 1, None])
+def test_stripe_live_must_be_bool(tmp_path, v):
+    (tmp_path / "config.json").write_text(json.dumps({"stripe_live": v}))
+    with pytest.raises(ValueError, match="stripe_live"):
+        Config.load(tmp_path / "config.json")
+
+
 def test_pull_saves_snapshot_and_keeps_errors(monkeypatch, home):
     outputs = dict(ALL_OUT)
     outputs[("cli-anything-porkbun", ("report", "renewals", "--days", "3660"))] = SourceError(

@@ -64,6 +64,10 @@ cli_anything/devfinance/tests/test_core.py::test_collect_boundary PASSED
 cli_anything/devfinance/tests/test_core.py::test_run_cli_launch_failure_is_source_error PASSED
 cli_anything/devfinance/tests/test_core.py::test_snapshots_roundtrip PASSED
 cli_anything/devfinance/tests/test_core.py::test_sources PASSED
+cli_anything/devfinance/tests/test_core.py::test_pull_stripe_live_passes_live_flag PASSED
+cli_anything/devfinance/tests/test_core.py::test_stripe_live_must_be_bool[yes] PASSED
+cli_anything/devfinance/tests/test_core.py::test_stripe_live_must_be_bool[1] PASSED
+cli_anything/devfinance/tests/test_core.py::test_stripe_live_must_be_bool[None] PASSED
 cli_anything/devfinance/tests/test_core.py::test_pull_saves_snapshot_and_keeps_errors PASSED
 cli_anything/devfinance/tests/test_core.py::test_sibling_reply_missing_field_fails_source_not_zero[stripe-by_product-missing] PASSED
 cli_anything/devfinance/tests/test_core.py::test_sibling_reply_missing_field_fails_source_not_zero[stripe-by_product-null] PASSED
@@ -158,7 +162,7 @@ cli_anything/devfinance/tests/test_full_e2e.py::TestCLISubprocess::test_report_w
 cli_anything/devfinance/tests/test_full_e2e.py::TestCLISubprocess::test_pull_with_no_siblings PASSED
 cli_anything/devfinance/tests/test_full_e2e.py::TestFakeSiblings::test_full_flow PASSED
 cli_anything/devfinance/tests/test_full_e2e.py::TestLive::test_pull_and_month SKIPPED
-======================== 124 passed, 1 skipped in 0.5s ========================
+======================== 128 passed, 1 skipped in 0.5s ========================
 ```
 
 Live run needs real keys. Not run here.

@@ -29,6 +29,7 @@ Sources: `cli-anything-stripe`, `cli-anything-hetzner`, `cli-anything-porkbun` (
 - `ledger sync` writes to the user's books. Run `--dry-run`, show the plan, get a yes, then `--yes`.
 - Dry run `currency_ok: false` → pick `--currency` matching `account_currency`, or another account. `complete: false` → fix the failed source and `pull` again. Only use `--allow-partial` if the user says so.
 - `report month` `complete: false` or burn/runway `incomplete_months` non-empty → say which source failed or came back partial (e.g. porkbun domain with no renewal price). Never treat the missing part as $0. Runway `status: incomplete` = no number, not "profitable".
+- stripe source failed with "live key" → STRIPE_API_KEY is live. Ask the user before setting `"stripe_live": true` in config: it lets devfinance read live Stripe data.
 - Numbers, not advice. Don't recommend cancelling things the user didn't ask about.
 
 ## Commands
@@ -80,5 +81,6 @@ cli-anything-devfinance --json audit list
 ```json
 {"base_currency": "USD", "fx": {"EUR": "1.08"}, "cash": {"amount": "12000", "currency": "USD"},
  "sources": ["stripe", "hetzner", "porkbun", "aws", "github"], "github": {"org": "my-org"},
+ "stripe_live": true,
  "projects": {"myapp": {"stripe": ["product:prod_123"], "porkbun": ["domain:myapp.com"]}}}
 ```

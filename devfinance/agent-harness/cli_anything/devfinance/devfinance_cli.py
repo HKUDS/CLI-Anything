@@ -219,6 +219,8 @@ def _pull_past(st, cfg: Config, names: list, past: str, current: str, now: datet
 def _fetch(name: str, month: str, cfg: Config) -> list:
     if name == "github":
         return SOURCES[name].fetch(_run, month, cfg.github)
+    if name == "stripe":
+        return SOURCES[name].fetch(_run, month, cfg.stripe_live)
     return SOURCES[name].fetch(_run, month)
 
 
