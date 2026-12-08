@@ -53,7 +53,8 @@ def _env(home, path_dirs=()):
 
 
 FAKES = {
-    "cli-anything-stripe": {("report", "mrr"): {"mrr": {"usd": 50000}}},
+    "cli-anything-stripe": {("report", "mrr", "--by", "product"): {"mrr": {"usd": 50000}, "by_product": [
+        {"product": "prod_a", "name": "Pro", "project": None, "currency": "usd", "mrr": 50000}]}},
     "cli-anything-hetzner": {("report", "cost"): {
         "currency": "EUR",
         "servers": [{"id": 1, "name": "web", "status": "running", "monthly_gross": "4.51"},
@@ -125,7 +126,8 @@ class TestCLISubprocess:
     def test_sources_none_installed(self, tmp_path):
         r = _run(["--json", "sources"], _env(tmp_path))
         rows = json.loads(r.stdout)["data"]
-        assert {x["name"] for x in rows} == {"stripe", "hetzner", "porkbun"}
+        assert {x["name"] for x in rows} == {"stripe", "hetzner", "porkbun", "aws", "openai", "github", "vercel"}
+        assert {x["name"] for x in rows if x["enabled"]} == {"stripe", "hetzner", "porkbun"}
         assert not any(x["installed"] for x in rows)
 
     def test_report_without_snapshot(self, tmp_path):
@@ -152,7 +154,7 @@ class TestFakeSiblings:
             assert r.returncode == 0, f"{args}: {r.stdout} {r.stderr}"
             return json.loads(r.stdout)
 
-        assert all(x["installed"] for x in ok(["sources"])["data"])
+        assert all(x["installed"] for x in ok(["sources"])["data"] if x["enabled"])
 
         pulled = ok(["pull"])
         assert pulled["by_source"] == {"stripe": 1, "hetzner": 2, "porkbun": 1} and pulled["errors"] == {}

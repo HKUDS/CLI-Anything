@@ -11,16 +11,16 @@
 
 ### Unit coverage
 
-- `model`: round trip, bad kind, bad month, currency upper-cased.
+- `model`: round trip, bad kind, bad month, currency upper-cased, `project` round trip, old line without `project` loads, empty project refused.
 - `money`: 2 dp rounding half up, minor units for 2, 0 and 3 decimal currencies, output keeps the currency's decimals (KWD 3, JPY 0), no exponent notation in str.
 - `coverage`: records read from every snapshot version (v3 status dict, v2 list + errors, v1 lines + errors), `gaps()` flags partial, not_pulled and sources enabled after the snapshot, `collect()` turns bad sibling output into `failed` but lets a devfinance bug (NameError) raise.
 - `ledger`: plan over every combination of in-snapshot × booked 0/1/2 × same/other amount × our tag: create only when not booked, update only a single booking with another amount, conflicts and orphans never written, no line dropped from the plan.
 - `runner`: missing exe → pip line (+ PR number and README pointer for unmerged sources), `--json` passed + absolute path + timeout + no shell, JSON `error` used, stderr fallback, bad JSON, timeout, can't start (OSError) → `SourceError`.
-- `sources`: every field each adapter reads, missing / null / wrong type → that source `failed` naming the field, others still `ok` (18 cases), Stripe MRR per currency, Hetzner per server + off-but-billed, Porkbun renewal / 12 + unknown price → partial, not $0 + 60-day window (auto-renew on only).
-- `config`: defaults, load + upper-casing + Decimal, unknown source refused, fx rate 0 or negative refused.
-- `reports`: `to_base` with and without rates, month report with fx, missing fx → null, burn over last N months, runway burning + profitable, empty burn, months with source errors left out of burn. One side missing fx keeps the other side's subtotal (month and burn), net stays null. Runway uses the unrounded net: a burn under a cent is still burning. Hetzner lines keyed by server id: a rename keeps the ledger description.
+- `sources`: every field each adapter reads, missing / null / wrong type → that source `failed` naming the field, others still `ok` (18 cases), Stripe MRR per product with `metadata.project`, Hetzner `project` label (item stays `server:<id>`), spend reader (`<item> @<project>`, estimate = not complete, wrong month / total ≠ sum / no `project` field / bad project / float amount / bad `complete` → failed), GitHub needs an account and passes `--org`, Hetzner per server + off-but-billed, Porkbun renewal / 12 + unknown price → partial, not $0 + 60-day window (auto-renew on only).
+- `config`: defaults, load + upper-casing + Decimal, unknown source refused, fx rate 0 or negative refused, spend sources opt-in (default unchanged), `projects` map checked (id under two projects for one source, unknown source, `unassigned` as a name, non-list), same id under two sources allowed, `github` account shape.
+- `reports`: `to_base` with and without rates, month report with fx, missing fx → null, burn over last N months, runway burning + profitable, empty burn, months with source errors left out of burn. One side missing fx keeps the other side's subtotal (month and burn), net stays null. Runway uses the unrounded net: a burn under a cent is still burning. Hetzner lines keyed by server id: a rename keeps the ledger description. Project resolution order (config map by item, by vendor value, map is per source, vendor value, `unassigned`), project report per-side FX, `unassigned` always present, projects sum to month report on every side.
 - `snapshots`: per-source status saved, file name from UTC time, sorted load, latest per month wins.
-- `devfinance_cli`: sources installed flags, pull keeps per-source errors, `--source` filter marks the other enabled sources not pulled, repeated source fetched once, month pulled before a source was enabled left out of burn + month incomplete, partial source keeps priced lines + month incomplete, all fail → exit 1 + no file, report before pull, report month, runway needs cash, runway burning, runway missing fx, burn, find unused with one source down, runway `incomplete` when a spend source failed, month `complete: false`, ledger (in-memory fake Firefly): dry run writes nothing + needs `--yes`, currency filter, account currency mismatch refused, partial snapshot refused then `--allow-partial`, `--yes` exact create args, re-run with the local log deleted → all unchanged, changed estimate → `transactions update` of that id, double booking + orphan listed and untouched, every list page read, duplicate counted + failure exit 1 + audit, unreadable list → error and no writes, Firefly not configured, ISK/UGX x100, audit list.
+- `devfinance_cli`: sources installed flags, pull keeps per-source errors, `--source` filter marks the other enabled sources not pulled, repeated source fetched once, month pulled before a source was enabled left out of burn + month incomplete, partial source keeps priced lines + month incomplete, all fail → exit 1 + no file, report before pull, report month, runway needs cash, runway burning, runway missing fx, burn, find unused with one source down, runway `incomplete` when a spend source failed, month `complete: false`, ledger (in-memory fake Firefly): dry run writes nothing + needs `--yes`, currency filter, account currency mismatch refused, partial snapshot refused then `--allow-partial`, `--yes` exact create args, re-run with the local log deleted → all unchanged, changed estimate → `transactions update` of that id, double booking + orphan listed and untouched, every list page read, duplicate counted + failure exit 1 + audit, unreadable list → error and no writes, Firefly not configured, ISK/UGX x100, audit list, pull with all four spend sources (one failing) then `report project` and `report month` agree.
 
 ### E2E scenarios
 
@@ -65,9 +65,9 @@ cli_anything/devfinance/tests/test_core.py::test_run_cli_launch_failure_is_sourc
 cli_anything/devfinance/tests/test_core.py::test_snapshots_roundtrip PASSED
 cli_anything/devfinance/tests/test_core.py::test_sources PASSED
 cli_anything/devfinance/tests/test_core.py::test_pull_saves_snapshot_and_keeps_errors PASSED
-cli_anything/devfinance/tests/test_core.py::test_sibling_reply_missing_field_fails_source_not_zero[stripe-mrr-missing] PASSED
-cli_anything/devfinance/tests/test_core.py::test_sibling_reply_missing_field_fails_source_not_zero[stripe-mrr-null] PASSED
-cli_anything/devfinance/tests/test_core.py::test_sibling_reply_missing_field_fails_source_not_zero[stripe-mrr-wrong_type] PASSED
+cli_anything/devfinance/tests/test_core.py::test_sibling_reply_missing_field_fails_source_not_zero[stripe-by_product-missing] PASSED
+cli_anything/devfinance/tests/test_core.py::test_sibling_reply_missing_field_fails_source_not_zero[stripe-by_product-null] PASSED
+cli_anything/devfinance/tests/test_core.py::test_sibling_reply_missing_field_fails_source_not_zero[stripe-by_product-wrong_type] PASSED
 cli_anything/devfinance/tests/test_core.py::test_sibling_reply_missing_field_fails_source_not_zero[hetzner-currency-missing] PASSED
 cli_anything/devfinance/tests/test_core.py::test_sibling_reply_missing_field_fails_source_not_zero[hetzner-currency-null] PASSED
 cli_anything/devfinance/tests/test_core.py::test_sibling_reply_missing_field_fails_source_not_zero[hetzner-currency-wrong_type] PASSED
@@ -116,13 +116,38 @@ cli_anything/devfinance/tests/test_core.py::test_config_rejects_non_positive_fx[
 cli_anything/devfinance/tests/test_core.py::test_config_rejects_non_positive_fx[-1.08] PASSED
 cli_anything/devfinance/tests/test_core.py::test_runway_uses_unrounded_net PASSED
 cli_anything/devfinance/tests/test_core.py::test_one_side_missing_fx_keeps_the_other_subtotal PASSED
+cli_anything/devfinance/tests/test_core.py::test_old_snapshot_line_without_project_loads PASSED
+cli_anything/devfinance/tests/test_core.py::test_config_projects_and_github PASSED
+cli_anything/devfinance/tests/test_core.py::test_config_projects_refused[cfg0-under both] PASSED
+cli_anything/devfinance/tests/test_core.py::test_config_projects_refused[cfg1-unknown source] PASSED
+cli_anything/devfinance/tests/test_core.py::test_config_projects_refused[cfg2-not allowed] PASSED
+cli_anything/devfinance/tests/test_core.py::test_config_projects_refused[cfg3-list] PASSED
+cli_anything/devfinance/tests/test_core.py::test_config_projects_refused[cfg4-object] PASSED
+cli_anything/devfinance/tests/test_core.py::test_config_projects_refused[cfg5-github] PASSED
+cli_anything/devfinance/tests/test_core.py::test_config_projects_refused[cfg6-github] PASSED
+cli_anything/devfinance/tests/test_core.py::test_same_id_under_two_sources_is_fine PASSED
+cli_anything/devfinance/tests/test_core.py::test_default_sources_stay_opt_in PASSED
+cli_anything/devfinance/tests/test_core.py::test_resolve_order PASSED
+cli_anything/devfinance/tests/test_core.py::test_spend_fetch PASSED
+cli_anything/devfinance/tests/test_core.py::test_spend_fetch_broken_reply_raises[change0] PASSED
+cli_anything/devfinance/tests/test_core.py::test_spend_fetch_broken_reply_raises[change1] PASSED
+cli_anything/devfinance/tests/test_core.py::test_spend_fetch_broken_reply_raises[change2] PASSED
+cli_anything/devfinance/tests/test_core.py::test_spend_fetch_broken_reply_raises[change3] PASSED
+cli_anything/devfinance/tests/test_core.py::test_spend_fetch_broken_reply_raises[change4] PASSED
+cli_anything/devfinance/tests/test_core.py::test_spend_fetch_broken_reply_raises[change5] PASSED
+cli_anything/devfinance/tests/test_core.py::test_spend_fetch_broken_reply_raises[change6] PASSED
+cli_anything/devfinance/tests/test_core.py::test_github_needs_account_and_passes_it PASSED
+cli_anything/devfinance/tests/test_core.py::test_hetzner_label_is_project PASSED
+cli_anything/devfinance/tests/test_core.py::test_project_report_sums_to_month_report_and_per_side_fx PASSED
+cli_anything/devfinance/tests/test_core.py::test_cli_pull_new_sources_and_report_project PASSED
+cli_anything/devfinance/tests/test_core.py::test_project_report_unassigned_always_present PASSED
 cli_anything/devfinance/tests/test_full_e2e.py::TestCLISubprocess::test_help PASSED
 cli_anything/devfinance/tests/test_full_e2e.py::TestCLISubprocess::test_sources_none_installed PASSED
 cli_anything/devfinance/tests/test_full_e2e.py::TestCLISubprocess::test_report_without_snapshot PASSED
 cli_anything/devfinance/tests/test_full_e2e.py::TestCLISubprocess::test_pull_with_no_siblings PASSED
 cli_anything/devfinance/tests/test_full_e2e.py::TestFakeSiblings::test_full_flow PASSED
 cli_anything/devfinance/tests/test_full_e2e.py::TestLive::test_pull_and_month SKIPPED
-======================== 88 passed, 1 skipped in 1.45s =========================
+======================== 113 passed, 1 skipped in 0.5s ========================
 ```
 
 Live run needs real keys. Not run here.

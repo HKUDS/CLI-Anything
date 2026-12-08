@@ -118,15 +118,18 @@ def fake_run(outputs):
 
 
 def test_registry():
-    assert set(SOURCES) == {"stripe", "hetzner", "porkbun"}
+    assert set(SOURCES) == {"stripe", "hetzner", "porkbun", "aws", "openai", "github", "vercel"}
     assert SOURCES["stripe"].EXE == "cli-anything-stripe"
 
 
 def test_stripe_fetch():
-    run = fake_run({("cli-anything-stripe", ("report", "mrr")): {"mrr": {"usd": 150000, "eur": 9900}}})
+    run = fake_run({("cli-anything-stripe", ("report", "mrr", "--by", "product")): {"by_product": [
+        {"product": "prod_a", "name": "Pro", "project": "myapp", "currency": "usd", "mrr": 150000},
+        {"product": "prod_b", "name": "EU", "project": None, "currency": "eur", "mrr": 9900}]}})
     lines = stripe.fetch(run, "2026-12")
-    assert {(x.currency, x.amount) for x in lines} == {("USD", Decimal("1500")), ("EUR", Decimal("99"))}
-    assert all(x.kind == "revenue" and x.estimate and x.item == "MRR" for x in lines)
+    assert {(x.item, x.currency, x.amount, x.project) for x in lines} == {
+        ("product:prod_a", "USD", Decimal("1500"), "myapp"), ("product:prod_b", "EUR", Decimal("99"), None)}
+    assert all(x.kind == "revenue" and x.estimate for x in lines)
 
 
 def test_hetzner_fetch_and_unused():
@@ -316,7 +319,8 @@ from click.testing import CliRunner  # noqa: E402
 
 from cli_anything.devfinance import devfinance_cli  # noqa: E402
 
-STRIPE_OUT = {"mrr": {"usd": 150000}}
+STRIPE_OUT = {"mrr": {"usd": 150000},
+              "by_product": [{"product": "prod_a", "name": "Pro", "project": None, "currency": "usd", "mrr": 150000}]}
 HETZNER_OUT = {"currency": "EUR",
                "servers": [{"id": 1, "name": "web", "status": "running", "monthly_gross": "4.51"},
                            {"id": 2, "name": "old", "status": "off", "monthly_gross": "4.51"}],
@@ -324,7 +328,7 @@ HETZNER_OUT = {"currency": "EUR",
 PORKBUN_OUT = {"domains": [{"domain": "a.com", "expireDate": "2026-12-20", "auto_renew": True,
                             "renewal_cents": 1200}], "unknown_tld": []}
 ALL_OUT = {
-    ("cli-anything-stripe", ("report", "mrr")): STRIPE_OUT,
+    ("cli-anything-stripe", ("report", "mrr", "--by", "product")): STRIPE_OUT,
     ("cli-anything-hetzner", ("report", "cost")): HETZNER_OUT,
     ("cli-anything-porkbun", ("report", "renewals", "--days", "3660")): PORKBUN_OUT,
 }
@@ -375,7 +379,7 @@ def test_pull_saves_snapshot_and_keeps_errors(monkeypatch, home):
 
 
 REQUIRED = {  # source → (exe, args, every field its adapter reads)
-    "stripe": (("cli-anything-stripe", ("report", "mrr")), ["mrr"]),
+    "stripe": (("cli-anything-stripe", ("report", "mrr", "--by", "product")), ["by_product"]),
     "hetzner": (("cli-anything-hetzner", ("report", "cost")), ["currency", "servers", "off_but_billed"]),
     "porkbun": (("cli-anything-porkbun", ("report", "renewals", "--days", "3660")), ["domains", "unknown_tld"]),
 }
@@ -477,7 +481,7 @@ def test_report_runway_needs_cash(monkeypatch, home):
 
 def test_report_runway_burning(monkeypatch, home):
     write_config(home, fx={"EUR": "1.00"}, cash={"amount": "100", "currency": "USD"})
-    use(monkeypatch, {**ALL_OUT, ("cli-anything-stripe", ("report", "mrr")): {"mrr": {}}})
+    use(monkeypatch, {**ALL_OUT, ("cli-anything-stripe", ("report", "mrr", "--by", "product")): {"mrr": {}, "by_product": []}})
     cli("pull")
     out = json.loads(cli("report", "runway").output)
     # spend 9.02 + 1.00 = 10.02/month, cash 100 -> 10.0 months
@@ -810,3 +814,166 @@ def test_one_side_missing_fx_keeps_the_other_subtotal():
     b = burn({"2026-12": {"lines": [x.to_dict() for x in lines]}}, 1, "USD", {})
     assert b["avg_revenue_base"] == "100.00" and b["avg_spend_base"] is None
     assert b["avg_net_base"] is None and b["missing_fx"] == ["EUR"]
+
+
+# ── 3b/3c/3d: spend sources, projects, report project ────────────────
+
+from cli_anything.devfinance.core.config import UNASSIGNED  # noqa: E402
+from cli_anything.devfinance.core.projects import index, resolve  # noqa: E402
+from cli_anything.devfinance.core.reports import project_report  # noqa: E402
+from cli_anything.devfinance.sources import _spend, github  # noqa: E402
+
+
+def test_old_snapshot_line_without_project_loads():
+    d = Line("aws", "spend", "2026-11", "service:S3", Decimal("1"), "USD", False).to_dict()
+    del d["project"]
+    assert Line.from_dict(d).project is None
+    p = Line("aws", "spend", "2026-11", "service:S3 @app", Decimal("1"), "USD", False, "app")
+    assert Line.from_dict(p.to_dict()) == p
+    with pytest.raises(ValueError):
+        Line("aws", "spend", "2026-11", "x", Decimal("1"), "USD", False, "")
+
+
+def test_config_projects_and_github(tmp_path):
+    p = tmp_path / "c.json"
+    p.write_text(json.dumps({"projects": {"app": {"stripe": ["prod_a"], "aws": ["app", "app"]}},
+                             "github": {"org": "acme"}, "sources": ["aws", "github"]}))
+    c = Config.load(p)
+    assert c.projects == {"app": {"stripe": ["prod_a"], "aws": ["app"]}} and c.github == {"org": "acme"}
+
+
+@pytest.mark.parametrize("cfg,msg", [
+    ({"projects": {"a": {"aws": ["x"]}, "b": {"aws": ["x"]}}}, "under both"),
+    ({"projects": {"a": {"paypal": ["x"]}}}, "unknown source"),
+    ({"projects": {"unassigned": {"aws": ["x"]}}}, "not allowed"),
+    ({"projects": {"a": {"aws": "x"}}}, "list"),
+    ({"projects": ["a"]}, "object"),
+    ({"github": {"org": "a", "user": "b"}}, "github"),
+    ({"github": {"team": "a"}}, "github"),
+])
+def test_config_projects_refused(tmp_path, cfg, msg):
+    p = tmp_path / "c.json"
+    p.write_text(json.dumps(cfg))
+    with pytest.raises(ValueError, match=msg):
+        Config.load(p)
+
+
+def test_same_id_under_two_sources_is_fine(tmp_path):
+    p = tmp_path / "c.json"
+    p.write_text(json.dumps({"projects": {"a": {"aws": ["x"]}, "b": {"vercel": ["x"]}}}))
+    assert Config.load(p).projects["b"] == {"vercel": ["x"]}
+
+
+def test_default_sources_stay_opt_in(tmp_path):
+    assert Config.load(tmp_path / "none.json").sources == ["stripe", "hetzner", "porkbun"]
+
+
+def P(src, kind, amt, item="i", project=None, cur="USD"):
+    return Line(src, kind, "2026-11", item, Decimal(amt), cur, False, project)
+
+
+def test_resolve_order():
+    idx = index({"mapped": {"porkbun": ["domain:a.com"], "aws": ["legacy-tag"]}})
+    assert resolve(P("porkbun", "spend", "1", "domain:a.com"), idx) == "mapped"        # 1. item in map
+    assert resolve(P("aws", "spend", "1", "s @legacy-tag", "legacy-tag"), idx) == "mapped"  # 1. vendor value in map
+    assert resolve(P("aws", "spend", "1", "s @web", "web"), idx) == "web"               # 2. vendor value
+    assert resolve(P("vercel", "spend", "1", "s @legacy-tag", "legacy-tag"), idx) == "legacy-tag"  # map is per source
+    assert resolve(P("porkbun", "spend", "1", "domain:b.com"), idx) == UNASSIGNED       # 3.
+
+
+SPEND_OUT = {"month": "2026-11", "currency": "USD", "complete": False, "estimate": True, "total": "3.50",
+             "lines": [{"item": "service:EC2", "amount": "3.00", "project": "web"},
+                       {"item": "service:S3", "amount": "0.50", "project": None}]}
+AWS_ROUTE = ("cli-anything-aws-cost", ("spend", "month", "--month", "2026-11"))
+
+
+def test_spend_fetch():
+    lines = _spend.fetch("aws", "cli-anything-aws-cost", fake_run({AWS_ROUTE: SPEND_OUT}), "2026-11")
+    assert [(x.item, x.amount, x.project, x.estimate, x.kind) for x in lines] == [
+        ("service:EC2 @web", Decimal("3.00"), "web", True, "spend"),
+        ("service:S3", Decimal("0.50"), None, True, "spend")]
+
+
+@pytest.mark.parametrize("change", [
+    {"month": "2026-10"}, {"total": "3.49"}, {"complete": "yes"}, {"currency": None},
+    {"lines": [{"item": "x", "amount": "1"}]},                         # no project field
+    {"lines": [{"item": "x", "amount": "1", "project": 5}]},
+    {"lines": [{"item": "x", "amount": 1.5, "project": None}]},        # float, not a decimal string
+])
+def test_spend_fetch_broken_reply_raises(change):
+    with pytest.raises((KeyError, TypeError, ValueError, ArithmeticError)):
+        _spend.fetch("aws", "cli-anything-aws-cost", fake_run({AWS_ROUTE: {**SPEND_OUT, **change}}), "2026-11")
+
+
+def test_github_needs_account_and_passes_it():
+    with pytest.raises(SourceError, match="github"):
+        github.fetch(fake_run({}), "2026-11", {})
+    route = ("cli-anything-github-billing", ("spend", "month", "--month", "2026-11", "--org", "acme"))
+    run = fake_run({route: {**SPEND_OUT, "lines": [], "total": "0"}})
+    assert github.fetch(run, "2026-11", {"org": "acme"}) == [] and run.calls[0][1][-2:] == ["--org", "acme"]
+
+
+def test_hetzner_label_is_project():
+    out = {"currency": "EUR", "servers": [
+        {"id": 1, "name": "web", "status": "running", "monthly_gross": "4.51", "labels": {"project": "app"}},
+        {"id": 2, "name": "x", "status": "running", "monthly_gross": "4.51", "labels": {"env": "dev"}},
+        {"id": 3, "name": "old", "status": "running", "monthly_gross": "4.51"}]}
+    lines = hetzner.fetch(fake_run({("cli-anything-hetzner", ("report", "cost")): out}), "2026-11")
+    assert [x.project for x in lines] == ["app", None, None]
+    assert [x.item for x in lines] == ["server:1", "server:2", "server:3"]  # ledger key unchanged
+
+
+def test_project_report_sums_to_month_report_and_per_side_fx():
+    lines = [P("stripe", "revenue", "100", "product:a", "app"), P("aws", "spend", "30", "s @app", "app"),
+             P("hetzner", "spend", "10", "server:1", None, "EUR"), P("porkbun", "spend", "1", "domain:a.com"),
+             P("stripe", "revenue", "50", "product:b", None, "GBP")]
+    projects = {"app": {"porkbun": ["domain:a.com"]}, "empty": {"aws": ["nothing"]}}
+    fx = {"EUR": Decimal("1.10")}  # GBP missing
+    r = project_report(lines, "USD", fx, projects)
+    assert set(r["projects"]) == {"app", "empty", UNASSIGNED}
+    assert r["projects"]["app"] == {"revenue_base": "100.00", "spend_base": "31.00", "net_base": "69.00", "lines": 3}
+    assert r["projects"][UNASSIGNED] == {"revenue_base": None, "spend_base": "11.00", "net_base": None, "lines": 2}
+    assert r["projects"]["empty"]["net_base"] == "0.00" and r["missing_fx"] == ["GBP"]
+    full = month_report(lines, "USD", {**fx, "GBP": Decimal("1.25")})
+    rp = project_report(lines, "USD", {**fx, "GBP": Decimal("1.25")}, projects)
+    for side in ("revenue_base", "spend_base", "net_base"):
+        assert sum(Decimal(p[side]) for p in rp["projects"].values()) == Decimal(full[side])
+
+
+def test_cli_pull_new_sources_and_report_project(monkeypatch, home):
+    write_config(home, sources=["stripe", "aws", "github", "vercel", "openai"], github={"user": "me"},
+                 projects={"app": {"stripe": ["product:prod_a"]}})
+    month = "2026-12"
+    def spend(lines, complete=False):
+        total = sum(Decimal(x["amount"]) for x in lines)
+        return {"month": month, "currency": "USD", "complete": complete, "estimate": not complete,
+                "total": str(total), "lines": lines}
+    outputs = {
+        ("cli-anything-stripe", ("report", "mrr", "--by", "product")): STRIPE_OUT,
+        ("cli-anything-aws-cost", ("spend", "month", "--month", month)):
+            spend([{"item": "service:EC2", "amount": "20.00", "project": "app"}]),
+        ("cli-anything-github-billing", ("spend", "month", "--month", month, "--user", "me")):
+            spend([{"item": "sku:actions/linux", "amount": "4.00", "project": "me/app"}]),
+        ("cli-anything-vercel", ("spend", "month", "--month", month)):
+            spend([{"item": "sku:pro", "amount": "20", "project": None}]),
+        ("cli-anything-openai-billing", ("spend", "month", "--month", month)):
+            SourceError("cli-anything-openai-billing", "OpenAI HTTP 401"),
+    }
+    use(monkeypatch, outputs)
+    pulled = json.loads(cli("pull").output)
+    assert pulled["by_source"] == {"stripe": 1, "aws": 1, "github": 1, "vercel": 1}
+    assert pulled["sources"]["openai"]["status"] == "failed"
+    out = json.loads(cli("report", "project").output)
+    assert out["projects"]["app"] == {"revenue_base": "1500.00", "spend_base": "20.00", "net_base": "1480.00",
+                                      "lines": 2}
+    assert out["projects"]["me/app"]["spend_base"] == "4.00"
+    assert out["projects"][UNASSIGNED]["spend_base"] == "20.00"
+    assert out["complete"] is False and "openai" in out["source_errors"]
+    month_out = json.loads(cli("report", "month").output)
+    assert month_out["spend_base"] == "44.00"
+
+
+def test_project_report_unassigned_always_present():
+    r = project_report([P("aws", "spend", "5", "s @web", "web")], "USD", {}, {})
+    assert r["projects"][UNASSIGNED] == {"revenue_base": "0.00", "spend_base": "0.00", "net_base": "0.00",
+                                         "lines": 0}
