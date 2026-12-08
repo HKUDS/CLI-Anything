@@ -1210,6 +1210,25 @@
       ]
     },
     {
+      "name": "aws-cost",
+      "display_name": "AWS Cost Explorer",
+      "version": "1.0.0",
+      "description": "AWS Cost Explorer spend for a month per service and project tag, as decimal strings with an exact total. Read-only, cached, daily request cap ($0.01 per request). Feeds cli-anything-devfinance",
+      "requires": "AWS credentials (standard chain) with ce:GetCostAndUsage",
+      "homepage": "https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_GetCostAndUsage.html",
+      "source_url": null,
+      "install_cmd": "pip install git+https://github.com/HKUDS/CLI-Anything.git#subdirectory=aws-cost/agent-harness",
+      "entry_point": "cli-anything-aws-cost",
+      "skill_md": "skills/cli-anything-aws-cost/SKILL.md",
+      "category": "finance",
+      "contributors": [
+        {
+          "name": "SaitamaCoderVN",
+          "url": "https://github.com/SaitamaCoderVN"
+        }
+      ]
+    },
+    {
       "name": "macrocli",
       "display_name": "MacroCLI",
       "version": "1.0.0",

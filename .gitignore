@@ -284,6 +284,10 @@
 !/firefly-iii/agent-harness/
 !/nsight-graphics/agent-harness/
 !/lldb/agent-harness/
+!/aws-cost/
+/aws-cost/*
+/aws-cost/.*
+!/aws-cost/agent-harness/
 !/macrocli/agent-harness/
 !/sbox/agent-harness/
 !/quietshrink/agent-harness/
