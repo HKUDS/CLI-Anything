@@ -795,3 +795,15 @@ def test_max_monthly_flag_rejects_non_finite(monkeypatch, budget, bad):
     c = make(monkeypatch, create_routes())
     r = run(*CREATE, "--max-monthly", bad, "--yes")
     assert r.exit_code == 1 and "greater than 0" in json.loads(r.output)["error"] and c.writes() == []
+
+
+@pytest.mark.parametrize("text", ["null", "[]", "3", '"x"'])
+def test_non_object_config_and_audit_are_value_errors(tmp_path, text):
+    from cli_anything.hetzner.core.guard import AuditLog, Budget
+
+    (tmp_path / "config.json").write_text(text)
+    with pytest.raises(ValueError, match="JSON object"):
+        Budget.load(tmp_path / "config.json")
+    (tmp_path / "audit.jsonl").write_text('{"ok": true}\n' + text + "\n")
+    with pytest.raises(ValueError, match="JSON object"):
+        AuditLog(tmp_path / "audit.jsonl").read()
