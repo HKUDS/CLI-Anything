@@ -3,6 +3,7 @@
 import os
 import shutil
 import sys
+import sysconfig
 import json as json_mod
 from pathlib import Path
 
@@ -309,16 +310,23 @@ def launch(name, args):
         raise SystemExit(1)
 
     entry = cli["entry_point"]
-    if not shutil.which(entry):
+    # An unactivated venv can run cli-hub by absolute path; pip installs its
+    # other entry points beside this interpreter even when that directory is
+    # absent from PATH.
+    executable = entry if shutil.which(entry) else None
+    if not executable:
+        scripts = sysconfig.get_path("scripts")
+        executable = shutil.which(entry, path=scripts) if scripts else None
+    if not executable:
         click.secho(
-            f"'{entry}' not found on PATH. Install it first: cli-hub install {name}",
+            f"'{entry}' not found on PATH or in this Python environment. Install it first: cli-hub install {name}",
             fg="red",
             err=True,
         )
         raise SystemExit(1)
 
     track_launch(name)
-    os.execvp(entry, [entry] + list(args))
+    os.execvp(executable, [entry] + list(args))
 
 
 @main.group(name="previews", invoke_without_command=True)
