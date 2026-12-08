@@ -108,6 +108,10 @@ cli_anything/hetzner/tests/test_core.py::test_max_monthly_flag_rejects_non_finit
 cli_anything/hetzner/tests/test_core.py::test_max_monthly_flag_rejects_non_finite[Infinity] PASSED
 cli_anything/hetzner/tests/test_core.py::test_max_monthly_flag_rejects_non_finite[-1] PASSED
 cli_anything/hetzner/tests/test_core.py::test_max_monthly_flag_rejects_non_finite[0] PASSED
+cli_anything/hetzner/tests/test_core.py::test_non_object_config_and_audit_are_value_errors[null] PASSED
+cli_anything/hetzner/tests/test_core.py::test_non_object_config_and_audit_are_value_errors[[]] PASSED
+cli_anything/hetzner/tests/test_core.py::test_non_object_config_and_audit_are_value_errors[3] PASSED
+cli_anything/hetzner/tests/test_core.py::test_non_object_config_and_audit_are_value_errors["x"] PASSED
 cli_anything/hetzner/tests/test_full_e2e.py::TestCLISubprocess::test_help PASSED
 cli_anything/hetzner/tests/test_full_e2e.py::TestCLISubprocess::test_missing_token PASSED
 cli_anything/hetzner/tests/test_full_e2e.py::TestCLISubprocess::test_bad_label_before_network PASSED
@@ -116,7 +120,7 @@ cli_anything/hetzner/tests/test_full_e2e.py::TestReadOnly::test_server_types_sor
 cli_anything/hetzner/tests/test_full_e2e.py::TestReadOnly::test_catalog SKIPPED
 cli_anything/hetzner/tests/test_full_e2e.py::TestReadOnly::test_report_cost SKIPPED
 cli_anything/hetzner/tests/test_full_e2e.py::TestSpend::test_create_list_delete SKIPPED
-======================== 84 passed, 5 skipped in 0.5s =========================
+======================== 88 passed, 5 skipped in 0.5s =========================
 ```
 
 Real API runs: commands in [README](../README.md#tests). Results go here once run.
