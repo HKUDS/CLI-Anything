@@ -287,6 +287,10 @@
 !/macrocli/agent-harness/
 !/sbox/agent-harness/
 !/quietshrink/agent-harness/
+!/woocommerce/
+/woocommerce/*
+/woocommerce/.*
+!/woocommerce/agent-harness/
 !/mailchimp/agent-harness/
 !/live2d/agent-harness/
 !/rekordbox/agent-harness/

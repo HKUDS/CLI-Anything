@@ -1175,6 +1175,13 @@ Each application received complete, production-ready CLI interfaces — not demo
 <td align="center">✅ 96</td>
 </tr>
 <tr>
+<td align="center"><strong>🛒 <a href="woocommerce/agent-harness/">WooCommerce</a></strong></td>
+<td>Store: products, orders, complete, notes, gateway refunds, buyer payment links. Test store by default, live needs --live, refund caps, audit log</td>
+<td><code>cli-anything-woocommerce</code></td>
+<td>WooCommerce REST API v3</td>
+<td align="center">✅ 36</td>
+</tr>
+<tr>
 <td align="center"><strong>📹 OBS Studio</strong></td>
 <td>Live Streaming & Recording</td>
 <td><code>cli-anything-obs-studio</code></td>

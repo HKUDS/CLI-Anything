@@ -527,6 +527,25 @@
       ]
     },
     {
+      "name": "woocommerce",
+      "display_name": "WooCommerce",
+      "version": "1.0.0",
+      "description": "WooCommerce store for agents: products, orders, completion, notes, gateway refunds, buyer payment links. Test stores by default, live needs --live, refunds capped, every write audited",
+      "requires": "WOOCOMMERCE_URL (https) + WOOCOMMERCE_KEY + WOOCOMMERCE_SECRET",
+      "homepage": "https://developer.woocommerce.com/docs/apis/rest-api/",
+      "source_url": null,
+      "install_cmd": "pip install git+https://github.com/HKUDS/CLI-Anything.git#subdirectory=woocommerce/agent-harness",
+      "entry_point": "cli-anything-woocommerce",
+      "skill_md": "skills/cli-anything-woocommerce/SKILL.md",
+      "category": "web",
+      "contributors": [
+        {
+          "name": "SaitamaCoderVN",
+          "url": "https://github.com/SaitamaCoderVN"
+        }
+      ]
+    },
+    {
       "name": "notebooklm",
       "display_name": "NotebookLM",
       "version": "0.1.0",
