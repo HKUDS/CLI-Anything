@@ -181,7 +181,8 @@ def test_fleet_cost():
     assert r["total_monthly_net"] == Decimal("8.58")
     assert r["servers"][1] == {"id": 2, "name": "b", "status": "off", "type": "cx22",
                                "location": "nbg1", "ipv4": "1.2.3.4",
-                               "monthly_gross": Decimal("10.60"), "ipv4_monthly_gross": Decimal("0.60")}
+                               "monthly_gross": Decimal("10.60"), "ipv4_monthly_gross": Decimal("0.60"),
+                               "labels": {}}
 
 
 def test_fleet_cost_server_without_ipv4():
@@ -578,6 +579,15 @@ def test_report_cost(monkeypatch, budget):
     assert out["total_monthly_gross"] == "10.22" and out["monthly_budget"] == "20.00"
     assert out["budget_left"] == "9.78"
     assert out["off_but_billed"] == [{"id": 2, "name": "b", "monthly_gross": "5.11"}]
+
+
+def test_report_cost_rows_carry_labels(monkeypatch, budget):
+    tagged = server(1, "a")
+    tagged["labels"] = {"project": "myapp", "env": "prod"}
+    make(monkeypatch, {("LIST", "/servers"): [tagged, server(2, "b")], ("GET", "/pricing"): PRICING})
+    rows = json.loads(run("report", "cost").output)["servers"]
+    assert rows[0]["labels"] == {"project": "myapp", "env": "prod"}
+    assert rows[1]["labels"] == {}
 
 
 def test_status(monkeypatch, home):

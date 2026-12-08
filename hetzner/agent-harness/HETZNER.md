@@ -35,7 +35,7 @@ The client never reads an unreadable 2xx reply as `{}`: only 204 is an empty suc
 
 ## Money model
 
-Each type has hourly + monthly price per location. Create quotes `hourly_gross` = server type + primary IPv4, with `server_hourly_gross` and `ipv4_hourly_gross` beside it. Hetzner bills the lower of the two, so monthly = upper bound. `report cost` sums upper bounds.
+Each type has hourly + monthly price per location. Create quotes `hourly_gross` = server type + primary IPv4, with `server_hourly_gross` and `ipv4_hourly_gross` beside it. Hetzner bills the lower of the two, so monthly = upper bound. `report cost` sums upper bounds. Each row carries the server's `labels` as Hetzner sends them (`project` label read by `cli-anything-devfinance report project`).
 
 A public IPv4 is a separate Primary IP with its own monthly price (`/pricing` → `primary_ips`, type `ipv4`, per location). `create` sends no `public_net`, so Hetzner makes a new IPv4 → its price is added to the new server's cost before the budget check. Fleet totals add the IPv4 price for every server with one attached. No IPv4 price for a location → error, not zero. Unattached primary IPs are not counted yet.
 

@@ -14,7 +14,7 @@
 - `client`: auth header, GET params vs POST json, empty body (204 only; a 2xx without JSON is `bad_response`), error code/status/details, non-JSON error, network error, `next_page` paging, token env. List pages without the list, or a full page without pagination, are refused (a short page without pagination is complete).
 - `pricing`: fleet type without a price for its location uses the `/server_types` catalog (fetched only then), priced nowhere → error, 2/4 dp formatting, per-location price, missing location lists alternatives, fleet totals gross + net, per-server rows.
 - `guard`: budget load (Infinity, NaN, negative, junk refused), create refused without budget, per-server cap, `--max-monthly`, fleet overflow, audit log, secret file 0600 in 0700 dir (existing file tightened before the write, symlink refused), password create refused on Windows (no per-user ACL), path traversal in name refused.
-- `hetzner_cli`: root password saved even when the success audit row can't be written, root password saved when the reply has no server id, `--max-monthly` NaN / Infinity / 0 refused, delete accepted but audit unwritable reports the server id, audit unwritable before send is a JSON error with nothing sent, an unknown outcome is still reported when its audit row can't be written, a timed-out delete says to check `server list`, a password create whose reply has no password is an error with the server id, a confirmed delete goes ahead when `/pricing` fails (dry run doesn't), hourly quote includes the primary IPv4, every write logs pending + outcome (failed on 409, unknown on network / 5xx / bad reply / no server id, with a "check server list" hint), fleet read + budget + POST under one lock, /pricing without currency refused, missing token, create without budget, dry run (price, fleet before/after, body with ssh keys + labels, type lookup by name), dry run without budget shows `blocked_by` and exits 0, needs `--yes`, fleet budget overflow, `--max-monthly`, unknown type, deprecated type, bad label, success (password to file, not stdout, not audit), uniqueness error hint + audit, delete by name dry run, delete needs `--yes` then deletes, unknown name, server-type list sorted + deprecated/location filters, server list label selector, report cost (budget left, off but billed), status, location/image/ssh-key lists, audit list.
+- `hetzner_cli`: root password saved even when the success audit row can't be written, root password saved when the reply has no server id, `--max-monthly` NaN / Infinity / 0 refused, delete accepted but audit unwritable reports the server id, audit unwritable before send is a JSON error with nothing sent, an unknown outcome is still reported when its audit row can't be written, a timed-out delete says to check `server list`, a password create whose reply has no password is an error with the server id, a confirmed delete goes ahead when `/pricing` fails (dry run doesn't), hourly quote includes the primary IPv4, every write logs pending + outcome (failed on 409, unknown on network / 5xx / bad reply / no server id, with a "check server list" hint), fleet read + budget + POST under one lock, /pricing without currency refused, missing token, create without budget, dry run (price, fleet before/after, body with ssh keys + labels, type lookup by name), dry run without budget shows `blocked_by` and exits 0, needs `--yes`, fleet budget overflow, `--max-monthly`, unknown type, deprecated type, bad label, success (password to file, not stdout, not audit), uniqueness error hint + audit, delete by name dry run, delete needs `--yes` then deletes, unknown name, server-type list sorted + deprecated/location filters, server list label selector, report cost (budget left, off but billed, labels per row), status, location/image/ssh-key lists, audit list.
 
 ### E2E scenarios
 
@@ -83,6 +83,7 @@ cli_anything/hetzner/tests/test_core.py::test_delete_unknown_name PASSED
 cli_anything/hetzner/tests/test_core.py::test_server_type_list_sorted_and_filters PASSED
 cli_anything/hetzner/tests/test_core.py::test_server_list_and_label_selector PASSED
 cli_anything/hetzner/tests/test_core.py::test_report_cost PASSED
+cli_anything/hetzner/tests/test_core.py::test_report_cost_rows_carry_labels PASSED
 cli_anything/hetzner/tests/test_core.py::test_status PASSED
 cli_anything/hetzner/tests/test_core.py::test_simple_lists PASSED
 cli_anything/hetzner/tests/test_core.py::test_audit_list PASSED
@@ -115,7 +116,7 @@ cli_anything/hetzner/tests/test_full_e2e.py::TestReadOnly::test_server_types_sor
 cli_anything/hetzner/tests/test_full_e2e.py::TestReadOnly::test_catalog SKIPPED
 cli_anything/hetzner/tests/test_full_e2e.py::TestReadOnly::test_report_cost SKIPPED
 cli_anything/hetzner/tests/test_full_e2e.py::TestSpend::test_create_list_delete SKIPPED
-======================== 83 passed, 5 skipped in 0.19s =========================
+======================== 84 passed, 5 skipped in 0.5s =========================
 ```
 
 Real API runs: commands in [README](../README.md#tests). Results go here once run.

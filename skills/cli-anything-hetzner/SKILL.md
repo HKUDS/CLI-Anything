@@ -38,7 +38,7 @@ cli-anything-hetzner --json ssh-key list
 cli-anything-hetzner --json server list [--label-selector env=prod]
 cli-anything-hetzner --json server create NAME --type cx22 --image ubuntu-24.04 --location nbg1 [--ssh-key laptop]... [--label k=v]... [--max-monthly 6.00] [--dry-run] [--yes]
 cli-anything-hetzner --json server delete NAME | --id N [--dry-run] [--yes]
-cli-anything-hetzner --json report cost
+cli-anything-hetzner --json report cost      # rows carry labels
 cli-anything-hetzner --json audit list [--limit 50]
 ```
 

@@ -81,5 +81,6 @@ def fleet_cost(servers: list[dict], pricing: dict, catalog=None) -> dict:
             "ipv4": (((s.get("public_net") or {}).get("ipv4")) or {}).get("ip"),
             "monthly_gross": p["monthly_gross"] + ip["monthly_gross"],
             "ipv4_monthly_gross": ip["monthly_gross"],
+            "labels": dict(s.get("labels") or {}),
         })
     return {"total_monthly_gross": gross, "total_monthly_net": net, "servers": rows}
