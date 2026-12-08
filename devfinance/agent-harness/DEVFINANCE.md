@@ -6,12 +6,25 @@ No single API. It reads other cli-anything harnesses through their `--json` outp
 
 | Source | Command it runs | Gives |
 |---|---|---|
-| stripe (#792) | `cli-anything-stripe --json report mrr` | revenue: MRR per currency, minor units |
-| hetzner (#794) | `cli-anything-hetzner --json report cost` | spend: monthly price per server, off-but-billed list |
+| stripe (#792) | `cli-anything-stripe --json report mrr --by product` | revenue: MRR per product and currency, minor units, product `metadata.project` |
+| hetzner (#794) | `cli-anything-hetzner --json report cost` | spend: monthly price per server, `project` label, off-but-billed list |
 | porkbun (#793) | `cli-anything-porkbun --json report renewals --days 3660` | spend: yearly renewal per domain. 3660 days covers 10-year registrations |
+| aws | `cli-anything-aws-cost --json spend month --month M` | spend: billed, per service and project tag. $0.01 per uncached request, the harness caches and caps |
+| openai | `cli-anything-openai-billing --json spend month --month M` | spend: billed, per line item and project |
+| github | `cli-anything-github-billing --json spend month --month M --org O` | spend: billed net usage, per SKU and repo |
+| vercel | `cli-anything-vercel --json spend month --month M` | spend: billed, per SKU and project (LA-time month) |
 | firefly-iii | `cli-anything-firefly-iii --json transactions create ...` | write target for `ledger sync` |
 
-Phase 3a of [HKUDS/CLI-Anything#791](https://github.com/HKUDS/CLI-Anything/issues/791). AWS, OpenAI, GitHub and Vercel billing come in 3b and 3c.
+Phases 3a-3d of [HKUDS/CLI-Anything#791](https://github.com/HKUDS/CLI-Anything/issues/791). The four spend sources are opt-in: add them to `sources` in config. Default stays stripe, hetzner, porkbun, so a pull never fails on a harness you never installed.
+
+The four spend harnesses print one shared shape, read by `sources/_spend.py`:
+
+```json
+{"month": "2026-11", "currency": "USD", "complete": true, "estimate": false, "total": "41.20",
+ "lines": [{"item": "service:EC2", "amount": "30.10", "project": "myapp"}]}
+```
+
+Wrong month, `total` ≠ sum of lines, missing `project` field, non-string amount → that source failed. `estimate = not complete`.
 
 ## Why subprocess, not import
 
@@ -21,11 +34,13 @@ Each harness is its own pip package. Importing one from another would tie versio
 
 ## Data model
 
-Every source returns `Line(source, kind, month, item, amount, currency, estimate)`.
+Every source returns `Line(source, kind, month, item, amount, currency, estimate, project)`.
 
 - `kind`: `revenue` or `spend`.
 - `amount`: `Decimal`, major units. Output as strings with the currency's own decimals (USD 2, JPY 0, KWD 3). No floats anywhere.
-- `estimate`: true for every 3a source. MRR is list price, Hetzner monthly price is an upper bound, domain cost is renewal / 12.
+- `estimate`: always true for stripe, hetzner, porkbun (MRR is list price, Hetzner monthly price is an upper bound, domain cost is renewal / 12). For the billed spend sources: true until the vendor's month is closed and final.
+- `project`: the vendor's own project value, raw (AWS tag, Vercel project, OpenAI `project_id`, GitHub repo, Stripe `metadata.project`, Hetzner label `project`). Null when the vendor has none. Old snapshots without it load as null.
+- `item` is unique per source in a snapshot, because the ledger keys on it. Spend-source lines with a project get `<item> @<project>` (`service:EC2 @myapp`).
 
 ## History
 
@@ -65,11 +80,38 @@ Never converted without a rate you set. Config:
   "base_currency": "USD",
   "fx": {"EUR": "1.08"},
   "cash": {"amount": "12000", "currency": "USD"},
-  "sources": ["stripe", "hetzner", "porkbun"]
+  "sources": ["stripe", "hetzner", "porkbun", "aws", "github"],
+  "github": {"org": "my-org"},
+  "projects": {"myapp": {"stripe": ["product:prod_123"]}}
 }
 ```
 
+`github` (`{"org": ...}` or `{"user": ...}`) is needed by the github source.
+
 `fx[EUR] = 1.08` means 1 EUR = 1.08 USD. Rates must be > 0, else config load fails. Totals per currency are always shown. A base-currency subtotal is `null` only when its own side has a currency with no rate. `net_base` and runway need both sides. `missing_fx` names the currency. No guessed rate, no FX API call.
+
+## Projects (`report project`)
+
+Every line lands in exactly one project, so projects sum to `report month`. Order (`core/projects.py`), first hit wins:
+
+1. Config map. An id equal to the line's `item` or vendor `project`, under the line's source.
+2. Vendor `project` value.
+3. `unassigned` (always in the output, zero when empty).
+
+```json
+"projects": {"myapp": {"stripe": ["product:prod_123"], "porkbun": ["domain:myapp.com"], "aws": ["legacy-tag"]}}
+```
+
+Ids are line items as stored (`product:prod_123`, `domain:a.com`, `server:42`) or vendor project values. One id under two projects for the same source → config load error. Porkbun domains have no tags: map them here. Applied at report time, so a map change re-labels old snapshots.
+
+```json
+{"month": "2026-11", "base_currency": "USD",
+ "projects": {"myapp": {"revenue_base": "1240.00", "spend_base": "310.00", "net_base": "930.00", "lines": 4},
+              "unassigned": {"revenue_base": "0.00", "spend_base": "100.00", "net_base": "-100.00", "lines": 2}},
+ "missing_fx": [], "estimate": true, "complete": true, "source_errors": {}}
+```
+
+Same FX rule as `report month`: each side needs only its own rates, net needs both.
 
 ## Runway
 
@@ -88,7 +130,7 @@ Writes one Firefly III withdrawal per spend line of a month:
 
 | Firefly field | Value |
 |---|---|
-| description | `<source> <item> <month>`, e.g. `hetzner server:4711 2026-12`. Hetzner items use the server id, so a rename doesn't book a second withdrawal |
+| description | `<source> <item> <month>`, e.g. `hetzner server:4711 2026-12`, `aws service:EC2 @myapp 2026-12`. Hetzner items use the server id, so a rename doesn't book a second withdrawal. A changed vendor tag is a new item: old one shows as orphan |
 | amount | line amount, currency's own decimals |
 | date | `<month>-01` |
 | source account | `--firefly-account` |
@@ -125,6 +167,8 @@ No keys stored here. Each sibling reads its own key from its own env var.
 
 ## Limits
 
-- 3a numbers are estimates. Real billed amounts arrive with 3b/3c sources.
+- Stripe, Hetzner, Porkbun numbers are estimates. AWS, OpenAI, GitHub, Vercel are billed amounts, final a few days after month end.
+- `pull` asks each spend source for the current UTC month. Vercel months are LA time: for the first 7-8 hours of a UTC month the Vercel month hasn't started, so the source fails until then.
+- MRR per product is rounded per row: can differ from `report mrr` by a minor unit per product.
 - Burn needs snapshots from past months. First run = one month of data.
 - Not tax, accounting or investment advice.

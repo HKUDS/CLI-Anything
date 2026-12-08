@@ -1,6 +1,6 @@
 # cli-anything-devfinance
 
-Am I making money, how many months of cash are left, what's wasting money. Reads the Stripe, Hetzner and Porkbun harnesses and adds it up. JSON on every command.
+Am I making money, which project makes it, how many months of cash are left, what's wasting money. Reads the Stripe, Hetzner, Porkbun, AWS, OpenAI, GitHub and Vercel harnesses and adds it up. JSON on every command.
 
 ## Install
 
@@ -10,35 +10,47 @@ pip install git+https://github.com/HKUDS/CLI-Anything.git#subdirectory=devfinanc
 pip install git+https://github.com/HKUDS/CLI-Anything.git#subdirectory=stripe/agent-harness
 pip install git+https://github.com/HKUDS/CLI-Anything.git#subdirectory=hetzner/agent-harness
 pip install git+https://github.com/HKUDS/CLI-Anything.git#subdirectory=porkbun/agent-harness
+pip install git+https://github.com/HKUDS/CLI-Anything.git#subdirectory=aws-cost/agent-harness
+pip install git+https://github.com/HKUDS/CLI-Anything.git#subdirectory=openai-billing/agent-harness
+pip install git+https://github.com/HKUDS/CLI-Anything.git#subdirectory=github-billing/agent-harness
+pip install git+https://github.com/HKUDS/CLI-Anything.git#subdirectory=vercel/agent-harness
 ```
 
-The Stripe, Hetzner and Porkbun harnesses are in PRs #792, #793 and #794. Until those merge, install them from the PR branches:
+The source harnesses are in open PRs (Stripe #792, Porkbun #793, Hetzner #794, the four spend harnesses linked from #791). Until those merge, install them from the PR branches:
 
 ```bash
 pip install "git+https://github.com/SaitamaCoderVN/CLI-Anything.git@feat/stripe-harness#subdirectory=stripe/agent-harness"
 pip install "git+https://github.com/SaitamaCoderVN/CLI-Anything.git@feat/hetzner-harness#subdirectory=hetzner/agent-harness"
 pip install "git+https://github.com/SaitamaCoderVN/CLI-Anything.git@feat/porkbun-harness#subdirectory=porkbun/agent-harness"
+pip install "git+https://github.com/SaitamaCoderVN/CLI-Anything.git@feat/aws-cost-harness#subdirectory=aws-cost/agent-harness"
+pip install "git+https://github.com/SaitamaCoderVN/CLI-Anything.git@feat/openai-billing-harness#subdirectory=openai-billing/agent-harness"
+pip install "git+https://github.com/SaitamaCoderVN/CLI-Anything.git@feat/github-billing-harness#subdirectory=github-billing/agent-harness"
+pip install "git+https://github.com/SaitamaCoderVN/CLI-Anything.git@feat/vercel-harness#subdirectory=vercel/agent-harness"
 ```
 
-Python 3.10+. Deps: click, prompt-toolkit. Each source needs its own key (`STRIPE_API_KEY`, `HCLOUD_TOKEN`, `PORKBUN_API_KEY` + `PORKBUN_SECRET_API_KEY`). Devfinance stores none.
+Python 3.10+. Deps: click, prompt-toolkit. Each source needs its own key (`STRIPE_API_KEY`, `HCLOUD_TOKEN`, `PORKBUN_API_KEY` + `PORKBUN_SECRET_API_KEY`, AWS credentials, `OPENAI_ADMIN_KEY`, `GITHUB_TOKEN`, `VERCEL_TOKEN`). Devfinance stores none.
 
 ## Setup
 
 ```bash
 mkdir -p ~/.cli-anything-devfinance
 cat > ~/.cli-anything-devfinance/config.json <<'JSON'
-{"base_currency": "USD", "fx": {"EUR": "1.08"}, "cash": {"amount": "12000", "currency": "USD"}}
+{"base_currency": "USD", "fx": {"EUR": "1.08"}, "cash": {"amount": "12000", "currency": "USD"},
+ "sources": ["stripe", "hetzner", "porkbun", "aws", "openai", "github", "vercel"],
+ "github": {"org": "my-org"},
+ "projects": {"myapp": {"porkbun": ["domain:myapp.com"]}}}
 JSON
 cli-anything-devfinance --json sources
 ```
 
-`fx` is yours to set. 1 EUR = 1.08 USD here. No rate → base totals come back `null` with `missing_fx`, never a guess.
+`sources` default: stripe, hetzner, porkbun. Add the spend harnesses you use. `projects` maps ids to your project names (see `report project`). `fx` is yours to set. 1 EUR = 1.08 USD here. No rate → base totals come back `null` with `missing_fx`, never a guess.
 
 ## Use
 
 ```bash
 cli-anything-devfinance --json pull                # fetch every source, save snapshot
 cli-anything-devfinance --json report month        # revenue, spend, net
+cli-anything-devfinance --json report project      # revenue, spend, net per project
 cli-anything-devfinance --json report burn --months 3
 cli-anything-devfinance --json report runway       # months of cash left
 cli-anything-devfinance --json find unused         # off-but-billed servers, domains about to renew
@@ -64,6 +76,7 @@ Refused when the account's currency differs from the lines (`--currency` picks w
 | `sources` | enabled + installed per source, install line |
 | `pull [--source S]` | fetch, save snapshot. One source failing doesn't stop the rest. Enabled sources left out by `--source` → snapshot incomplete |
 | `report month [--month YYYY-MM]` | totals per currency + base, per source |
+| `report project [--month YYYY-MM]` | revenue, spend, net per project. Config map, then vendor tag, then `unassigned` |
 | `report burn [--months N]` | average revenue, spend, net |
 | `report runway [--months N]` | cash / burn. Needs `cash` in config |
 | `find unused` | waste candidates, live |
