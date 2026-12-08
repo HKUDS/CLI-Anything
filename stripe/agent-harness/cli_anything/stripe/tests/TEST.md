@@ -16,7 +16,7 @@
 - `core/client.py`: bracket encoding (nested dict, objects in a list indexed, scalar list as `key[]`, bool, None), auth + idempotency headers, GET query vs POST body, error mapping (status, code, message), network failure → `StripeError` status 0, paging via `starting_after`, `--limit` stops early, missing key message.
 - `core/guard.py`: key prefix to mode, `pk_` refused, live key without `--live` refused, test key with `--live` refused, live refund without caps refused, per-refund and daily caps, config load + lowercase currencies, audit log append/read/daily sum (live only, ok only), cap sum delegated to the attempt model.
 - `core/reports.py`: interval normalization, status filter (active + past_due only), per-currency grouping, one-time items skipped, churn window + rate, empty churn.
-- `stripe_cli.py`: JSON errors, live block before network, dry run sends nothing (with and without key), audit entry on write, live write needs `--yes`, price amount conversion, payment link body, refund needs `--yes`, refund dry run shows amount, refund over cap blocked before POST, refund needs exactly one source, refund headroom uses the captured amount, an unexpanded `latest_charge` is fetched, `audit resolve` under the spend lock, a timed-out refund blocks its retry until `audit resolve`, then the retry gets a new key, an open product create blocks refunds and DELETEs, an open test-mode attempt doesn't block live mode, a keyless open row blocks until resolved as `row-N`, every write decides + sends under one lock, subscription cancel now (DELETE, no idempotency key, timed-out DELETE settled via `audit_key`) vs at period end, list output, MRR and churn reports, status balance formatting, audit list.
+- `stripe_cli.py`: JSON errors, live block before network, dry run sends nothing (with and without key), audit entry on write, live write needs `--yes`, price amount conversion, payment link body, refund needs `--yes`, refund dry run shows amount, refund over cap blocked before POST, refund needs exactly one source, refund headroom uses the captured amount, an unexpanded `latest_charge` is fetched, `audit resolve` under the spend lock, a timed-out refund blocks its retry until `audit resolve`, then the retry gets a new key, an open product create blocks refunds and DELETEs, an open test-mode attempt doesn't block live mode, a keyless open row blocks until resolved as `row-N`, every write decides + sends under one lock, subscription cancel now (DELETE, no idempotency key, timed-out DELETE settled via `audit_key`) vs at period end, list output, MRR and churn reports, MRR per product with `metadata.project` (default output unchanged), status balance formatting, audit list.
 
 ### E2E scenarios
 
@@ -85,6 +85,8 @@ cli_anything/stripe/tests/test_core.py::test_subscription_cancel_at_period_end P
 cli_anything/stripe/tests/test_core.py::test_subscription_cancel_now_uses_delete_without_idem_key PASSED
 cli_anything/stripe/tests/test_core.py::test_timed_out_delete_can_be_resolved PASSED
 cli_anything/stripe/tests/test_core.py::test_product_list PASSED
+cli_anything/stripe/tests/test_core.py::test_report_mrr_by_product PASSED
+cli_anything/stripe/tests/test_core.py::test_report_mrr_default_has_no_by_product PASSED
 cli_anything/stripe/tests/test_core.py::test_report_mrr PASSED
 cli_anything/stripe/tests/test_core.py::test_report_churn PASSED
 cli_anything/stripe/tests/test_core.py::test_status PASSED
@@ -124,7 +126,7 @@ cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_status SKIP
 cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_sell_flow SKIPPED
 cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_report_mrr SKIPPED
 cli_anything/stripe/tests/test_full_e2e.py::TestStripeTestMode::test_refund_unknown_payment_intent_fails_cleanly SKIPPED
-======================== 90 passed, 4 skipped in 0.31s =========================
+======================== 92 passed, 4 skipped in 0.5s =========================
 ```
 
 Test-mode run: `STRIPE_API_KEY=sk_test_... python3 -m pytest cli_anything/stripe/tests/test_full_e2e.py -v -s`. Results go here once run with a test key.

@@ -85,6 +85,38 @@ def mrr(subscriptions: list[dict]) -> dict[str, int]:
     return _total([s for s in subscriptions if s.get("status") in PAYING])
 
 
+def _product_id(price: dict) -> str:
+    prod = price.get("product")
+    return prod["id"] if isinstance(prod, dict) else str(prod)
+
+
+def mrr_by_product(subscriptions: list[dict], products: list[dict]) -> list[dict]:
+    """MRR per (product, currency), same rules as mrr(). products: /v1/products
+    rows, for name and metadata.project. Each row rounded on its own, so rows
+    can differ from mrr() by a minor unit per currency."""
+    acc: dict[tuple, float] = {}
+    for sub in subscriptions:
+        if sub.get("status") not in PAYING:
+            continue
+        for item in (sub.get("items") or {}).get("data", []):
+            if _skip_reason(item):
+                continue
+            price = item["price"]
+            rec = price["recurring"]
+            key = (_product_id(price), price["currency"].lower())
+            acc[key] = acc.get(key, 0.0) + monthly_amount(
+                _unit(price), item.get("quantity") or 1,
+                rec["interval"], rec.get("interval_count", 1))
+    info = {p["id"]: p for p in products}
+    rows = []
+    for (pid, cur), amt in sorted(acc.items()):
+        p = info.get(pid) or {}
+        rows.append({"product": pid, "name": p.get("name"),
+                     "project": (p.get("metadata") or {}).get("project") or None,
+                     "currency": cur, "mrr": round(amt)})
+    return rows
+
+
 def churn(canceled: list[dict], active_count: int, since_ts: int) -> dict:
     """Subscriptions canceled at or after since_ts, against current active count.
 

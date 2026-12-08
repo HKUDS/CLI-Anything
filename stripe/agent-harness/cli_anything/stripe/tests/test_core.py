@@ -462,6 +462,29 @@ def test_product_list(fake):
     assert fake.calls[0][:2] == ("LIST", "/v1/products")
 
 
+def test_report_mrr_by_product(fake):
+    a = _sub("active", 1000)
+    a["items"]["data"][0]["price"]["product"] = "prod_a"
+    b = _sub("active", 12000, "year")
+    b["items"]["data"][0]["price"]["product"] = {"id": "prod_b"}
+    t = _sub("trialing", 5000)
+    t["items"]["data"][0]["price"]["product"] = "prod_a"
+    fake.queue([a, b, t], [{"id": "prod_a", "name": "Pro", "metadata": {"project": "myapp"}},
+                           {"id": "prod_b", "name": "Old", "metadata": {}}])
+    out = json.loads(run("report", "mrr", "--by", "product").output)
+    assert out["mrr"] == {"usd": 2000}
+    assert out["by_product"] == [
+        {"product": "prod_a", "name": "Pro", "project": "myapp", "currency": "usd", "mrr": 1000},
+        {"product": "prod_b", "name": "Old", "project": None, "currency": "usd", "mrr": 1000}]
+    assert [c[1] for c in fake.calls] == ["/v1/subscriptions", "/v1/products"]
+
+
+def test_report_mrr_default_has_no_by_product(fake):
+    fake.queue([_sub("active", 1000)])
+    out = json.loads(run("report", "mrr").output)
+    assert "by_product" not in out and len(fake.calls) == 1
+
+
 def test_report_mrr(fake):
     fake.queue([_sub("active", 1000), _sub("trialing", 5000)])
     out = json.loads(run("report", "mrr").output)

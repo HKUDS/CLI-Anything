@@ -59,6 +59,7 @@ cli-anything-stripe --json refund create --charge ch_123 --yes
 cli-anything-stripe --json refund list
 
 cli-anything-stripe --json report mrr                 # {"mrr": {"usd": 150000}, "display": {...}, "skipped_items": {"metered": 2}}
+cli-anything-stripe --json report mrr --by product    # + "by_product": [{"product", "name", "project", "currency", "mrr"}]
 cli-anything-stripe --json report churn --days 30     # {"canceled", "active", "rate", "lost_mrr", ...}
 
 cli-anything-stripe --json audit list [--limit 50]

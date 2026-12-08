@@ -33,7 +33,7 @@ from cli_anything.stripe.core.guard import (
     spend_lock,
 )
 from cli_anything.stripe.core.money import format_minor, to_minor
-from cli_anything.stripe.core.reports import PAYING, churn, mrr, skipped_items
+from cli_anything.stripe.core.reports import PAYING, churn, mrr, mrr_by_product, skipped_items
 
 _repl_mode = False
 _client_factory = StripeClient  # tests swap this for a fake
@@ -526,15 +526,22 @@ def _display(amounts: dict[str, int]) -> dict[str, str]:
 
 
 @report.command("mrr")
+@click.option("--by", type=click.Choice(["product"]), help="Also split MRR per product.")
 @click.pass_obj
 @handle_error
-def report_mrr(st):
-    """List-price MRR from active + past_due subscriptions, per currency."""
+def report_mrr(st, by):
+    """List-price MRR from active + past_due subscriptions, per currency.
+
+    --by product adds by_product rows with the product's metadata.project.
+    """
     subs = _list(st, "/v1/subscriptions", {}, None)
     totals = mrr(subs)
     counted = sum(1 for s in subs if s.get("status") in PAYING)
-    _out(st, {"mrr": totals, "display": _display(totals), "subscriptions_counted": counted,
-              "skipped_items": skipped_items(subs)})
+    out = {"mrr": totals, "display": _display(totals), "subscriptions_counted": counted,
+           "skipped_items": skipped_items(subs)}
+    if by == "product":
+        out["by_product"] = mrr_by_product(subs, _list(st, "/v1/products", {}, None))
+    _out(st, out)
 
 
 @report.command("churn")

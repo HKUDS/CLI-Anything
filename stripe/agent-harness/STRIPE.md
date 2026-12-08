@@ -78,6 +78,7 @@ Too many decimals → error, never rounds. Source: https://docs.stripe.com/curre
 ## Reports
 
 - `report mrr`: active + past_due subs. Stripe's list without `status` already returns every non-canceled sub. Metered items and items with no per-unit price (tiered) are left out and counted in `skipped_items`. `unit_amount_decimal` used when `unit_amount` is null. Each recurring item normalized to month (year /12, week x52/12, day x365/12, then / interval_count). Trialing skipped. Discounts and tax ignored → list-price MRR.
+- `report mrr --by product`: same rules, split per (product, currency). `project` = product `metadata.project`, else null. Each row rounded on its own, so rows can sum 1 minor unit off `mrr`. Read by `cli-anything-devfinance report project`.
 - `report churn --days N`: canceled with `canceled_at` in window / (current paying + canceled). Uses today's paying count, not count at window start. Approximation.
 
 ## Adding a command
