@@ -253,3 +253,10 @@ def test_audit_list(ce, home):
     run("spend", "month", "--month", "2026-11")
     out = json.loads(run("audit", "list").output)
     assert out["count"] == 1 and out["data"][0]["month"] == "2026-11"
+
+
+@pytest.mark.parametrize("text", ["null", "[]", "3", '"x"'])
+def test_non_object_config_is_value_error(tmp_path, text):
+    (tmp_path / "config.json").write_text(text)
+    with pytest.raises(ValueError, match="JSON object"):
+        g.Config.load(tmp_path / "config.json")

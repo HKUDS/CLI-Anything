@@ -54,6 +54,8 @@ class Config:
         if not path.is_file():
             return cls()
         raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError(f"{path} must be a JSON object, got {type(raw).__name__}.")
         cap = raw.get("max_ce_requests_per_day", DEFAULT_CAP)
         if isinstance(cap, bool) or not isinstance(cap, int) or cap < 0:
             raise ValueError(f"max_ce_requests_per_day must be an int >= 0, got {cap!r}")
