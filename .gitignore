@@ -275,6 +275,10 @@
 !/exa/agent-harness/
 !/QGIS/agent-harness/
 !/n8n/agent-harness/
+!/shopify/
+/shopify/*
+/shopify/.*
+!/shopify/agent-harness/
 !/obsidian/agent-harness/
 !/joplin/agent-harness/
 !/calibre/agent-harness/
