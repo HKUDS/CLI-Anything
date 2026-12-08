@@ -1179,7 +1179,7 @@ Each application received complete, production-ready CLI interfaces — not demo
 <td>Store: products, orders, complete, notes, gateway refunds, buyer payment links. Test store by default, live needs --live, refund caps, audit log</td>
 <td><code>cli-anything-woocommerce</code></td>
 <td>WooCommerce REST API v3</td>
-<td align="center">✅ 36</td>
+<td align="center">✅ 40</td>
 </tr>
 <tr>
 <td align="center"><strong>📹 OBS Studio</strong></td>
