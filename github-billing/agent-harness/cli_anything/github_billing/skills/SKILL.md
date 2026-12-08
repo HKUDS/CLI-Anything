@@ -21,6 +21,7 @@ export GITHUB_TOKEN=ghp_...
 - Pass exactly one of `--org` or `--user`. Ask the user which account if unsure.
 - `complete: false` → month open or just closed. Say the number may still grow.
 - 403/404 error naming enhanced billing → account not on it, or token not an org admin. Tell the user, don't retry.
+- `code: rate_limited` (403 or 429 from GitHub throttling) → wait the time in the message, retry once.
 - `retryable: true` → wait, retry once.
 - Never print the token or ask for it in chat.
 

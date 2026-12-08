@@ -16,9 +16,10 @@ TOKEN = "ghp_SECRET123"
 
 
 class FakeResp:
-    def __init__(self, status, body):
+    def __init__(self, status, body, headers=None):
         self.status_code = status
         self._text = body if isinstance(body, str) else json.dumps(body)
+        self.headers = headers or {}
 
     def json(self, **kw):
         return json.loads(self._text, **kw)
@@ -165,3 +166,19 @@ def test_status(fake):
     out = json.loads(run("status", "--user", "me").output)
     assert out["ok"] and out["kind"] == "user" and out["items_this_month"] == 1
     assert TOKEN not in json.dumps(out)
+
+
+@pytest.mark.parametrize("status,headers,body", [
+    (403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1765000000"}, {"message": "API rate limit exceeded"}),
+    (403, {"retry-after": "60"}, {"message": "You have exceeded a secondary rate limit"}),
+    (403, {}, {"message": "You have exceeded a secondary rate limit"}),
+    (429, {"retry-after": "5"}, {"message": "slow down"}),
+])
+def test_rate_limited_is_retryable_without_billing_hint(status, headers, body):
+    """Codex #820: a throttled 403 is not an account problem."""
+    from cli_anything.github_billing.core.client import GitHubClient
+
+    c = GitHubClient("tok", session=FakeSession(FakeResp(status, body, headers)))
+    with pytest.raises(SpendError) as e:
+        c.get("/users/me/settings/billing/usage", {})
+    assert e.value.retryable and e.value.code == "rate_limited" and "enhanced billing" not in str(e.value)

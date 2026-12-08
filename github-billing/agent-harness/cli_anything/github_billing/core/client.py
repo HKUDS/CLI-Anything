@@ -61,6 +61,11 @@ class GitHubClient:
             data = None
         if resp.status_code >= 400:
             msg = data.get("message") if isinstance(data, dict) else None
+            if _rate_limited(resp, msg):
+                wait = resp.headers.get("retry-after") or resp.headers.get("x-ratelimit-reset")
+                raise SpendError(f"GitHub rate limit (HTTP {resp.status_code}): {msg or 'no message'}. "
+                                 f"Wait{' (retry-after / reset: ' + wait + ')' if wait else ''}, then retry.",
+                                 code="rate_limited", retryable=True)
             hint = ""
             if resp.status_code in (403, 404):
                 hint = (" Billing usage needs the enhanced billing platform, and for an org a token "
@@ -71,6 +76,16 @@ class GitHubClient:
         if not isinstance(data, dict):
             raise SpendError(f"GitHub HTTP {resp.status_code} with no JSON object", code="bad_reply")
         return data
+
+
+def _rate_limited(resp, msg) -> bool:
+    """GitHub throttles with 403 or 429: x-ratelimit-remaining 0 (primary),
+    retry-after or a "rate limit" message (secondary)."""
+    if resp.status_code not in (403, 429):
+        return False
+    h = getattr(resp, "headers", None) or {}
+    return (h.get("x-ratelimit-remaining") == "0" or "retry-after" in h
+            or "rate limit" in (msg or "").lower())
 
 
 def usage_items(client: GitHubClient, path: str, month: str) -> list[dict]:

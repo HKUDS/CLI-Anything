@@ -13,6 +13,8 @@ Phase 3c of [HKUDS/CLI-Anything#791](https://github.com/HKUDS/CLI-Anything/issue
 
 Only on the enhanced billing platform. Older billing → 403/404 → error says so.
 
+GitHub throttles with 403 or 429. `x-ratelimit-remaining: 0`, a `retry-after` header or a "rate limit" message → `code: rate_limited`, `retryable: true`, no billing hint.
+
 ## Output
 
 `spend month` shape shared by every #791 spend harness (`core/spendmodel.py`), plus `account`:
