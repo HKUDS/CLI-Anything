@@ -27,7 +27,7 @@ Fixes #<!-- issue number -->
 - [ ] Unit tests at `cli_anything/<software>/tests/test_core.py` are present and pass without backend
 - [ ] E2E tests at `cli_anything/<software>/tests/test_full_e2e.py` are present
 - [ ] `README.md` includes the new software (with link to harness directory)
-- [ ] `registry.json` includes an entry with `source_url: null` (see [Contributing guide](CONTRIBUTING.md#registry-fields))
+- [ ] `registry.json` includes an entry with `source_url: null` (see [Contributing guide](https://github.com/HKUDS/CLI-Anything/blob/main/CONTRIBUTING.md#registry-fields))
 - [ ] `repl_skin.py` in `utils/` is an unmodified copy from the plugin
 
 ### For New Software CLIs (standalone repo)
