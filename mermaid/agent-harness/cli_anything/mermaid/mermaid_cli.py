@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 
 import click
 
@@ -37,12 +38,41 @@ def emit(data, message: str | None = None) -> None:
         click.echo(str(data))
 
 
+def handle_error(func):
+    """Turn core errors into a short message and exit code 1."""
+    def wrapper(*args, **kwargs):
+        try:
+            return func(*args, **kwargs)
+        except FileNotFoundError as e:
+            if _json_output:
+                click.echo(json.dumps({"error": str(e), "type": "file_not_found"}))
+            else:
+                click.echo(f"Error: {e}", err=True)
+            sys.exit(1)
+        except FileExistsError as e:
+            if _json_output:
+                click.echo(json.dumps({"error": str(e), "type": "file_exists"}))
+            else:
+                click.echo(f"Error: {e}", err=True)
+            sys.exit(1)
+        except (ValueError, RuntimeError) as e:
+            if _json_output:
+                click.echo(json.dumps({"error": str(e), "type": type(e).__name__}))
+            else:
+                click.echo(f"Error: {e}", err=True)
+            sys.exit(1)
+    wrapper.__name__ = func.__name__
+    wrapper.__doc__ = func.__doc__
+    return wrapper
+
+
 @click.group(invoke_without_command=True)
 @click.option("--json", "json_mode", is_flag=True, help="Emit machine-readable JSON")
 @click.option("--project", "project_path", default=None, help="Open a Mermaid project file")
 @click.option("--dry-run", "dry_run", is_flag=True, default=False,
               help="Run command without saving changes to disk")
 @click.pass_context
+@handle_error
 def cli(ctx, json_mode: bool, project_path: str | None, dry_run: bool) -> None:
     """CLI harness for Mermaid Live Editor state files and renderer URLs."""
     global _json_output, _session
@@ -71,6 +101,7 @@ def project() -> None:
 @click.option("--sample", default="flowchart", help="Sample diagram preset")
 @click.option("--theme", default="default", help="Mermaid theme")
 @click.option("-o", "--output", "output_path", default=None, help="Optional file path to save")
+@handle_error
 def project_new(sample: str, theme: str, output_path: str | None) -> None:
     session = get_session()
     result = project_mod.new_project(session, sample=sample, theme=theme)
@@ -82,17 +113,20 @@ def project_new(sample: str, theme: str, output_path: str | None) -> None:
 
 @project.command("open")
 @click.argument("path")
+@handle_error
 def project_open(path: str) -> None:
     emit(project_mod.open_project(get_session(), path), "Opened Mermaid project")
 
 
 @project.command("save")
 @click.argument("path", required=False)
+@handle_error
 def project_save(path: str | None) -> None:
     emit(project_mod.save_project(get_session(), path), "Saved Mermaid project")
 
 
 @project.command("info")
+@handle_error
 def project_info() -> None:
     emit(project_mod.project_info(get_session()), "Project info")
 
@@ -110,10 +144,11 @@ def diagram() -> None:
 @diagram.command("set")
 @click.option("--text", default=None, help="Inline Mermaid source")
 @click.option("--file", "file_path", default=None, help="Read Mermaid source from file")
+@handle_error
 def diagram_set(text: str | None, file_path: str | None) -> None:
     session = get_session()
     if not session.is_open:
-        raise click.ClickException("No project is open")
+        raise RuntimeError("No project is open")
     if bool(text) == bool(file_path):
         raise click.ClickException("Provide exactly one of --text or --file")
     if file_path:
@@ -123,6 +158,7 @@ def diagram_set(text: str | None, file_path: str | None) -> None:
 
 
 @diagram.command("show")
+@handle_error
 def diagram_show() -> None:
     result = diagram_mod.show_diagram(get_session())
     if _json_output:
@@ -140,12 +176,14 @@ def export() -> None:
 @click.argument("output_path")
 @click.option("--format", "-f", "fmt", type=click.Choice(["svg", "png"]), default="svg")
 @click.option("--overwrite", is_flag=True, help="Overwrite existing output")
+@handle_error
 def export_render(output_path: str, fmt: str, overwrite: bool) -> None:
     emit(export_mod.render(get_session(), output_path, fmt=fmt, overwrite=overwrite), "Rendered output")
 
 
 @export.command("share")
 @click.option("--mode", type=click.Choice(["edit", "view"]), default="edit")
+@handle_error
 def export_share(mode: str) -> None:
     emit(export_mod.share(get_session(), mode=mode), "Generated share URL")
 
