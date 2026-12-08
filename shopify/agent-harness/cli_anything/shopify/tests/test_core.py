@@ -335,3 +335,13 @@ def test_missing_env(monkeypatch, home):
 def test_bad_config(sess, home, bad):
     (home / "config.json").write_text(json.dumps(bad))
     assert run("status").exit_code == 1 and not sess.calls
+
+
+@pytest.mark.parametrize("text", ["null", "[]", "3", '"x"'])
+def test_non_object_config_and_audit_refused(tmp_path, text):
+    (tmp_path / "config.json").write_text(text)
+    with pytest.raises(ValueError, match="JSON object"):
+        sg.Config.load(tmp_path / "config.json")
+    (tmp_path / "audit.jsonl").write_text('{"key": "k"}\n' + text + "\n")
+    with pytest.raises(sg.GuardError, match="line 2 is unreadable"):
+        sg.Audit(tmp_path / "audit.jsonl").rows()

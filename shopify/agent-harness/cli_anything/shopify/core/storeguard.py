@@ -60,6 +60,8 @@ class Config:
         if not path.is_file():
             return cls()
         raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError(f"{path} must be a JSON object, got {type(raw).__name__}.")
         stores = raw.get("test_stores", [])
         if not isinstance(stores, list) or not all(isinstance(s, str) and s for s in stores):
             raise ValueError("test_stores must be a list of store names")
@@ -150,7 +152,10 @@ class Audit:
         for n, line in enumerate(self.path.read_text(encoding="utf-8").splitlines(), 1):
             if line.strip():
                 try:
-                    out.append(json.loads(line))
+                    row = json.loads(line)
+                    if not isinstance(row, dict):
+                        raise ValueError
+                    out.append(row)
                 except ValueError:
                     raise GuardError(f"{self.path} line {n} is unreadable. No write is sent until it is "
                                      "fixed: a lost row could hide an open attempt.") from None
