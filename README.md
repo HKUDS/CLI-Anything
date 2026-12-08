@@ -1336,6 +1336,13 @@ Each application received complete, production-ready CLI interfaces — not demo
 <td align="center">✅ 27</td>
 </tr>
 <tr>
+<td align="center"><strong>🐙 <a href="github-billing/agent-harness/">GitHub billing</a></strong></td>
+<td>GitHub billed usage per product, SKU and repo for a month. Net of discounts, org or user, read-only</td>
+<td><code>cli-anything-github-billing</code></td>
+<td>GitHub billing usage API</td>
+<td align="center">✅ 38</td>
+</tr>
+<tr>
 <td align="center"><strong>🟩 <a href="nsight-graphics/agent-harness/">Nsight Graphics CLI</a></strong></td>
 <td>GPU Debugging &amp; Profiling</td>
 <td><code>cli-anything-nsight-graphics</code></td>
