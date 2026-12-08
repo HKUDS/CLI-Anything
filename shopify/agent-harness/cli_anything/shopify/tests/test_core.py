@@ -50,8 +50,9 @@ def tx(id_, kind, amount, status="SUCCESS", parent=None, gateway="bogus"):
             "parentTransaction": {"id": f"gid://shopify/OrderTransaction/{parent}"} if parent else None}
 
 
-def order(txs, fos=(("1", "OPEN"),), more_lines=False, more_fos=False):
+def order(txs, fos=(("1", "OPEN"),), more_lines=False, more_fos=False, paid_in="USD"):
     return {"order": {"id": "gid://shopify/Order/1001", "name": "#1001", "test": True,
+                      "presentmentCurrencyCode": paid_in,
                       "currentTotalPriceSet": money("50.00"), "totalRefundedSet": money("0.00"),
                       "lineItems": {"nodes": [], "pageInfo": {"hasNextPage": more_lines}},
                       "fulfillmentOrders": {"nodes": [{"id": f"gid://shopify/FulfillmentOrder/{i}", "status": s}
@@ -61,6 +62,13 @@ def order(txs, fos=(("1", "OPEN"),), more_lines=False, more_fos=False):
 
 
 # ── pure ─────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("paid_in", ["EUR", None])
+def test_refund_plan_refuses_other_presentment_currency(paid_in):
+    o = order([tx("1", "SALE", "50.00")], paid_in=paid_in)["order"]
+    with pytest.raises(ShopifyError, match="Multi-currency"):
+        refunds.plan(o, Decimal("1"))
 
 
 def test_gid():
@@ -216,6 +224,7 @@ def test_refund_sends_idempotent_key_and_audits(sess, home):
     out = json.loads(run("refund", "create", "1001", "--amount", "10.00", "--yes").output)
     body = sess.calls[1]["body"]
     assert "@idempotent(key: $key)" in body["query"] and body["variables"]["key"] == out["key"]
+    assert "presentmentCurrencyCode" in sess.calls[0]["body"]["query"]
     t = body["variables"]["input"]["transactions"][0]
     assert t == {"orderId": "gid://shopify/Order/1001", "parentId": "gid://shopify/OrderTransaction/1",
                  "kind": "REFUND", "gateway": "bogus", "amount": "10.00"}
@@ -345,6 +354,13 @@ def test_non_object_config_and_audit_refused(tmp_path, text):
         sg.Config.load(tmp_path / "config.json")
     (tmp_path / "audit.jsonl").write_text('{"key": "k"}\n' + text + "\n")
     with pytest.raises(sg.GuardError, match="line 2 is unreadable"):
+        sg.Audit(tmp_path / "audit.jsonl").rows()
+
+
+@pytest.mark.parametrize("amount", ['"abc"', '"NaN"', '{"x": 1}'])
+def test_audit_row_with_bad_amount_refused(tmp_path, amount):
+    (tmp_path / "audit.jsonl").write_text('{"key": "k", "amount": ' + amount + '}\n')
+    with pytest.raises(sg.GuardError, match="line 1 is unreadable"):
         sg.Audit(tmp_path / "audit.jsonl").rows()
 
 

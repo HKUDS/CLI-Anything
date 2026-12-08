@@ -25,6 +25,7 @@ export SHOPIFY_ACCESS_TOKEN=shpat_...
 - Refund or fulfill failed with network error / timeout → don't re-run. Shopify may have done it. Every write is refused until `audit resolve`.
 - Error says `audit resolve --key K` → ask the user to check the order in Shopify admin. Resolve only with their answer.
 - Refund succeeded → don't re-run. A re-run refunds again.
+- Refund refused with "Multi-currency" → the buyer paid in another currency. Tell the user to refund in Shopify admin.
 - `retryable: true` on a read → wait, retry once.
 - `order get` `truncated` not empty, or a product with `variants_truncated: true` → the list is cut. Say so; don't treat it as all of them.
 

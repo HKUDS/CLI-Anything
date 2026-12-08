@@ -35,7 +35,7 @@ Scopes: `read_products`, `read_orders`, `write_orders`, `write_draft_orders`, `w
 
 ## Refunds (`core/refunds.py`)
 
-Shopify refunds against a parent payment (successful `SALE` or `CAPTURE`). Left on a parent = its amount - successful `REFUND`s that point at it. First parent with enough left is used. More than any single parent has → refused (split it, each part is its own guarded refund). A refund without a parent, a missing amount, a second currency → refused: can't tell what is left. Money only, no restock, no line items.
+Shopify refunds against a parent payment (successful `SALE` or `CAPTURE`). Left on a parent = its amount - successful `REFUND`s that point at it. First parent with enough left is used. More than any single parent has → refused (split it, each part is its own guarded refund). A refund without a parent, a missing amount, a second currency → refused: can't tell what is left. Order paid in another currency than the shop's (`presentmentCurrencyCode`) → refused: Shopify takes the refund amount in that currency, and caps are in shop currency. Refund those in Shopify admin. Money only, no restock, no line items.
 
 ## Nested lists
 

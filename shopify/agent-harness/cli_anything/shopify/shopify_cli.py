@@ -177,7 +177,7 @@ def product_list(st, limit, q):
 
 # ── orders ───────────────────────────────────────────────────────────
 
-ORDER_FIELDS = f"""id name createdAt test displayFinancialStatus displayFulfillmentStatus
+ORDER_FIELDS = f"""id name createdAt test displayFinancialStatus displayFulfillmentStatus presentmentCurrencyCode
   currentTotalPriceSet {{ {MONEY} }} totalRefundedSet {{ {MONEY} }}"""
 
 

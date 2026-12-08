@@ -4,6 +4,10 @@ Shopify refunds money against a parent transaction (a successful SALE or
 CAPTURE). Left on a parent = its amount - successful REFUNDs pointing at it.
 One refund = one parent. An amount no single parent covers is refused: split
 it yourself, each part is its own guarded refund.
+
+Shop currency only. When the buyer paid in another currency (presentment),
+Shopify takes refund amounts in that currency, so shopMoney sums and caps
+would be in the wrong one: refused, refund it in Shopify admin.
 """
 
 from __future__ import annotations
@@ -31,6 +35,10 @@ def plan(order: dict, amount: Decimal) -> dict:
     if not isinstance(order, dict):
         raise ShopifyError("Order not found.")
     _, currency = _money(order.get("currentTotalPriceSet"), "order total")
+    shown = order.get("presentmentCurrencyCode")
+    if not isinstance(shown, str) or shown.upper() != currency:
+        raise ShopifyError(f"Order {order.get('name')} was paid in {shown}, the shop runs in {currency}. "
+                           "Multi-currency refunds are not handled here. Refund it in Shopify admin.")
     txs = order.get("transactions")
     if not isinstance(txs, list):
         raise ShopifyError("order has no transactions list")
