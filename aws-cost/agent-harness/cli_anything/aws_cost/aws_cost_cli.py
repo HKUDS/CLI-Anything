@@ -106,10 +106,18 @@ def spend():
     """Billed spend."""
 
 
+def _account() -> str:
+    """Caller account from STS (free). Keys the cache."""
+    acct = call(_sts_factory().get_caller_identity).get("Account")
+    if not isinstance(acct, str) or not acct.isdigit():
+        raise SpendError(f"STS returned account {acct!r}, not an account id")
+    return acct
+
+
 @spend.command("month")
 @click.option("--month", help="YYYY-MM, UTC. Default: current month.")
 @click.option("--refresh", is_flag=True, help="Skip the cache. Costs $0.01 per page.")
-@click.option("--dry-run", is_flag=True, help="Cache hit, or what a fetch would cost. Sends nothing.")
+@click.option("--dry-run", is_flag=True, help="Cache hit, or what a fetch would cost. No Cost Explorer request (STS only, free).")
 @click.pass_obj
 @handle_error
 def spend_month(st, month, refresh, dry_run):
@@ -122,8 +130,9 @@ def spend_month(st, month, refresh, dry_run):
         raise ValueError(f"{month} has not started yet.")
     home = g.home()
     cache, log = g.Cache(home / "cache"), g.RequestLog(home / "requests.jsonl")
+    account = _account()
     with g.lock(home / ".lock"):
-        hit = None if refresh else cache.get(month, cfg.tag_key, now)
+        hit = None if refresh else cache.get(month, account, cfg.tag_key, now)
         if hit is not None:
             _out(st, {**hit, "requests_sent": 0})
             return
@@ -134,20 +143,21 @@ def spend_month(st, month, refresh, dry_run):
                       "usd_per_request": g.USD_PER_REQUEST, "requests_today": today,
                       "max_ce_requests_per_day": cfg.max_ce_requests_per_day,
                       "allowed": today < cfg.max_ce_requests_per_day},
-                 "Dry run. Nothing sent.")
+                 "Dry run. No Cost Explorer request sent.")
             return
         ce = _ce_factory()
         pages, token = [], None
         for n in range(1, MAX_PAGES + 1):
+            t = _now()  # a run can cross UTC midnight: count and stamp each page on its own day
+            today = log.today(t)
             if today >= cfg.max_ce_requests_per_day:
                 raise g.GuardError(
                     f"{today} Cost Explorer request(s) sent today, cap is {cfg.max_ce_requests_per_day} "
                     f"(${g.USD_PER_REQUEST} each). Nothing sent"
                     + (f" for page {n}; no partial total" if pages else "")
                     + ". Raise max_ce_requests_per_day in config.json or wait for tomorrow (UTC).")
-            log.append({"ts": now.isoformat(timespec="seconds"), "month": month, "page": n,
-                        "tag_key": cfg.tag_key})
-            today += 1
+            log.append({"ts": t.isoformat(timespec="seconds"), "month": month, "page": n,
+                        "account": account, "tag_key": cfg.tag_key})
             page = call(ce.get_cost_and_usage, **request(start, end, cfg.tag_key, token))
             pages.append(page)
             token = page.get("NextPageToken")
@@ -159,7 +169,7 @@ def spend_month(st, month, refresh, dry_run):
         complete = settled(end, now) and not estimated
         result = build(month, rows[0][3] if rows else "USD", rows, complete=complete,
                        aws_estimated=estimated, tag_key=cfg.tag_key)
-        cache.put(month, cfg.tag_key, result, final=complete, now=now)
+        cache.put(month, account, cfg.tag_key, result, final=complete, now=now)
     _out(st, {**result, "cache": {"hit": False, "fetched_at": now.isoformat(timespec="seconds"),
                                   "final": complete},
               "requests_sent": len(pages)})

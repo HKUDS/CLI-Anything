@@ -67,10 +67,12 @@ class TestCLISubprocess:
         r = _run(["--json", "spend", "month", "--month", "2026-13"], env=_no_key_env(tmp_path))
         assert r.returncode == 1 and "YYYY-MM" in json.loads(r.stdout)["error"]
 
-    def test_dry_run_needs_no_credentials(self, tmp_path):
+    def test_dry_run_without_credentials_logs_nothing(self, tmp_path):
+        # The cache is per account, so even a dry run asks STS (free) who you are.
         r = _run(["--json", "spend", "month", "--month", "2026-01", "--dry-run"], env=_no_key_env(tmp_path))
         out = json.loads(r.stdout)
-        assert r.returncode == 0 and out["dry_run"] is True
+        assert r.returncode == 1 and out["code"] == "no_credentials"
+        assert not (tmp_path / "home" / "requests.jsonl").exists() and not list(tmp_path.rglob("requests.jsonl"))
 
 
 @pytest.mark.skipif(not os.environ.get("CLI_ANYTHING_AWS_COST_LIVE"), reason="CLI_ANYTHING_AWS_COST_LIVE not set")

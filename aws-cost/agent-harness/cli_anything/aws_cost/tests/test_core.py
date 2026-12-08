@@ -47,8 +47,10 @@ class FakeCE:
 
 
 class FakeSTS:
+    account = "123456789012"
+
     def get_caller_identity(self):
-        return {"Account": "123456789012", "Arn": "arn:aws:iam::123456789012:user/me"}
+        return {"Account": self.account, "Arn": f"arn:aws:iam::{self.account}:user/me"}
 
 
 @pytest.fixture
@@ -260,3 +262,51 @@ def test_non_object_config_is_value_error(tmp_path, text):
     (tmp_path / "config.json").write_text(text)
     with pytest.raises(ValueError, match="JSON object"):
         g.Config.load(tmp_path / "config.json")
+
+
+def test_cache_is_per_account(ce, home, monkeypatch):
+    """Codex #822 P1: a profile switch must not serve another account's totals."""
+    ce.replies += [page([group("AmazonEC2", "project$a", "10")]), page([group("AmazonEC2", "project$b", "99")])]
+    assert json.loads(run("spend", "month", "--month", "2026-11").output)["total"] == "10"
+    monkeypatch.setattr(FakeSTS, "account", "210987654321")
+    out = json.loads(run("spend", "month", "--month", "2026-11").output)
+    assert out["cache"]["hit"] is False and out["total"] == "99" and len(ce.calls) == 2
+    monkeypatch.setattr(FakeSTS, "account", "123456789012")
+    assert json.loads(run("spend", "month", "--month", "2026-11").output)["cache"]["hit"] is True
+
+
+def test_bad_sts_account_refused_before_any_ce_call(ce, home, monkeypatch):
+    monkeypatch.setattr(FakeSTS, "account", None)
+    assert run("spend", "month", "--month", "2026-11").exit_code == 1 and not ce.calls
+
+
+def test_make_ce_has_no_automatic_retries():
+    """Codex #822 P2: every attempt must be logged and capped, so botocore may not retry."""
+    from cli_anything.aws_cost.core.client import make_ce
+
+    assert make_ce().meta.config.retries["total_max_attempts"] == 1
+
+
+def test_pages_after_utc_midnight_counted_on_new_day(ce, home, monkeypatch):
+    """Codex #822 P2: each page is stamped and counted with its own UTC day."""
+    cap(home, 3)
+    log = g.RequestLog(home / "requests.jsonl")
+    late = datetime(2026, 12, 8, 23, 59, 58, tzinfo=timezone.utc)
+    for _ in range(2):
+        log.append({"ts": late.isoformat(), "month": "2026-10", "page": 1, "tag_key": "project"})
+    after = late + timedelta(seconds=5)  # 2026-12-09
+    times = iter([late, late, after])
+    monkeypatch.setattr(cli_mod, "_now", lambda: next(times, after))
+    ce.replies += [page([group("S3", "project$", "1")], token="t"), page([group("S3", "project$", "2")])]
+    r = run("spend", "month", "--month", "2026-11")
+    # Page 2 is the 1st request of the new day, not the 4th of the old one.
+    assert r.exit_code == 0, r.output
+    assert [x["ts"][:10] for x in log.rows()] == ["2026-12-08"] * 3 + ["2026-12-09"]
+
+
+def test_cache_entry_with_other_account_inside_is_a_miss(tmp_path):
+    c = g.Cache(tmp_path)
+    c.put("2026-11", "111111111111", "project", {"total": "1"}, final=True, now=NOW)
+    p = c.path("2026-11", "111111111111", "project")
+    p.write_text(p.read_text().replace("111111111111", "222222222222"))
+    assert c.get("2026-11", "111111111111", "project", NOW) is None

@@ -19,7 +19,7 @@ export AWS_PROFILE=...
 
 - Put `--json` right after the command name.
 - Every cache miss costs $0.01 per page. Don't loop. Don't pass `--refresh` unless the user asks for fresh numbers.
-- Unsure if a call costs money → `--dry-run` first (cache hit or price, sends nothing).
+- Unsure if a call costs money → `--dry-run` first (cache hit or price, no Cost Explorer request).
 - `GuardError` = daily cap reached or request log broken. Don't retry. Tell the user. Don't edit `config.json` yourself.
 - `complete: false` → month open, just closed, or AWS still marks it `Estimated`.
 - `project: null` = untagged spend. Tag key must be an activated cost allocation tag.

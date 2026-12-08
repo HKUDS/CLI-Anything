@@ -17,12 +17,14 @@ Phase 3b of [HKUDS/CLI-Anything#791](https://github.com/HKUDS/CLI-Anything/issue
 
 AWS charges $0.01 per Cost Explorer request. An agent in a loop can run up a bill on reads alone. `core/guard.py`:
 
-- Cache `~/.cli-anything-aws-cost/cache/<YYYY-MM>-<hash>.json`. Complete month: forever. Open or `Estimated` month: 6 h. `--refresh` skips it.
+- Cache `~/.cli-anything-aws-cost/cache/<YYYY-MM>-<hash>.json`, keyed by month, account (STS `GetCallerIdentity`, free) and tag key. Switching `AWS_PROFILE` to another account → miss, never the other account's totals. Complete month: forever. Open or `Estimated` month: 6 h. `--refresh` skips it.
+- No botocore automatic retries (`total_max_attempts: 1`): each attempt costs $0.01 and must be logged and capped. Throttled → error with `retryable: true`.
+- Each page re-reads the clock: a run crossing UTC midnight counts and stamps later pages on the new day.
 - Cap: `max_ce_requests_per_day` in `config.json`, default 20, UTC day. Counted from `requests.jsonl`. Checked before every page.
 - Log row written and fsynced before each request. Can't write → nothing sent.
 - Log unreadable → refused. A lost log would reset the cap.
 - One file lock across cache check, cap check, all pages, cache write. Two runs can't both pass the cap.
-- `--dry-run`: cache hit, or cap state and price. Sends nothing, needs no credentials.
+- `--dry-run`: cache hit, or cap state and price. No Cost Explorer request. Asks STS (free) for the account, so it needs credentials.
 - Cap hit mid-pagination, `RequestChangedException`, `InvalidNextTokenException`, any error on a later page → error, no partial total, no cache write. Pages already sent stay counted.
 
 ```json

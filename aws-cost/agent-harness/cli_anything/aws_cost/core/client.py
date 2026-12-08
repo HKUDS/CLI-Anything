@@ -21,9 +21,12 @@ RETRYABLE = {"LimitExceededException", "ThrottlingException", "ServiceUnavailabl
 
 
 def make_ce():
+    """No automatic retries: each attempt costs $0.01 and must go through the
+    request log and the daily cap. A throttled call fails retryable instead."""
     import boto3
+    from botocore.config import Config
 
-    return boto3.client("ce", region_name=REGION)
+    return boto3.client("ce", region_name=REGION, config=Config(retries={"total_max_attempts": 1}))
 
 
 def make_sts():

@@ -123,14 +123,18 @@ class RequestLog:
 
 
 class Cache:
+    """One entry per (month, account, tag key). The account is in the key so
+    a profile switch never serves another account's totals."""
+
     def __init__(self, directory: Path):
         self.dir = directory
 
-    def path(self, month: str, tag_key: str) -> Path:
-        return self.dir / f"{month}-{hashlib.sha256(tag_key.encode()).hexdigest()[:12]}.json"
+    def path(self, month: str, account: str, tag_key: str) -> Path:
+        h = hashlib.sha256(f"{account}\0{tag_key}".encode()).hexdigest()[:12]
+        return self.dir / f"{month}-{h}.json"
 
-    def get(self, month: str, tag_key: str, now: datetime) -> dict | None:
-        p = self.path(month, tag_key)
+    def get(self, month: str, account: str, tag_key: str, now: datetime) -> dict | None:
+        p = self.path(month, account, tag_key)
         if not p.is_file():
             return None
         try:
@@ -139,16 +143,17 @@ class Cache:
             final, result = bool(c["final"]), c["result"]
         except (ValueError, KeyError, TypeError):
             return None  # unreadable cache = miss, refetch under the cap
-        if c.get("tag_key") != tag_key or not isinstance(result, dict):
+        if c.get("tag_key") != tag_key or c.get("account") != account or not isinstance(result, dict):
             return None
         if not final and now - fetched >= OPEN_TTL:
             return None
         return {**result, "cache": {"hit": True, "fetched_at": c["fetched_at"], "final": final}}
 
-    def put(self, month: str, tag_key: str, result: dict, final: bool, now: datetime) -> None:
+    def put(self, month: str, account: str, tag_key: str, result: dict, final: bool, now: datetime) -> None:
         self.dir.mkdir(parents=True, exist_ok=True)
-        p = self.path(month, tag_key)
+        p = self.path(month, account, tag_key)
         tmp = p.with_suffix(".tmp")
         tmp.write_text(json.dumps({"fetched_at": now.isoformat(timespec="seconds"), "final": final,
-                                   "tag_key": tag_key, "result": result}), encoding="utf-8")
+                                   "account": account, "tag_key": tag_key, "result": result}),
+                       encoding="utf-8")
         tmp.replace(p)

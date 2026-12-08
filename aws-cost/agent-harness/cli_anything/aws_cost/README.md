@@ -39,7 +39,8 @@ No args → REPL.
 
 - Cache: complete month forever, open month 6 h.
 - Cap per UTC day, checked before every page. Log row written before each request.
-- `--dry-run` sends nothing.
+- `--dry-run` sends no Cost Explorer request (STS only, free).
+- Cache is per account: switching profile never shows another account's totals.
 - Any page error → no total, no cache.
 
 ## Tests
