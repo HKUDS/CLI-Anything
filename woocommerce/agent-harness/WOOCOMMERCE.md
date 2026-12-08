@@ -9,7 +9,7 @@ Phase 4 (storefronts) of [HKUDS/CLI-Anything#791](https://github.com/HKUDS/CLI-A
 | Command | Call | Guard |
 |---|---|---|
 | `status` | `GET /settings/general/woocommerce_currency` | read |
-| `product list` | `GET /products`, paged (`per_page` 100, `X-WP-TotalPages`) | read |
+| `product list` | `GET /products`, paged (same `per_page` on every page, max 100, `X-WP-TotalPages`) | read |
 | `order list`, `order get` | `GET /orders`, `GET /orders/{id}` | read |
 | `order complete` | `PUT /orders/{id}` `{"status": "completed"}` | `--yes` |
 | `order note` | `POST /orders/{id}/notes` | `--customer` (emails buyer): `--yes` |
@@ -52,6 +52,8 @@ Assumes one `CLI_ANYTHING_WOOCOMMERCE_HOME` per store, the audit log only writte
 ## Errors
 
 `{"error", "type", "code", "retryable"}`, exit 1. `GuardError` = safety rule. `retryable: true` only on reads.
+
+A write that gets a redirect (3xx) is not followed: `requests` would resend a POST as a GET. Recorded as failed, code `redirect`. Set `WOOCOMMERCE_URL` to the address in the error.
 
 ## Layout
 

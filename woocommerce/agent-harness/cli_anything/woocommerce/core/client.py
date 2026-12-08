@@ -3,6 +3,8 @@
 {store}/wp-json/wc/v3/..., HTTP Basic (consumer key / secret) over HTTPS only:
 keys in a query string end up in logs, and plain HTTP would send them in clear.
 Money: decimal strings, 2 dp. Pages: per_page (10 default), X-WP-TotalPages.
+Every page of one list uses the same per_page: page N is rows (N-1)*per_page on.
+Writes don't follow redirects: requests turns a redirected POST into a GET.
 No idempotency keys: the open-attempt rule in storeguard.py is the only
 guard against a double write.
 """
@@ -63,7 +65,7 @@ class WooClient:
 
     def _call(self, method: str, path: str, params=None, body=None):
         resp = self.session.request(method, self.base + path, params=params, json=body, auth=self.auth,
-                                    timeout=60)
+                                    timeout=60, allow_redirects=method == "GET")
         try:
             data = resp.json(parse_float=Decimal)
         except ValueError:
@@ -83,9 +85,9 @@ class WooClient:
         return resp, data
 
     def list_all(self, path: str, params: dict, limit: int) -> list:
-        out, page = [], 1
+        out, page, per_page = [], 1, min(PER_PAGE, limit)
         while len(out) < limit:
-            resp, data = self.get(path, {**params, "per_page": min(PER_PAGE, limit - len(out)), "page": page})
+            resp, data = self.get(path, {**params, "per_page": per_page, "page": page})
             if not isinstance(data, list):
                 raise WooError(f"{path} reply is not a list")
             out.extend(data)
@@ -102,6 +104,10 @@ class WooClient:
             resp, data = self._call(method, path, body=body)
         except OSError as e:
             raise Outcome("unknown", f"Network error: {type(e).__name__}.", "network") from None
+        if 300 <= resp.status_code < 400:
+            raise Outcome("failed", f"Store answered HTTP {resp.status_code}, a redirect to "
+                          f"{resp.headers.get('Location') or 'another address'}. Nothing was sent on. "
+                          f"Set WOOCOMMERCE_URL to the address it redirects to.", "redirect")
         if resp.status_code >= 500 or not isinstance(data, dict):
             raise Outcome("unknown", f"WooCommerce HTTP {resp.status_code}, no usable reply.",
                           str(resp.status_code))

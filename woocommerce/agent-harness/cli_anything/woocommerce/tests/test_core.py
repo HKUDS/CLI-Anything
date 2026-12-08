@@ -30,8 +30,9 @@ class FakeSession:
     def __init__(self):
         self.replies, self.calls = [], []
 
-    def request(self, method, url, params=None, json=None, auth=None, timeout=None):
-        self.calls.append({"method": method, "url": url, "params": params, "body": json, "auth": auth})
+    def request(self, method, url, params=None, json=None, auth=None, timeout=None, allow_redirects=True):
+        self.calls.append({"method": method, "url": url, "params": params, "body": json, "auth": auth,
+                           "allow_redirects": allow_redirects})
         r = self.replies.pop(0)
         if isinstance(r, Exception):
             raise r
@@ -78,11 +79,23 @@ def test_list_all_pages_and_auth():
     assert s.calls[1]["params"]["page"] == 2 and s.calls[0]["params"]["per_page"] == 100
 
 
+def test_list_all_keeps_per_page_across_pages():
+    """page=2 means rows per_page..2*per_page: a smaller per_page on page 2 would repeat rows."""
+    s = FakeSession()
+    c = WooClient(URL, KEY, SECRET, session=s)
+    s.replies += [ok([{"id": i} for i in range(100)], {"X-WP-TotalPages": "3"}),
+                  ok([{"id": i} for i in range(100, 200)], {"X-WP-TotalPages": "3"})]
+    got = c.list_all("/orders", {}, 150)
+    assert [x["id"] for x in got] == list(range(150))
+    assert [x["params"]["per_page"] for x in s.calls] == [100, 100]
+
+
 @pytest.mark.parametrize("reply,state", [
     (FakeResp(400, {"code": "woocommerce_rest_invalid", "message": "no"}), "failed"),
     (FakeResp(500, {"code": "x", "message": "gateway down"}), "unknown"),
     (FakeResp(200, "<html>"), "unknown"),
     (OSError("reset"), "unknown"),
+    (FakeResp(301, "", {"Location": "https://www.shop.example.com/wp-json/wc/v3/orders/7/refunds"}), "failed"),
 ])
 def test_write_outcomes(reply, state):
     s = FakeSession()
@@ -90,6 +103,7 @@ def test_write_outcomes(reply, state):
     with pytest.raises(sg.Outcome) as e:
         WooClient(URL, KEY, SECRET, session=s).write("POST", "/orders/7/refunds", {})
     assert e.value.state == state
+    assert s.calls[0]["allow_redirects"] is False
 
 
 def test_read_error_never_shows_keys():
@@ -255,4 +269,11 @@ def test_non_object_config_and_audit_refused(tmp_path, text):
         sg.Config.load(tmp_path / "config.json")
     (tmp_path / "audit.jsonl").write_text('{"key": "k"}\n' + text + "\n")
     with pytest.raises(sg.GuardError, match="line 2 is unreadable"):
+        sg.Audit(tmp_path / "audit.jsonl").rows()
+
+
+@pytest.mark.parametrize("amount", ['"abc"', '"NaN"', '{"x": 1}'])
+def test_audit_row_with_bad_amount_refused(tmp_path, amount):
+    (tmp_path / "audit.jsonl").write_text('{"key": "k", "amount": ' + amount + '}\n')
+    with pytest.raises(sg.GuardError, match="line 1 is unreadable"):
         sg.Audit(tmp_path / "audit.jsonl").rows()

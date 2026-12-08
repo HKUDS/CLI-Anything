@@ -155,8 +155,10 @@ class Audit:
                     row = json.loads(line)
                     if not isinstance(row, dict):
                         raise ValueError
+                    if row.get("amount") is not None and not Decimal(str(row["amount"])).is_finite():
+                        raise ValueError
                     out.append(row)
-                except ValueError:
+                except (ValueError, InvalidOperation):
                     raise GuardError(f"{self.path} line {n} is unreadable. No write is sent until it is "
                                      "fixed: a lost row could hide an open attempt.") from None
         return out
