@@ -56,7 +56,7 @@ cli-anything-devfinance --json report runway       # months of cash left
 cli-anything-devfinance --json find unused         # off-but-billed servers, domains about to renew
 ```
 
-Run `pull` monthly (cron). Burn and runway average the months you have snapshots for. Months where a source failed, came back partial or wasn't pulled are left out and listed in `incomplete_months`.
+Run `pull` monthly (cron). Burn and runway average the months you have snapshots for. Months where a source failed, came back partial or wasn't pulled are left out and listed in `incomplete_months`. A billed month not final yet is partial: `pull --month M` once it settles.
 
 ## Push spend to Firefly III
 
@@ -75,6 +75,7 @@ Refused when the account's currency differs from the lines (`--currency` picks w
 |---|---|
 | `sources` | enabled + installed per source, install line |
 | `pull [--source S]` | fetch, save snapshot. One source failing doesn't stop the rest. Enabled sources left out by `--source` → snapshot incomplete |
+| `pull --month M` | past month: re-fetch billed sources once final, merge into that month's snapshot |
 | `report month [--month YYYY-MM]` | totals per currency + base, per source |
 | `report project [--month YYYY-MM]` | revenue, spend, net per project. Config map, then vendor tag, then `unassigned` |
 | `report burn [--months N]` | average revenue, spend, net |

@@ -881,7 +881,7 @@ def test_resolve_order():
     assert resolve(P("porkbun", "spend", "1", "domain:b.com"), idx) == UNASSIGNED       # 3.
 
 
-SPEND_OUT = {"month": "2026-11", "currency": "USD", "complete": False, "estimate": True, "total": "3.50",
+SPEND_OUT = {"month": "2026-11", "currency": "USD", "complete": True, "estimate": False, "total": "3.50",
              "lines": [{"item": "service:EC2", "amount": "3.00", "project": "web"},
                        {"item": "service:S3", "amount": "0.50", "project": None}]}
 AWS_ROUTE = ("cli-anything-aws-cost", ("spend", "month", "--month", "2026-11"))
@@ -890,8 +890,15 @@ AWS_ROUTE = ("cli-anything-aws-cost", ("spend", "month", "--month", "2026-11"))
 def test_spend_fetch():
     lines = _spend.fetch("aws", "cli-anything-aws-cost", fake_run({AWS_ROUTE: SPEND_OUT}), "2026-11")
     assert [(x.item, x.amount, x.project, x.estimate, x.kind) for x in lines] == [
-        ("service:EC2 @web", Decimal("3.00"), "web", True, "spend"),
-        ("service:S3", Decimal("0.50"), None, True, "spend")]
+        ("service:EC2 @web", Decimal("3.00"), "web", False, "spend"),
+        ("service:S3", Decimal("0.50"), None, False, "spend")]
+
+
+def test_spend_fetch_unfinished_month_is_partial_with_lines():
+    with pytest.raises(PartialSource, match="pull --month 2026-11") as e:
+        _spend.fetch("aws", "cli-anything-aws-cost",
+                     fake_run({AWS_ROUTE: {**SPEND_OUT, "complete": False, "estimate": True}}), "2026-11")
+    assert [x.estimate for x in e.value.lines] == [True, True]
 
 
 @pytest.mark.parametrize("change", [
@@ -984,3 +991,50 @@ def test_non_object_config_is_value_error(tmp_path, text):
     (tmp_path / "config.json").write_text(text)
     with pytest.raises(ValueError, match="JSON object"):
         Config.load(tmp_path / "config.json")
+
+
+def _spend_reply(month, amount, complete):
+    return {"month": month, "currency": "USD", "complete": complete, "estimate": not complete,
+            "total": amount, "lines": [{"item": "service:EC2", "amount": amount, "project": None}]}
+
+
+def test_unfinished_billed_month_left_out_of_burn_until_settled(monkeypatch, home):
+    """Codex #795 P1: an unfinished billed month must not count as a full month."""
+    write_config(home, sources=["stripe", "aws"])
+    aws_nov = ("cli-anything-aws-cost", ("spend", "month", "--month", "2026-11"))
+    stripe = ("cli-anything-stripe", ("report", "mrr", "--by", "product"))
+    use(monkeypatch, {stripe: STRIPE_OUT, aws_nov: _spend_reply("2026-11", "5.00", False)})
+    monkeypatch.setattr(devfinance_cli, "_now", lambda: NOW.replace(month=11))
+    assert json.loads(cli("pull").output)["sources"]["aws"]["status"] == "partial"
+    monkeypatch.setattr(devfinance_cli, "_now", lambda: NOW)
+    b = json.loads(cli("report", "burn", "--months", "1").output)
+    assert b["months_used"] == [] and "aws" in b["incomplete_months"]["2026-11"][0]
+    run = use(monkeypatch, {aws_nov: _spend_reply("2026-11", "80.00", True)})
+    out = json.loads(cli("pull", "--month", "2026-11").output)
+    assert out["refetched"] == ["aws"] and out["errors"] == {} and [c[0] for c in run.calls] == ["cli-anything-aws-cost"]
+    b = json.loads(cli("report", "burn", "--months", "1").output)
+    assert b["months_used"] == ["2026-11"] and b["avg_spend_base"] == "80.00"
+    assert b["estimate"] is True  # stripe MRR is still list price
+    nov = json.loads(cli("report", "month", "--month", "2026-11").output)
+    assert nov["complete"] is True and nov["revenue_base"] == "1500.00"  # stripe kept from November
+
+
+@pytest.mark.parametrize("args,msg", [
+    (["--month", "2026-12"], "only a past month"), (["--month", "2026-1"], "YYYY-MM"),
+    (["--month", "2026-10"], "No snapshot for 2026-10"),
+    (["--month", "2026-11", "--source", "stripe"], "No billed source"),
+])
+def test_pull_month_refused(monkeypatch, home, args, msg):
+    write_config(home, sources=["stripe", "aws"])
+    run = use(monkeypatch, {})
+    r = cli("pull", *args)
+    assert r.exit_code == 1 and msg in json.loads(r.output)["error"] and not run.calls
+
+
+def test_burn_estimate_false_when_only_billed_final_lines(monkeypatch, home):
+    """Codex #795 P2: burn says whether its months hold estimates."""
+    write_config(home, sources=["aws"])
+    use(monkeypatch, {("cli-anything-aws-cost", ("spend", "month", "--month", "2026-12")):
+                      _spend_reply("2026-12", "9.00", True)})
+    cli("pull")
+    assert json.loads(cli("report", "burn", "--months", "1").output)["estimate"] is False

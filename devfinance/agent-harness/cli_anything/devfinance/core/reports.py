@@ -94,9 +94,11 @@ def burn(month_snaps: dict, months: int, base: str, fx: dict, expected=()) -> di
     incomplete = {m: sorted(gaps(month_snaps[m], expected)) for m in window
                   if gaps(month_snaps[m], expected)}
     used = [m for m in window if m not in incomplete]
-    revs, spends, miss_r, miss_s = [], [], set(), set()
+    revs, spends, miss_r, miss_s, estimate = [], [], set(), set(), False
     for m in used:
-        t = totals([Line.from_dict(d) for d in month_snaps[m]["lines"]])
+        lines = [Line.from_dict(d) for d in month_snaps[m]["lines"]]
+        estimate = estimate or any(x.estimate for x in lines)
+        t = totals(lines)
         r, mr = to_base(t["revenue"], base, fx)
         s, ms = to_base(t["spend"], base, fx)
         miss_r |= set(mr)
@@ -116,6 +118,7 @@ def burn(month_snaps: dict, months: int, base: str, fx: dict, expected=()) -> di
         "avg_net_base": None if net is None else fmt(net, base),
         "avg_net_exact": None if net is None else str(net),  # runway uses this, not the rounded one
         "missing_fx": sorted(miss_r | miss_s),
+        "estimate": estimate,  # any list-price / forecast line in the months used
     }
 
 

@@ -20,6 +20,7 @@ Sources: `cli-anything-stripe`, `cli-anything-hetzner`, `cli-anything-porkbun` (
 ## Rules for agents
 
 - Run `pull` before any `report`. Reports read the latest snapshot.
+- Billed source `partial: ... not final yet` → normal for the current month. After the month settles, `pull --month YYYY-MM` fills it in.
 - `estimate: true` → say so when you repeat the number. Stripe, Hetzner, Porkbun are always estimates. Billed sources are final only after month end.
 - `report project` `unassigned` spend → ask the user which project it belongs to, then add the id to `projects` in config only with their answer.
 - AWS source: each uncached pull costs $0.01 per page. Don't loop `pull`.
@@ -34,6 +35,7 @@ Sources: `cli-anything-stripe`, `cli-anything-hetzner`, `cli-anything-porkbun` (
 
 ```bash
 cli-anything-devfinance --json pull [--source stripe]
+cli-anything-devfinance --json pull --month 2026-11     # past month: billed sources only
 cli-anything-devfinance --json report month [--month 2026-12]
 cli-anything-devfinance --json report project [--month 2026-12]
 cli-anything-devfinance --json report burn --months 3

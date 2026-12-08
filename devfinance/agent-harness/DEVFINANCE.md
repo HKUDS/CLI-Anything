@@ -26,6 +26,14 @@ The four spend harnesses print one shared shape, read by `sources/_spend.py`:
 
 Wrong month, `total` ≠ sum of lines, missing `project` field, non-string amount → that source failed. `estimate = not complete`.
 
+`complete: false` (month not final) → source status `partial`, lines kept. So the month is incomplete and burn leaves it out: a half-month of spend would read as a whole one. After the vendor settles (~3 days after month end):
+
+```bash
+cli-anything-devfinance --json pull --month 2026-11
+```
+
+Re-fetches only the enabled billed sources (aws, openai, github, vercel) for that past month and saves a new snapshot for it. Stripe, Hetzner, Porkbun lines are kept from the month's own latest snapshot: they only report now. No snapshot for that month → refused.
+
 ## Why subprocess, not import
 
 Each harness is its own pip package. Importing one from another would tie versions together and break when one isn't installed. The JSON each prints is the contract. Missing CLI → that source fails with a `pip install` line, the other sources still run.
@@ -53,7 +61,7 @@ Stripe, Hetzner and Porkbun only answer "what is it now". So `pull` saves a snap
              "porkbun": {"status": "partial", "error": "no renewal price for b.zz", "lines": 3}}}
 ```
 
-`report burn --months N` takes the latest snapshot of each month and averages the last N months that have one. Run `pull` once a month (cron) and history builds up.
+`report burn --months N` takes the latest snapshot of each month and averages the last N months that have one. Run `pull` once a month (cron) and history builds up. With billed sources, also run `pull --month <last month>` after the 3rd. Burn and runway carry `estimate: true` when any line in the months used is an estimate.
 
 ### Completeness (`core/coverage.py`)
 

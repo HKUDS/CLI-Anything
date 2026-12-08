@@ -23,6 +23,8 @@ KNOWN_SOURCES = ["stripe", "hetzner", "porkbun", "aws", "openai", "github", "ver
 # Default when config has no "sources". The spend-only sources are opt-in, so
 # a pull never fails on a harness you never installed.
 DEFAULT_SOURCES = ["stripe", "hetzner", "porkbun"]
+# Billed by calendar month: can be asked for a past month (pull --month).
+BILLED_SOURCES = ["aws", "openai", "github", "vercel"]
 UNASSIGNED = "unassigned"
 
 

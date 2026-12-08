@@ -16,6 +16,7 @@ import calendar
 import functools
 import json
 import os
+import re
 import shlex
 import shutil
 import sys
@@ -27,7 +28,7 @@ import click
 
 from cli_anything.devfinance import __version__
 from cli_anything.devfinance.core import ledger as led
-from cli_anything.devfinance.core.config import KNOWN_SOURCES, Config
+from cli_anything.devfinance.core.config import BILLED_SOURCES, KNOWN_SOURCES, Config
 from cli_anything.devfinance.core.coverage import CONTRACT_ERRORS, collect, gaps
 from cli_anything.devfinance.core.model import Line
 from cli_anything.devfinance.core.money import fmt
@@ -154,9 +155,11 @@ def sources(st):
 @cli.command()
 @click.option("--source", "only", multiple=True, type=click.Choice(KNOWN_SOURCES),
               help="Only these. Repeatable. Default: enabled sources in config.")
+@click.option("--month", "past", help="YYYY-MM, a past month: re-fetch its billed sources "
+                                     "(aws, openai, github, vercel) into that month's snapshot.")
 @click.pass_obj
 @handle_error
-def pull(st, only):
+def pull(st, only, past):
     """Fetch every source, save a dated snapshot. One failing source doesn't stop the rest.
 
     An enabled source left out by --source is recorded in errors, so the
@@ -166,6 +169,8 @@ def pull(st, only):
     names = list(dict.fromkeys(only or cfg.sources))
     now = _now()
     month = now.strftime("%Y-%m")
+    if past is not None:
+        return _pull_past(st, cfg, names, past, month, now)
     records = {n: {"status": "not_pulled", "error": "left out by --source", "lines": 0}
                for n in cfg.sources if n not in names}
     lines: list[Line] = []
@@ -181,6 +186,34 @@ def pull(st, only):
     _out(st, {"snapshot": str(path), "month": month, "lines": len(lines),
               "by_source": {n: r["lines"] for n, r in records.items() if r["status"] in ("ok", "partial")},
               "sources": dict(sorted(records.items())), "errors": gaps(snap, cfg.sources)})
+
+
+def _pull_past(st, cfg: Config, names: list, past: str, current: str, now: datetime):
+    """Billed sources re-fetched for a closed month, merged into its latest
+    snapshot. The other sources only report "now", so their lines stay as
+    pulled during that month."""
+    if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", past):
+        raise ValueError(f"--month must be YYYY-MM, got {past!r}")
+    if past >= current:
+        raise ValueError(f"--month {past}: only a past month (before {current}). Use plain `pull` for this one.")
+    billed = [n for n in names if n in BILLED_SOURCES and n in cfg.sources]
+    if not billed:
+        raise ValueError("No billed source to re-fetch. --month works for enabled aws, openai, github, vercel.")
+    base = latest_per_month(load_all(_home())).get(past)
+    if base is None:
+        raise RuntimeError(f"No snapshot for {past}. Stripe, Hetzner, Porkbun only report now, so a past "
+                           "month can't be built from scratch.")
+    records = dict(base["sources"]) if isinstance(base.get("sources"), dict) else {}
+    if not records:
+        raise RuntimeError(f"Snapshot for {past} is too old to merge into (no per-source status). Pull again.")
+    lines = [Line.from_dict(d) for d in base["lines"] if d["source"] not in billed]
+    for name in billed:
+        r = collect(name, lambda: _fetch(name, past, cfg))
+        records[name] = r.record()
+        lines.extend(r.lines)
+    path = save(_home(), lines, records, now, month=past)
+    _out(st, {"snapshot": str(path), "month": past, "refetched": billed, "lines": len(lines),
+              "sources": dict(sorted(records.items())), "errors": gaps({"sources": records}, cfg.sources)})
 
 
 def _fetch(name: str, month: str, cfg: Config) -> list:
@@ -258,7 +291,7 @@ def report_runway(st, months):
     out = {"base_currency": cfg.base_currency, "months_used": b["months_used"],
            "incomplete_months": b["incomplete_months"],
            "cash_base": None if cash_base is None else fmt(cash_base, cfg.base_currency),
-           "avg_net_base": b["avg_net_base"], "missing_fx": missing,
+           "avg_net_base": b["avg_net_base"], "missing_fx": missing, "estimate": b["estimate"],
            "months": None, "status": None,
            "note": "Estimate from list prices and MRR. Not financial advice."}
     if not missing and b["avg_net_exact"] is not None:
