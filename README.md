@@ -1308,6 +1308,13 @@ Each application received complete, production-ready CLI interfaces — not demo
 <td align="center">✅ 26</td>
 </tr>
 <tr>
+<td align="center"><strong>▲ <a href="vercel/agent-harness/">Vercel</a></strong></td>
+<td>Vercel billed charges per SKU and project for a month (LA charge days). Read-only, decimal totals, no partial sums</td>
+<td><code>cli-anything-vercel</code></td>
+<td>Vercel billing charges API (FOCUS)</td>
+<td align="center">✅ 41</td>
+</tr>
+<tr>
 <td align="center"><strong>🎨 Sketch</strong></td>
 <td>UI Design</td>
 <td><code>sketch-cli</code></td>

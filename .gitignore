@@ -280,6 +280,10 @@
 !/calibre/agent-harness/
 !/safari/
 !/safari/agent-harness/
+!/vercel/
+/vercel/*
+/vercel/.*
+!/vercel/agent-harness/
 !/unrealinsights/agent-harness/
 !/firefly-iii/agent-harness/
 !/nsight-graphics/agent-harness/
