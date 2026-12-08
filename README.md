@@ -1385,6 +1385,13 @@ Each application received complete, production-ready CLI interfaces — not demo
 <td align="center">✅ <a href="tigris/agent-harness/">New</a></td>
 </tr>
 <tr>
+<td align="center"><strong>💳 <a href="stripe/agent-harness/">Stripe</a></strong></td>
+<td>Payments: products, prices, payment links, refunds, MRR/churn. Test mode by default, refund caps, audit log</td>
+<td><code>cli-anything-stripe</code></td>
+<td>Stripe REST API</td>
+<td align="center">✅ 96</td>
+</tr>
+<tr>
 <td align="center" colspan="4"><strong>Total</strong></td>
 <td align="center"><strong>✅ 2,461</strong></td>
 </tr>
