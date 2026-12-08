@@ -120,7 +120,12 @@ def spend_month(st, month, team):
     team = team_id(team)
     start, end = la_bounds(month)
     if start > now:
-        raise ValueError(f"{month} has not started yet.")
+        if month != now.astimezone(timezone.utc).strftime("%Y-%m"):
+            raise ValueError(f"{month} has not started yet.")
+        # The UTC month starts 7-8 h before the LA one. Callers that go by UTC
+        # (devfinance) ask for it then: nothing billed yet, not an error.
+        _out(st, build(month, "USD", [], complete=False, period_tz="America/Los_Angeles", team=team))
+        return
     rows = to_rows(_client().charges(start, end, team), start, end)
     _out(st, build(month, "USD", rows, complete=settled(end, now), period_tz="America/Los_Angeles",
                    team=team))

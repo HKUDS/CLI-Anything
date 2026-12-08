@@ -40,6 +40,7 @@ cli_anything/vercel/tests/test_core.py::test_network_error_never_shows_token PAS
 cli_anything/vercel/tests/test_core.py::test_team_id_check PASSED
 cli_anything/vercel/tests/test_core.py::test_spend_month PASSED
 cli_anything/vercel/tests/test_core.py::test_default_month_is_la_month PASSED
+cli_anything/vercel/tests/test_core.py::test_utc_month_before_la_month_starts_is_empty_not_error PASSED
 cli_anything/vercel/tests/test_core.py::test_other_currency_refused PASSED
 cli_anything/vercel/tests/test_core.py::test_bad_month_and_future PASSED
 cli_anything/vercel/tests/test_core.py::test_missing_token PASSED
@@ -64,5 +65,5 @@ cli_anything/vercel/tests/test_spendmodel.py::test_dec_refuses_non_numbers[bad7]
 cli_anything/vercel/tests/test_spendmodel.py::test_dec_accepts_int_str_decimal PASSED
 cli_anything/vercel/tests/test_spendmodel.py::test_month_or_now PASSED
 cli_anything/vercel/tests/test_spendmodel.py::test_bounds_and_settled PASSED
-======================== 42 passed, 2 skipped in 0.5s =========================
+======================== 43 passed, 2 skipped in 0.5s =========================
 ```

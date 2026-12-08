@@ -162,6 +162,16 @@ def test_default_month_is_la_month(fake, monkeypatch):
     assert out["month"] == "2026-11" and out["complete"] is False
 
 
+def test_utc_month_before_la_month_starts_is_empty_not_error(fake, monkeypatch):
+    """devfinance asks for the UTC month. Its first 7-8 h are still last month in LA."""
+    monkeypatch.setattr(cli_mod, "_now", lambda: datetime(2026, 12, 1, 5, tzinfo=timezone.utc))
+    r = run("spend", "month", "--month", "2026-12")
+    out = json.loads(r.output)
+    assert r.exit_code == 0 and out["total"] == "0" and out["lines"] == [] and out["complete"] is False
+    assert not fake.calls
+    assert run("spend", "month", "--month", "2027-01").exit_code == 1
+
+
 def test_other_currency_refused(fake):
     fake.replies += [jsonl(charge(1, cur="EUR"))]
     r = run("spend", "month", "--month", "2026-11")

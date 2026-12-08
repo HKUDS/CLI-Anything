@@ -8,7 +8,7 @@ Phase 3c of [HKUDS/CLI-Anything#791](https://github.com/HKUDS/CLI-Anything/issue
 
 ## Month window
 
-Vercel charge days start at midnight America/Los_Angeles (08:00 UTC winter, 07:00 UTC summer). A month here = the LA calendar month, `from` inclusive, `to` exclusive, sent as UTC ISO. Output says `period_tz: "America/Los_Angeles"`. Default month = current LA month.
+Vercel charge days start at midnight America/Los_Angeles (08:00 UTC winter, 07:00 UTC summer). A month here = the LA calendar month, `from` inclusive, `to` exclusive, sent as UTC ISO. Output says `period_tz: "America/Los_Angeles"`. Default month = current LA month. The current UTC month asked for before its LA start (first 7-8 h): empty, `complete: false`, no request. devfinance goes by UTC and asks then.
 
 ## Output
 
