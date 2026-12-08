@@ -30,13 +30,15 @@ class PartialSource(Exception):
 
 
 # Source harnesses still in open PRs. Their HKUDS main URL fails until merged.
-PENDING = {"stripe": 792, "hetzner": 794, "porkbun": 793}
+PENDING = {"stripe": 792, "hetzner": 794, "porkbun": 793,
+           "aws-cost": None, "openai-billing": None, "github-billing": None, "vercel": None}
 
 
 def install_hint(pkg: str) -> str:
     hint = f"pip install git+https://github.com/HKUDS/CLI-Anything.git#subdirectory={pkg}/agent-harness"
     if pkg in PENDING:
-        hint += (f" (not in main until PR #{PENDING[pkg]} merges; until then install from the PR "
+        pr = f"PR #{PENDING[pkg]}" if PENDING[pkg] else "its PR"
+        hint += (f" (not in main until {pr} merges; until then install from the PR "
                  "branch, see Install in the cli-anything-devfinance README)")
     return hint
 

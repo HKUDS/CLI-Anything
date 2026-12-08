@@ -16,8 +16,16 @@ def fetch(run, month: str) -> list[Line]:
     out = run(EXE, ["report", "cost"])
     cur = need(out, "currency", str)
     # Keyed by id, not name: a rename must not look like a new server to the ledger.
-    return [Line(NAME, "spend", month, f"server:{s['id']}", Decimal(s["monthly_gross"]), cur, True)
+    return [Line(NAME, "spend", month, f"server:{s['id']}", Decimal(s["monthly_gross"]), cur, True,
+                 _label(s))
             for s in need(out, "servers", list)]
+
+
+def _label(server: dict) -> str | None:
+    """Hetzner label `project` (#794 adds labels to report cost rows)."""
+    labels = server.get("labels")
+    p = labels.get("project") if isinstance(labels, dict) else None
+    return p if isinstance(p, str) and p else None
 
 
 def unused(run, today: date) -> list[dict]:

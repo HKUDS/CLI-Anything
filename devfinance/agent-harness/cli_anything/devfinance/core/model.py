@@ -19,6 +19,7 @@ class Line:
     amount: Decimal  # positive, major units
     currency: str    # ISO, upper case
     estimate: bool   # list price / forecast, not a billed amount
+    project: str | None = None  # vendor's own project value (tag, label, repo, ...), raw
 
     def __post_init__(self):
         if self.kind not in KINDS:
@@ -27,6 +28,8 @@ class Line:
             raise ValueError(f"month must be YYYY-MM, got {self.month!r}")
         object.__setattr__(self, "currency", self.currency.upper())
         object.__setattr__(self, "amount", Decimal(self.amount))
+        if self.project is not None and (not isinstance(self.project, str) or not self.project):
+            raise ValueError(f"project must be a non-empty string or None, got {self.project!r}")
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -36,4 +39,4 @@ class Line:
     @classmethod
     def from_dict(cls, d: dict) -> "Line":
         return cls(d["source"], d["kind"], d["month"], d["item"], Decimal(d["amount"]),
-                   d["currency"], bool(d["estimate"]))
+                   d["currency"], bool(d["estimate"]), d.get("project"))

@@ -10,7 +10,9 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from cli_anything.devfinance.core.model import Line
 from cli_anything.devfinance.core.money import fmt
+from cli_anything.devfinance.core.config import UNASSIGNED
 from cli_anything.devfinance.core.coverage import gaps
+from cli_anything.devfinance.core.projects import index, resolve
 
 
 def totals(lines: list[Line]) -> dict:
@@ -57,6 +59,30 @@ def month_report(lines: list[Line], base: str, fx: dict) -> dict:
         "estimate": any(x.estimate for x in lines),
         "by_source": by_source,
     }
+
+
+def project_report(lines: list[Line], base: str, fx: dict, projects: dict) -> dict:
+    """month_report's revenue / spend / net, split per project. Same FX rule:
+    each side needs its own rates, net needs both. `unassigned` always present.
+    Projects sum to month_report totals, since every line lands in one project."""
+    idx = index(projects)
+    groups: dict = {UNASSIGNED: []}
+    for name in projects:
+        groups.setdefault(name, [])
+    for x in lines:
+        groups.setdefault(resolve(x, idx), []).append(x)
+    out, missing = {}, set()
+    for name in sorted(groups):
+        t = totals(groups[name])
+        rev, mr = to_base(t["revenue"], base, fx)
+        spend, ms = to_base(t["spend"], base, fx)
+        missing |= set(mr) | set(ms)
+        out[name] = {"revenue_base": None if rev is None else fmt(rev, base),
+                     "spend_base": None if spend is None else fmt(spend, base),
+                     "net_base": None if rev is None or spend is None else fmt(rev - spend, base),
+                     "lines": len(groups[name])}
+    return {"base_currency": base, "projects": out, "missing_fx": sorted(missing),
+            "estimate": any(x.estimate for x in lines)}
 
 
 def burn(month_snaps: dict, months: int, base: str, fx: dict, expected=()) -> dict:

@@ -31,7 +31,7 @@ from cli_anything.devfinance.core.config import KNOWN_SOURCES, Config
 from cli_anything.devfinance.core.coverage import CONTRACT_ERRORS, collect, gaps
 from cli_anything.devfinance.core.model import Line
 from cli_anything.devfinance.core.money import fmt
-from cli_anything.devfinance.core.reports import burn, month_report, runway, to_base
+from cli_anything.devfinance.core.reports import burn, month_report, project_report, runway, to_base
 from cli_anything.devfinance.core.runner import SourceError, install_hint, run_cli
 from cli_anything.devfinance.core.snapshots import latest_per_month, load_all, save
 from cli_anything.devfinance.sources import SOURCES
@@ -147,7 +147,7 @@ def sources(st):
         mod = SOURCES[name]
         rows.append({"name": name, "exe": mod.EXE, "enabled": name in cfg.sources,
                      "installed": _which(mod.EXE) is not None,
-                     "install": install_hint(name)})
+                     "install": install_hint(mod.EXE.replace("cli-anything-", ""))})
     _out(st, {"data": rows, "count": len(rows)})
 
 
@@ -170,7 +170,7 @@ def pull(st, only):
                for n in cfg.sources if n not in names}
     lines: list[Line] = []
     for name in names:
-        r = collect(name, lambda: SOURCES[name].fetch(_run, month))
+        r = collect(name, lambda: _fetch(name, month, cfg))
         records[name] = r.record()
         lines.extend(r.lines)
     if not any(r["status"] in ("ok", "partial") for r in records.values()):
@@ -181,6 +181,12 @@ def pull(st, only):
     _out(st, {"snapshot": str(path), "month": month, "lines": len(lines),
               "by_source": {n: r["lines"] for n, r in records.items() if r["status"] in ("ok", "partial")},
               "sources": dict(sorted(records.items())), "errors": gaps(snap, cfg.sources)})
+
+
+def _fetch(name: str, month: str, cfg: Config) -> list:
+    if name == "github":
+        return SOURCES[name].fetch(_run, month, cfg.github)
+    return SOURCES[name].fetch(_run, month)
 
 
 # ── reports ──────────────────────────────────────────────────────────
@@ -201,6 +207,21 @@ def report_month(st, month):
     snap = _latest_snapshot(month)
     lines = [Line.from_dict(d) for d in snap["lines"]]
     r = month_report(lines, cfg.base_currency, cfg.fx)
+    errors = gaps(snap, cfg.sources)
+    _out(st, {"month": snap["month"], "taken_at": snap["taken_at"], **r,
+              "complete": not errors, "source_errors": errors})
+
+
+@report.command("project")
+@click.option("--month", help="YYYY-MM. Default: latest snapshot.")
+@click.pass_obj
+@handle_error
+def report_project(st, month):
+    """Revenue, spend, net per project for one month. Mapping rules: core/projects.py."""
+    cfg = _config()
+    snap = _latest_snapshot(month)
+    lines = [Line.from_dict(d) for d in snap["lines"]]
+    r = project_report(lines, cfg.base_currency, cfg.fx, cfg.projects)
     errors = gaps(snap, cfg.sources)
     _out(st, {"month": snap["month"], "taken_at": snap["taken_at"], **r,
               "complete": not errors, "source_errors": errors})
@@ -439,7 +460,7 @@ def repl(st):
     commands = {
         "sources": "Enabled + installed sources",
         "pull [--source S]": "Fetch + save snapshot",
-        "report month|burn|runway": "Numbers",
+        "report month|project|burn|runway": "Numbers",
         "find unused": "Waste candidates",
         "ledger sync --firefly-account ID": "Push spend to Firefly (--yes)",
         "audit list": "Local write log",

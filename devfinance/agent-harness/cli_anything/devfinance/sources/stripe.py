@@ -1,4 +1,7 @@
-"""Revenue from cli-anything-stripe: list-price MRR per currency (estimate)."""
+"""Revenue from cli-anything-stripe: list-price MRR per product and currency (estimate).
+
+`report mrr --by product` (#792). project = product metadata.project.
+"""
 
 from __future__ import annotations
 
@@ -11,6 +14,10 @@ EXE = "cli-anything-stripe"
 
 
 def fetch(run, month: str) -> list[Line]:
-    out = run(EXE, ["report", "mrr"])
-    return [Line(NAME, "revenue", month, "MRR", minor_to_decimal(minor, cur), cur, True)
-            for cur, minor in sorted(need(out, "mrr", dict).items())]
+    out = run(EXE, ["report", "mrr", "--by", "product"])
+    lines = []
+    for r in need(out, "by_product", list):
+        cur = need(r, "currency", str)
+        lines.append(Line(NAME, "revenue", month, f"product:{need(r, 'product', str)}",
+                          minor_to_decimal(need(r, "mrr", int), cur), cur, True, r.get("project") or None))
+    return lines
