@@ -1172,7 +1172,7 @@ Each application received complete, production-ready CLI interfaces — not demo
 <td>Medusa v2 store: products, orders, fulfillment, refunds. Test backend by default, live needs --live, refund caps, idempotent refunds, audit log</td>
 <td><code>cli-anything-medusa</code></td>
 <td>Medusa v2 Admin API</td>
-<td align="center">✅ 36</td>
+<td align="center">✅ 40</td>
 </tr>
 <tr>
 <td align="center"><strong>📝 <a href="mubu/agent-harness/">Mubu</a></strong></td>
