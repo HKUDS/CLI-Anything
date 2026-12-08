@@ -31,7 +31,7 @@ class PartialSource(Exception):
 
 # Source harnesses still in open PRs. Their HKUDS main URL fails until merged.
 PENDING = {"stripe": 792, "hetzner": 794, "porkbun": 793,
-           "aws-cost": None, "openai-billing": None, "github-billing": None, "vercel": None}
+           "aws-cost": 822, "openai-billing": 819, "github-billing": 820, "vercel": 821}
 
 
 def install_hint(pkg: str) -> str:

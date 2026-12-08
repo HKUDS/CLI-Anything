@@ -16,7 +16,7 @@ pip install git+https://github.com/HKUDS/CLI-Anything.git#subdirectory=github-bi
 pip install git+https://github.com/HKUDS/CLI-Anything.git#subdirectory=vercel/agent-harness
 ```
 
-The source harnesses are in open PRs (Stripe #792, Porkbun #793, Hetzner #794, the four spend harnesses linked from #791). Until those merge, install them from the PR branches:
+The source harnesses are in open PRs (Stripe #792, Porkbun #793, Hetzner #794, OpenAI #819, GitHub #820, Vercel #821, AWS #822). Until those merge, install them from the PR branches:
 
 ```bash
 pip install "git+https://github.com/SaitamaCoderVN/CLI-Anything.git@feat/stripe-harness#subdirectory=stripe/agent-harness"
