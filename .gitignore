@@ -278,6 +278,10 @@
 !/obsidian/agent-harness/
 !/joplin/agent-harness/
 !/calibre/agent-harness/
+!/medusa/
+/medusa/*
+/medusa/.*
+!/medusa/agent-harness/
 !/safari/
 !/safari/agent-harness/
 !/unrealinsights/agent-harness/
