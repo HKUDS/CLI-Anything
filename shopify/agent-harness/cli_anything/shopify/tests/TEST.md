@@ -21,4 +21,61 @@ Checked by breaking rules on purpose (open-attempt rule off, failed counted in d
 ## Part 2: results
 
 ```
+cli_anything/shopify/tests/test_core.py::test_refund_plan_refuses_other_presentment_currency[EUR] PASSED
+cli_anything/shopify/tests/test_core.py::test_refund_plan_refuses_other_presentment_currency[None] PASSED
+cli_anything/shopify/tests/test_core.py::test_gid PASSED
+cli_anything/shopify/tests/test_core.py::test_refund_plan_picks_payment_with_enough_left PASSED
+cli_anything/shopify/tests/test_core.py::test_refund_plan_refuses_over_any_one_payment PASSED
+cli_anything/shopify/tests/test_core.py::test_refund_plan_unreadable_order_refused[txs0] PASSED
+cli_anything/shopify/tests/test_core.py::test_refund_plan_unreadable_order_refused[txs1] PASSED
+cli_anything/shopify/tests/test_core.py::test_refund_plan_unreadable_order_refused[txs2] PASSED
+cli_anything/shopify/tests/test_core.py::test_refund_plan_unreadable_order_refused[None] PASSED
+cli_anything/shopify/tests/test_core.py::test_query_shape_and_errors PASSED
+cli_anything/shopify/tests/test_core.py::test_mutation_outcomes[reply0-failed] PASSED
+cli_anything/shopify/tests/test_core.py::test_mutation_outcomes[reply1-failed] PASSED
+cli_anything/shopify/tests/test_core.py::test_mutation_outcomes[reply2-unknown] PASSED
+cli_anything/shopify/tests/test_core.py::test_mutation_outcomes[reply3-failed] PASSED
+cli_anything/shopify/tests/test_core.py::test_mutation_outcomes[reply4-unknown] PASSED
+cli_anything/shopify/tests/test_core.py::test_mutation_outcomes[reply5-unknown] PASSED
+cli_anything/shopify/tests/test_core.py::test_mutation_outcomes[reply6-unknown] PASSED
+cli_anything/shopify/tests/test_core.py::test_live_store_needs_live_flag_even_to_read PASSED
+cli_anything/shopify/tests/test_core.py::test_live_flag_on_test_store_refused PASSED
+cli_anything/shopify/tests/test_core.py::test_status PASSED
+cli_anything/shopify/tests/test_core.py::test_order_list_pages PASSED
+cli_anything/shopify/tests/test_core.py::test_refund_dry_run_sends_nothing_and_shows_caps PASSED
+cli_anything/shopify/tests/test_core.py::test_refund_needs_yes PASSED
+cli_anything/shopify/tests/test_core.py::test_refund_sends_idempotent_key_and_audits PASSED
+cli_anything/shopify/tests/test_core.py::test_refund_timeout_blocks_every_write_until_resolved PASSED
+cli_anything/shopify/tests/test_core.py::test_user_errors_are_failed_and_do_not_block PASSED
+cli_anything/shopify/tests/test_core.py::test_daily_cap_counts_open_and_ok_not_failed PASSED
+cli_anything/shopify/tests/test_core.py::test_live_refund_needs_caps PASSED
+cli_anything/shopify/tests/test_core.py::test_bad_amount_refused_before_any_call PASSED
+cli_anything/shopify/tests/test_core.py::test_fulfill_only_open_fulfillment_orders PASSED
+cli_anything/shopify/tests/test_core.py::test_fulfill_nothing_open PASSED
+cli_anything/shopify/tests/test_core.py::test_checkout_link PASSED
+cli_anything/shopify/tests/test_core.py::test_checkout_link_live_needs_yes PASSED
+cli_anything/shopify/tests/test_core.py::test_unreadable_audit_blocks_writes PASSED
+cli_anything/shopify/tests/test_core.py::test_resolve_errors PASSED
+cli_anything/shopify/tests/test_core.py::test_missing_env PASSED
+cli_anything/shopify/tests/test_core.py::test_bad_config[bad0] PASSED
+cli_anything/shopify/tests/test_core.py::test_bad_config[bad1] PASSED
+cli_anything/shopify/tests/test_core.py::test_bad_config[bad2] PASSED
+cli_anything/shopify/tests/test_core.py::test_non_object_config_and_audit_refused[null] PASSED
+cli_anything/shopify/tests/test_core.py::test_non_object_config_and_audit_refused[[]] PASSED
+cli_anything/shopify/tests/test_core.py::test_non_object_config_and_audit_refused[3] PASSED
+cli_anything/shopify/tests/test_core.py::test_non_object_config_and_audit_refused["x"] PASSED
+cli_anything/shopify/tests/test_core.py::test_audit_row_with_bad_amount_refused["abc"] PASSED
+cli_anything/shopify/tests/test_core.py::test_audit_row_with_bad_amount_refused["NaN"] PASSED
+cli_anything/shopify/tests/test_core.py::test_audit_row_with_bad_amount_refused[{"x": 1}] PASSED
+cli_anything/shopify/tests/test_core.py::test_order_get_reports_truncated_lists PASSED
+cli_anything/shopify/tests/test_core.py::test_refund_refused_when_transactions_may_be_cut PASSED
+cli_anything/shopify/tests/test_core.py::test_fulfill_refused_when_fulfillment_orders_cut PASSED
+cli_anything/shopify/tests/test_core.py::test_product_list_flags_truncated_variants PASSED
+cli_anything/shopify/tests/test_full_e2e.py::TestCLISubprocess::test_help_lists_groups PASSED
+cli_anything/shopify/tests/test_full_e2e.py::TestCLISubprocess::test_live_store_refused_before_network PASSED
+cli_anything/shopify/tests/test_full_e2e.py::TestCLISubprocess::test_bad_amount_refused_before_network PASSED
+cli_anything/shopify/tests/test_full_e2e.py::TestCLISubprocess::test_audit_list_empty PASSED
+cli_anything/shopify/tests/test_full_e2e.py::TestLive::test_status SKIPPED
+cli_anything/shopify/tests/test_full_e2e.py::TestLive::test_order_list SKIPPED
+======================== 54 passed, 2 skipped in 0.5s =========================
 ```
