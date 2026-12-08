@@ -1381,6 +1381,25 @@
       ]
     },
     {
+      "name": "openai-billing",
+      "display_name": "OpenAI billing",
+      "version": "1.0.0",
+      "description": "OpenAI org billed spend for a month per project and line item, as decimal strings with an exact total. Read-only. Feeds cli-anything-devfinance",
+      "requires": "OPENAI_ADMIN_KEY (OpenAI Admin key)",
+      "homepage": "https://platform.openai.com/docs/api-reference/usage/costs",
+      "source_url": null,
+      "install_cmd": "pip install git+https://github.com/HKUDS/CLI-Anything.git#subdirectory=openai-billing/agent-harness",
+      "entry_point": "cli-anything-openai-billing",
+      "skill_md": "skills/cli-anything-openai-billing/SKILL.md",
+      "category": "finance",
+      "contributors": [
+        {
+          "name": "SaitamaCoderVN",
+          "url": "https://github.com/SaitamaCoderVN"
+        }
+      ]
+    },
+    {
       "name": "siyuan",
       "display_name": "SiYuan CLI",
       "version": "1.0.0",

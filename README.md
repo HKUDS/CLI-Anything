@@ -1350,6 +1350,13 @@ Each application received complete, production-ready CLI interfaces — not demo
 <td align="center">✅ 40</td>
 </tr>
 <tr>
+<td align="center"><strong>🧾 <a href="openai-billing/agent-harness/">OpenAI billing</a></strong></td>
+<td>OpenAI org costs per project and line item for a month. Read-only, Admin key from env, decimal totals, no partial sums</td>
+<td><code>cli-anything-openai-billing</code></td>
+<td>OpenAI Costs API</td>
+<td align="center">✅ 37</td>
+</tr>
+<tr>
 <td align="center"><strong>📈 <a href="unrealinsights/agent-harness/">Unreal Insights</a></strong></td>
 <td>Performance Profiling</td>
 <td><code>cli-anything-unrealinsights</code></td>
