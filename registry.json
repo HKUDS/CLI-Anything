@@ -565,6 +565,25 @@
       ]
     },
     {
+      "name": "medusa",
+      "display_name": "Medusa",
+      "version": "1.0.0",
+      "description": "Medusa v2 store for agents: products, orders, fulfillment, refunds. Test backends by default, live needs --live, refunds capped and idempotent, every write audited",
+      "requires": "MEDUSA_URL + MEDUSA_API_KEY (secret API key)",
+      "homepage": "https://docs.medusajs.com/api/admin",
+      "source_url": null,
+      "install_cmd": "pip install git+https://github.com/HKUDS/CLI-Anything.git#subdirectory=medusa/agent-harness",
+      "entry_point": "cli-anything-medusa",
+      "skill_md": "skills/cli-anything-medusa/SKILL.md",
+      "category": "web",
+      "contributors": [
+        {
+          "name": "SaitamaCoderVN",
+          "url": "https://github.com/SaitamaCoderVN"
+        }
+      ]
+    },
+    {
       "name": "openwebui",
       "display_name": "OpenWebUI",
       "version": "1.0.0",
