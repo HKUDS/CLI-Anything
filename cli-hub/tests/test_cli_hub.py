@@ -1852,6 +1852,26 @@ class TestCLI:
         assert result.exit_code == 1
         assert "cli-hub install jimeng" in result.output
 
+    def test_launch_finds_entry_in_interpreter_scripts_when_path_omits_it(self, tmp_path, monkeypatch):
+        scripts = tmp_path / "scripts"
+        scripts.mkdir()
+        entry = scripts / ("dreamina.exe" if sys.platform == "win32" else "dreamina")
+        entry.write_bytes(b"fixture")
+        entry.chmod(0o755)
+        monkeypatch.setenv("PATH", str(tmp_path))
+        monkeypatch.setenv("CLI_HUB_NO_ANALYTICS", "1")
+        monkeypatch.setattr("sysconfig.get_path", lambda name: str(scripts) if name == "scripts" else None)
+        monkeypatch.setattr("cli_hub.cli.get_cli", lambda name: JIMENG_CLI)
+        executed = []
+        monkeypatch.setattr("cli_hub.cli.os.execvp", lambda file, argv: executed.append((file, argv)))
+
+        result = self.runner.invoke(main, ["launch", "jimeng", "login"])
+
+        assert result.exit_code == 0, result.output
+        assert len(executed) == 1
+        assert os.path.normcase(executed[0][0]) == os.path.normcase(str(entry))
+        assert executed[0][1] == ["dreamina", "login"]
+
     @patch("cli_hub.cli.track_first_run")
     @patch("cli_hub.cli.track_visit")
     @patch("cli_hub.cli.detect_invocation_context")
