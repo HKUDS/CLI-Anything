@@ -1361,7 +1361,7 @@ Each application received complete, production-ready CLI interfaces — not demo
 <td>AWS spend per service and project tag for a month. Read-only. Cached and capped per day ($0.01 per Cost Explorer request)</td>
 <td><code>cli-anything-aws-cost</code></td>
 <td>AWS Cost Explorer (boto3)</td>
-<td align="center">✅ 53</td>
+<td align="center">✅ 57</td>
 </tr>
 <tr>
 <td align="center"><strong>☁️ <a href="cloudanalyzer/agent-harness/">CloudAnalyzer</a></strong></td>
