@@ -226,3 +226,13 @@ def test_read_error_never_shows_key(sess, home):
     sess.replies.append(OSError(f"boom {KEY}"))
     out = json.loads(run("order", "list").output)
     assert KEY not in out["error"] and out["retryable"] is True
+
+
+@pytest.mark.parametrize("text", ["null", "[]", "3", '"x"'])
+def test_non_object_config_and_audit_refused(tmp_path, text):
+    (tmp_path / "config.json").write_text(text)
+    with pytest.raises(ValueError, match="JSON object"):
+        sg.Config.load(tmp_path / "config.json")
+    (tmp_path / "audit.jsonl").write_text('{"key": "k"}\n' + text + "\n")
+    with pytest.raises(sg.GuardError, match="line 2 is unreadable"):
+        sg.Audit(tmp_path / "audit.jsonl").rows()
