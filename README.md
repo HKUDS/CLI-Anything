@@ -1312,7 +1312,7 @@ Each application received complete, production-ready CLI interfaces — not demo
 <td>Vercel billed charges per SKU and project for a month (LA charge days). Read-only, decimal totals, no partial sums</td>
 <td><code>cli-anything-vercel</code></td>
 <td>Vercel billing charges API (FOCUS)</td>
-<td align="center">✅ 41</td>
+<td align="center">✅ 42</td>
 </tr>
 <tr>
 <td align="center"><strong>🎨 Sketch</strong></td>

@@ -31,6 +31,8 @@ setup(
         "click>=8.0.0",
         "prompt-toolkit>=3.0.0",
         "requests",
+        # zoneinfo needs an IANA database; Windows and slim images have none.
+        "tzdata",
     ],
     extras_require={"dev": ["pytest>=7.0.0"]},
     entry_points={

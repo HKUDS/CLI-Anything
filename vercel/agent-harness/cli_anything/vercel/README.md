@@ -8,7 +8,7 @@ Vercel billed charges from the shell, per SKU and project. Read-only. JSON on ev
 pip install git+https://github.com/HKUDS/CLI-Anything.git#subdirectory=vercel/agent-harness
 ```
 
-Python 3.10+. Deps: click, requests, prompt-toolkit.
+Python 3.10+. Deps: click, requests, prompt-toolkit, tzdata (time zone data for Windows).
 
 ## Setup
 

@@ -185,3 +185,11 @@ def test_status(fake):
     out = json.loads(run("status", "--team", "team_x").output)
     assert out["ok"] and out["charges_yesterday"] == 1 and fake.calls[0]["params"]["teamId"] == "team_x"
     assert fake.calls[0]["params"]["from"] == "2026-12-06T08:00:00Z"
+
+
+def test_setup_declares_tzdata():
+    """Codex #821: no system tz database (Windows) → ZoneInfo fails at import without tzdata."""
+    from pathlib import Path
+
+    setup = (Path(__file__).resolve().parents[3] / "setup.py").read_text()
+    assert '"tzdata"' in setup
