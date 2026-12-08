@@ -20,4 +20,49 @@ Checked by breaking rules on purpose (date window off, project parsed from a str
 ## Part 2: results
 
 ```
+cli_anything/vercel/tests/test_core.py::test_la_bounds_follow_dst PASSED
+cli_anything/vercel/tests/test_core.py::test_request_shape PASSED
+cli_anything/vercel/tests/test_core.py::test_jsonl_parsed_as_decimal PASSED
+cli_anything/vercel/tests/test_core.py::test_bad_jsonl_is_an_error[{"BilledCost": 1}\nnot json\n] PASSED
+cli_anything/vercel/tests/test_core.py::test_bad_jsonl_is_an_error[[1, 2]\n] PASSED
+cli_anything/vercel/tests/test_core.py::test_rows_project_from_tags_object_only PASSED
+cli_anything/vercel/tests/test_core.py::test_bad_charge_is_an_error[bad0] PASSED
+cli_anything/vercel/tests/test_core.py::test_bad_charge_is_an_error[bad1] PASSED
+cli_anything/vercel/tests/test_core.py::test_bad_charge_is_an_error[bad2] PASSED
+cli_anything/vercel/tests/test_core.py::test_bad_charge_is_an_error[bad3] PASSED
+cli_anything/vercel/tests/test_core.py::test_bad_charge_is_an_error[bad4] PASSED
+cli_anything/vercel/tests/test_core.py::test_bad_charge_is_an_error[bad5] PASSED
+cli_anything/vercel/tests/test_core.py::test_http_errors[503-{"error": {"code": "billing_data_unavailable", "message": "later"}}-True] PASSED
+cli_anything/vercel/tests/test_core.py::test_http_errors[429-{"error": {"code": "rate_limited"}}-True] PASSED
+cli_anything/vercel/tests/test_core.py::test_http_errors[403-{"error": {"code": "forbidden", "message": "no"}}-False] PASSED
+cli_anything/vercel/tests/test_core.py::test_http_errors[500-<html>-True] PASSED
+cli_anything/vercel/tests/test_core.py::test_network_error_never_shows_token PASSED
+cli_anything/vercel/tests/test_core.py::test_team_id_check PASSED
+cli_anything/vercel/tests/test_core.py::test_spend_month PASSED
+cli_anything/vercel/tests/test_core.py::test_default_month_is_la_month PASSED
+cli_anything/vercel/tests/test_core.py::test_other_currency_refused PASSED
+cli_anything/vercel/tests/test_core.py::test_bad_month_and_future PASSED
+cli_anything/vercel/tests/test_core.py::test_missing_token PASSED
+cli_anything/vercel/tests/test_core.py::test_status PASSED
+cli_anything/vercel/tests/test_core.py::test_setup_declares_tzdata PASSED
+cli_anything/vercel/tests/test_full_e2e.py::TestCLISubprocess::test_help_lists_groups PASSED
+cli_anything/vercel/tests/test_full_e2e.py::TestCLISubprocess::test_missing_credentials_is_json_error PASSED
+cli_anything/vercel/tests/test_full_e2e.py::TestCLISubprocess::test_bad_month_is_json_error PASSED
+cli_anything/vercel/tests/test_full_e2e.py::TestLive::test_status SKIPPED
+cli_anything/vercel/tests/test_full_e2e.py::TestLive::test_spend_last_month_total_is_sum SKIPPED
+cli_anything/vercel/tests/test_spendmodel.py::test_build_sums_per_item_and_project_and_total PASSED
+cli_anything/vercel/tests/test_spendmodel.py::test_build_refuses_two_currencies PASSED
+cli_anything/vercel/tests/test_spendmodel.py::test_build_empty_is_zero_not_error PASSED
+cli_anything/vercel/tests/test_spendmodel.py::test_dec_refuses_non_numbers[None] PASSED
+cli_anything/vercel/tests/test_spendmodel.py::test_dec_refuses_non_numbers[True] PASSED
+cli_anything/vercel/tests/test_spendmodel.py::test_dec_refuses_non_numbers[1.5] PASSED
+cli_anything/vercel/tests/test_spendmodel.py::test_dec_refuses_non_numbers[abc] PASSED
+cli_anything/vercel/tests/test_spendmodel.py::test_dec_refuses_non_numbers[NaN] PASSED
+cli_anything/vercel/tests/test_spendmodel.py::test_dec_refuses_non_numbers[Infinity] PASSED
+cli_anything/vercel/tests/test_spendmodel.py::test_dec_refuses_non_numbers[bad6] PASSED
+cli_anything/vercel/tests/test_spendmodel.py::test_dec_refuses_non_numbers[bad7] PASSED
+cli_anything/vercel/tests/test_spendmodel.py::test_dec_accepts_int_str_decimal PASSED
+cli_anything/vercel/tests/test_spendmodel.py::test_month_or_now PASSED
+cli_anything/vercel/tests/test_spendmodel.py::test_bounds_and_settled PASSED
+======================== 42 passed, 2 skipped in 0.5s =========================
 ```
