@@ -717,6 +717,25 @@
       ]
     },
     {
+      "name": "vercel",
+      "display_name": "Vercel",
+      "version": "1.0.0",
+      "description": "Vercel billed charges for a month per SKU and project, as decimal strings with an exact total. Read-only. Feeds cli-anything-devfinance",
+      "requires": "VERCEL_TOKEN, optional VERCEL_TEAM_ID",
+      "homepage": "https://vercel.com/docs/rest-api/reference/endpoints/billing/list-focus-billing-charges",
+      "source_url": null,
+      "install_cmd": "pip install git+https://github.com/HKUDS/CLI-Anything.git#subdirectory=vercel/agent-harness",
+      "entry_point": "cli-anything-vercel",
+      "skill_md": "skills/cli-anything-vercel/SKILL.md",
+      "category": "finance",
+      "contributors": [
+        {
+          "name": "SaitamaCoderVN",
+          "url": "https://github.com/SaitamaCoderVN"
+        }
+      ]
+    },
+    {
       "name": "qgis",
       "display_name": "QGIS",
       "version": "1.0.0",
