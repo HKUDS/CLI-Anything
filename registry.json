@@ -1054,6 +1054,25 @@
       ]
     },
     {
+      "name": "github-billing",
+      "display_name": "GitHub billing",
+      "version": "1.0.0",
+      "description": "GitHub net billed usage for a month (Actions, Packages, Copilot, storage) per SKU and repo, as decimal strings with an exact total. Read-only. Feeds cli-anything-devfinance",
+      "requires": "GITHUB_TOKEN (org admin or the user), enhanced billing platform",
+      "homepage": "https://docs.github.com/en/rest/billing/usage",
+      "source_url": null,
+      "install_cmd": "pip install git+https://github.com/HKUDS/CLI-Anything.git#subdirectory=github-billing/agent-harness",
+      "entry_point": "cli-anything-github-billing",
+      "skill_md": "skills/cli-anything-github-billing/SKILL.md",
+      "category": "finance",
+      "contributors": [
+        {
+          "name": "SaitamaCoderVN",
+          "url": "https://github.com/SaitamaCoderVN"
+        }
+      ]
+    },
+    {
       "name": "sbox",
       "display_name": "s&box",
       "version": "1.0.0",

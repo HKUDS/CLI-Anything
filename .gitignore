@@ -272,6 +272,10 @@
 !/cloudanalyzer/agent-harness/
 !/wiremock/
 !/wiremock/agent-harness/
+!/github-billing/
+/github-billing/*
+/github-billing/.*
+!/github-billing/agent-harness/
 !/exa/agent-harness/
 !/QGIS/agent-harness/
 !/n8n/agent-harness/
