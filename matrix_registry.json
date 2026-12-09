@@ -383,6 +383,7 @@
           "outputs": ["results:json", "source_urls:string[]"],
           "skill_search_hints": ["web search", "literature search", "academic search", "search API"],
           "providers": [
+            {"kind": "harness-cli", "name": "cli-anything-medical-literature", "requires": {"binary": ["cli-anything-medical-literature"]}, "cost_tier": "free", "quality_tier": "high", "offline": false, "notes": "Citation-first searches of PubMed, Europe PMC, ClinicalTrials.gov, and OpenAlex; requires a generalized anonymized query."},
             {"kind": "harness-cli", "name": "cli-anything-exa", "requires": {"binary": ["cli-anything-exa"], "env": ["EXA_API_KEY"]}, "cost_tier": "metered", "quality_tier": "sota", "offline": false},
             {"kind": "harness-cli", "name": "cli-anything-browser / safari / clibrowser", "requires": {"binary": ["cli-anything-browser"]}, "cost_tier": "free", "quality_tier": "high", "offline": false, "notes": "Browser-driven search and navigation; cli-anything-safari (macOS) and clibrowser are equivalent harness paths."},
             {"kind": "python", "name": "duckduckgo-search", "requires": {"package": ["duckduckgo_search"]}, "cost_tier": "free", "quality_tier": "good", "offline": false},

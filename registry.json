@@ -489,6 +489,25 @@
       ]
     },
     {
+      "name": "medical-literature",
+      "display_name": "Medical Literature",
+      "version": "0.1.0",
+      "description": "Local citation-first medical literature search across PubMed, Europe PMC, ClinicalTrials.gov, and OpenAlex",
+      "requires": "Python 3.10+",
+      "homepage": "https://pubmed.ncbi.nlm.nih.gov/",
+      "source_url": null,
+      "install_cmd": "pip install git+https://github.com/HKUDS/CLI-Anything.git#subdirectory=medical-literature/agent-harness",
+      "entry_point": "cli-anything-medical-literature",
+      "skill_md": "skills/cli-anything-medical-literature/SKILL.md",
+      "category": "science",
+      "contributors": [
+        {
+          "name": "CLI-Anything-Team",
+          "url": "https://github.com/HKUDS/CLI-Anything"
+        }
+      ]
+    },
+    {
       "name": "mubu",
       "display_name": "Mubu",
       "version": "0.1.1",

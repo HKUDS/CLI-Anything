@@ -294,6 +294,8 @@
 !/tigris/agent-harness/
 !/cc-switch/agent-harness/
 !/siyuan/agent-harness/
+!/medical-literature/
+!/medical-literature/agent-harness/
 
 # Exclude non-gedit demo macros from macrocli (local only)
 /macrocli/agent-harness/cli_anything/macrocli/macro_definitions/demo/flameshot*
