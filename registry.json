@@ -1513,6 +1513,25 @@
           "url": "https://github.com/workcr"
         }
       ]
+    },
+    {
+      "name": "openplc",
+      "display_name": "OpenPLC Editor v4",
+      "version": "1.0.0",
+      "description": "Agent-native CLI for OpenPLC Editor v4 & Runtime v4 — IEC 61131-3 project management, Ladder DSL compilation, Modbus %QX/%QW contracts, headless build/upload, and live NDJSON debug.",
+      "requires": "OpenPLC Editor v4.4.0+ (openplc-cli); OpenPLC Runtime v4 optional for upload/debug",
+      "homepage": "https://autonomylogic.com",
+      "source_url": null,
+      "install_cmd": "pip install git+https://github.com/HKUDS/CLI-Anything.git#subdirectory=openplc/agent-harness",
+      "entry_point": "cli-anything-openplc",
+      "skill_md": "skills/cli-anything-openplc/SKILL.md",
+      "category": "automation",
+      "contributors": [
+        {
+          "name": "setyanoegraha",
+          "url": "https://github.com/setyanoegraha"
+        }
+      ]
     }
   ]
 }

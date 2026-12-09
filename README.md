@@ -1280,6 +1280,13 @@ Each application received complete, production-ready CLI interfaces — not demo
 <td align="center">✅ 70</td>
 </tr>
 <tr>
+<td align="center"><strong>🏭 <a href="openplc/agent-harness/">OpenPLC</a></strong></td>
+<td>Industrial PLC &amp; IEC 61131-3 Automation</td>
+<td><code>cli-anything-openplc</code></td>
+<td>OpenPLC Editor v4 CLI &amp; Runtime v4</td>
+<td align="center">✅ 10</td>
+</tr>
+<tr>
 <td align="center"><strong>🛡️ AdGuard Home</strong></td>
 <td>Network-wide Ad Blocking</td>
 <td><code>cli-anything-adguardhome</code></td>
@@ -1541,6 +1548,7 @@ cli-anything/
 ├── 🎬 openscreen/agent-harness/         # Openscreen CLI — screen recording editor (101 tests)
 ├── ☁️ cloudcompare/agent-harness/       # CloudCompare CLI (88 tests)
 ├── 🔍 exa/agent-harness/               # Exa CLI (40 tests)
+├── 🏭 openplc/agent-harness/           # OpenPLC Editor v4 & Runtime v4 CLI (10 tests)
 └── ⛅ cloudanalyzer/agent-harness/      # CloudAnalyzer CLI (14 tests)
 └── 🔩 3MF/agent-harness/               # 3MF Mesh Editor CLI (50+ tests)
 ```
