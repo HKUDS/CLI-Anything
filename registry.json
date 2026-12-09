@@ -1513,6 +1513,20 @@
           "url": "https://github.com/workcr"
         }
       ]
+    },
+    {
+      "name": "tplink",
+      "display_name": "TP-Link Archer Router",
+      "version": "1.0.0",
+      "description": "Local control of TP-Link Archer routers (AX20 etc.): status, clients, Wi-Fi, DHCP, access control, reboot",
+      "requires": "TPLINK_PASSWORD (router admin password), LAN access to the router",
+      "homepage": "https://www.tp-link.com",
+      "source_url": null,
+      "install_cmd": "pip install git+https://github.com/HKUDS/CLI-Anything.git#subdirectory=tplink/agent-harness",
+      "entry_point": "cli-anything-tplink",
+      "skill_md": "skills/cli-anything-tplink/SKILL.md",
+      "category": "network",
+      "contributors": []
     }
   ]
 }
