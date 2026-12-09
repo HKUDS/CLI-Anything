@@ -1154,6 +1154,13 @@ Each application received complete, production-ready CLI interfaces — not demo
 <td align="center">✅ <a href="zotero/agent-harness/">New</a></td>
 </tr>
 <tr>
+<td align="center"><strong><a href="medical-literature/agent-harness/">Medical Literature</a></strong></td>
+<td>Clinical Evidence Search</td>
+<td><code>cli-anything-medical-literature</code></td>
+<td>PubMed, Europe PMC, ClinicalTrials.gov, and OpenAlex</td>
+<td align="center"><a href="medical-literature/agent-harness/">New</a></td>
+</tr>
+<tr>
 <td align="center"><strong>📖 <a href="calibre/agent-harness/">Calibre</a></strong></td>
 <td>E-book Library Management</td>
 <td><code>cli-anything-calibre</code></td>
@@ -1511,6 +1518,7 @@ cli-anything/
 ├── 🧹 openrefine/agent-harness/         # OpenRefine CLI (76 tests: 64 unit + 12 real backend e2e)
 ├── 📧 mailchimp/agent-harness/          # Mailchimp Marketing API CLI (303 commands, 36 unit tests)
 ├── 📚 zotero/agent-harness/             # Zotero CLI (new, write import support)
+├── 🩺 medical-literature/agent-harness/ # Citation-first medical literature search CLI
 ├── 📖 calibre/agent-harness/            # Calibre CLI (58 tests: 38 unit + 20 E2E)
 ├── 📓 joplin/agent-harness/             # Joplin CLI (134 tests: 107 unit + 27 e2e)
 ├── 📝 mubu/agent-harness/               # Mubu CLI (96 tests)
