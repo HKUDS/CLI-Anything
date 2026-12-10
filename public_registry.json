@@ -537,6 +537,28 @@
           "url": "https://vivideo.ai"
         }
       ]
+    },
+    {
+      "name": "supersearch",
+      "display_name": "SuperSearch",
+      "version": "0.13.0",
+      "description": "Search public web, code, community, and research sources under one deadline with per-source status and result provenance in a JSON receipt.",
+      "category": "web",
+      "requires": "uv, Python 3.10+, and the uv tool bin directory on PATH",
+      "homepage": "https://hermes-labs.ai/supersearch",
+      "source_url": "https://github.com/hermes-labs-ai/supersearch",
+      "package_manager": "uv",
+      "install_cmd": "uv tool install --no-build --no-python-downloads hermes-supersearch==0.13.0",
+      "update_cmd": "uv tool install --force --no-build --no-python-downloads hermes-supersearch==0.13.0",
+      "uninstall_cmd": "uv tool uninstall hermes-supersearch",
+      "entry_point": "supersearch",
+      "skill_md": "skills/cli-anything-supersearch/SKILL.md",
+      "contributors": [
+        {
+          "name": "Hermes Labs",
+          "url": "https://github.com/hermes-labs-ai"
+        }
+      ]
     }
   ]
 }
