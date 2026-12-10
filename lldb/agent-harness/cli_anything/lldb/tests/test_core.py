@@ -1013,6 +1013,71 @@ class TestSessionDaemonSecurity:
         assert "Unsupported session method" in response["error"]
 
 
+class TestSessionCloseAcrossInvocations:
+    """`session close` normally runs in a new process, after the command that
+    started the daemon has exited, so the module-level _session is still None."""
+
+    def test_close_reaches_daemon_started_by_earlier_invocation(self, tmp_path, monkeypatch):
+        import cli_anything.lldb.lldb_cli as lldb_cli
+        from cli_anything.lldb.utils import session_client
+
+        state_file = tmp_path / "session.json"
+        state_file.write_text("{}", encoding="utf-8")
+        monkeypatch.setattr(lldb_cli, "_session", None)
+        monkeypatch.setattr(lldb_cli, "_session_file", None)
+        proxy = MagicMock()
+        make_proxy = MagicMock(return_value=proxy)
+        monkeypatch.setattr(session_client, "RemoteLLDBSessionProxy", make_proxy)
+
+        result = CliRunner().invoke(
+            lldb_cli.cli, ["--json", "--session-file", str(state_file), "session", "close"]
+        )
+
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output)["status"] == "closed"
+        make_proxy.assert_called_once_with(state_file.resolve())
+        proxy.shutdown.assert_called_once_with()
+
+    def test_close_without_session_reports_it_and_starts_nothing(self, tmp_path, monkeypatch):
+        import cli_anything.lldb.lldb_cli as lldb_cli
+        from cli_anything.lldb.utils import session_client
+
+        state_file = tmp_path / "session.json"
+        monkeypatch.setattr(lldb_cli, "_session", None)
+        monkeypatch.setattr(lldb_cli, "_session_file", None)
+        make_proxy = MagicMock()
+        spawn = MagicMock()
+        monkeypatch.setattr(session_client, "RemoteLLDBSessionProxy", make_proxy)
+        monkeypatch.setattr(session_client, "_spawn_server", spawn)
+
+        result = CliRunner().invoke(
+            lldb_cli.cli, ["--json", "--session-file", str(state_file), "session", "close"]
+        )
+
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output)["status"] == "no_session"
+        make_proxy.assert_not_called()
+        spawn.assert_not_called()
+
+    def test_shutdown_with_stale_state_file_does_not_spawn_daemon(self, tmp_path, monkeypatch):
+        from cli_anything.lldb.utils import session_client
+
+        state_file = tmp_path / "session.json"
+        state_file.write_text("{}", encoding="utf-8")
+
+        def daemon_gone(*_args, **_kwargs):
+            raise ConnectionRefusedError("daemon already exited")
+
+        spawn = MagicMock()
+        monkeypatch.setattr(session_client, "_request", daemon_gone)
+        monkeypatch.setattr(session_client, "_spawn_server", spawn)
+
+        session_client.RemoteLLDBSessionProxy(state_file).shutdown()
+
+        spawn.assert_not_called()
+        assert not state_file.exists()
+
+
 class TestCLISubprocess:
     CLI_BASE = _resolve_cli("cli-anything-lldb")
 

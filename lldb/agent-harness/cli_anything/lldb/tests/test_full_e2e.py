@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -49,14 +50,26 @@ int probe(int a, int b) {
     return GLOBAL_BUFFER[0] + total;
 }
 
-int run_attach_mode(void) {
-    pause_ms(4000);
+int run_attach_mode(const char* beat_path) {
+    /* Short slices: attaching or detaching interrupts a sleep (EINTR on macOS),
+       so one long sleep ends early. Each slice writes a counter to beat_path so
+       the test can tell a running process from one left stopped. Ends after 30 s. */
+    for (int i = 0; i < 600; i++) {
+        if (beat_path) {
+            FILE* beat = fopen(beat_path, "w");
+            if (beat) {
+                fprintf(beat, "%d\n", i);
+                fclose(beat);
+            }
+        }
+        pause_ms(50);
+    }
     return 0;
 }
 
 int main(int argc, char** argv) {
     if (argc > 1 && strcmp(argv[1], "sleep") == 0) {
-        return run_attach_mode();
+        return run_attach_mode(argc > 2 ? argv[2] : NULL);
     }
 
     int value = probe(2, 40);
@@ -156,6 +169,23 @@ def _close_session(session_file: Path):
         "close",
     ]
     subprocess.run(cmd, capture_output=True, text=True, timeout=30, cwd=HARNESS_ROOT)
+
+
+def _read_beat(path: Path) -> int:
+    try:
+        return int(path.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return -1  # not written yet, or caught mid-write
+
+
+def _beat_advances(path: Path, timeout: float = 10.0) -> bool:
+    start = _read_beat(path)
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        time.sleep(0.2)
+        if _read_beat(path) > start:
+            return True
+    return False
 
 
 def _extract_address(payload: dict) -> str:
@@ -309,7 +339,8 @@ class TestLLDBE2E:
         assert finished["state"] in {"exited", "stopped"}
 
     def test_attach_cleanup_does_not_kill_process(self, lldb_test_exe: str, session_file: Path):
-        proc = subprocess.Popen([lldb_test_exe, "sleep"], cwd=Path(lldb_test_exe).parent)
+        beat = session_file.parent / "attach-beat.txt"
+        proc = subprocess.Popen([lldb_test_exe, "sleep", str(beat)], cwd=Path(lldb_test_exe).parent)
         try:
             _run_cli("target", "create", "--exe", lldb_test_exe, session_file=session_file)
             attached = _run_cli("process", "attach", "--pid", str(proc.pid), session_file=session_file)
@@ -318,6 +349,8 @@ class TestLLDBE2E:
             _close_session(session_file)
 
             assert proc.poll() is None
+            # Detached, not left stopped under the session daemon: it keeps running.
+            assert _beat_advances(beat)
         finally:
             if proc.poll() is None:
                 proc.terminate()
@@ -480,7 +513,10 @@ class TestCoreE2E:
             "--path",
             core_file,
         ]
-        result = subprocess.run(cmd, capture_output=True, text=True, cwd=HARNESS_ROOT)
+        try:
+            result = subprocess.run(cmd, capture_output=True, text=True, cwd=HARNESS_ROOT)
+        finally:
+            _close_session(session_file)
         assert result.returncode == 1
         data = json.loads(result.stdout)
         assert "error" in data

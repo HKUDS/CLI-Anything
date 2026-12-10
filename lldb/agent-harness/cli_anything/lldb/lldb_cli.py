@@ -624,8 +624,16 @@ def session_info(ctx):
 def session_close(ctx):
     """Close the persistent session and clean up debugger state."""
     try:
+        session_file = ctx.obj.get("session_file")
+        # Each CLI invocation is a new process, so _session is None here even
+        # when a daemon started by an earlier invocation is still running.
+        # Reach that daemon through its state file instead of skipping it.
+        if _session is None and not (session_file and os.path.exists(session_file)):
+            _output(ctx, {"status": "no_session", "session_file": session_file})
+            return
+        _get_session()
         _shutdown_session()
-        _output(ctx, {"status": "closed", "session_file": ctx.obj.get("session_file")})
+        _output(ctx, {"status": "closed", "session_file": session_file})
     except Exception as exc:
         _handle_exc(ctx, exc)
 
