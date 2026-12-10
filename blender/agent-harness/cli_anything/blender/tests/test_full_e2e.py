@@ -323,8 +323,8 @@ class TestBPYScriptGeneration:
         assert "eevee.taa_render_samples" in script
 
     def test_script_eevee_engine_id_is_version_robust(self):
-        # Blender 4.2 exposes EEVEE as 'BLENDER_EEVEE_NEXT' while 4.3+
-        # renamed it back to 'BLENDER_EEVEE'. The generated script must
+        # Blender 4.x (4.2 through 4.5 LTS) exposes EEVEE as
+        # 'BLENDER_EEVEE_NEXT'; 5.x renamed it back to 'BLENDER_EEVEE'. The generated script must
         # resolve the id at runtime instead of hardcoding one, so it
         # renders on any supported Blender build (>= 4.2) and does not
         # crash with an invalid-enum error producing no output.
