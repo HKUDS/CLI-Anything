@@ -174,8 +174,18 @@ class RemoteLLDBSessionProxy:
         return self.call("session_status")
 
     def shutdown(self):
+        # Talk to the daemon directly rather than through call(): call() starts
+        # a daemon when none answers, and starting one only to stop it is wrong.
         try:
-            return self.call("shutdown")
+            if not self._state_file.exists():
+                return {"status": "closed"}
+            try:
+                response = _request(self._state_file, "shutdown")
+            except (ConnectionRefusedError, FileNotFoundError):
+                return {"status": "closed"}  # stale state file: daemon already gone
+            if not response.get("ok"):
+                raise RuntimeError(response.get("error") or "Remote call failed: shutdown")
+            return response.get("data")
         finally:
             try:
                 self._state_file.unlink()
