@@ -103,9 +103,10 @@ def _gen_render_settings(project: Dict[str, Any]) -> List[str]:
     engine = render.get("engine", "CYCLES")
 
     # EEVEE's engine identifier changed across Blender versions:
-    # 'BLENDER_EEVEE_NEXT' in Blender 4.2, 'BLENDER_EEVEE' in 4.3+. This
+    # 'BLENDER_EEVEE_NEXT' from 4.2 through the 4.x series (verified on
+    # 4.2 LTS and 4.5 LTS), renamed back to 'BLENDER_EEVEE' in 5.x. This
     # harness requires Blender >= 4.2, where the legacy 'BLENDER_EEVEE'
-    # no longer exists, so emitting it makes the generated render script
+    # does not exist on 4.x, so emitting it makes the generated render script
     # fail with an invalid-enum error and produce no output. Resolve the
     # identifier at runtime so the script works on any supported build.
     if engine == "EEVEE":
