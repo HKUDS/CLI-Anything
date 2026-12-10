@@ -10,6 +10,7 @@ These tests:
 Requires: libreoffice (system package) for the LibreOffice backend tests.
 """
 
+import csv
 import json
 import os
 import sys
@@ -894,6 +895,22 @@ class TestCalcToXLSX:
             f"CSV doesn't contain expected data: {content[:200]}"
         print(f"\n  CSV output: {result['output']} ({result['file_size']:,} bytes)")
         print(f"  CSV content:\n{content}")
+
+    @pytest.mark.parametrize(
+        ("formula", "expected"),
+        [("=A1-A2", "750"), ("=[.A1]-[.A2]", "750"), ("=SUM(A1:A2)", "1650")],
+    )
+    def test_calc_evaluates_formulas_before_csv_export(self, tmp_path, formula, expected):
+        project = create_document(doc_type="calc", name="Formula CSV")
+        set_cell(project, "A1", "1200", cell_type="float")
+        set_cell(project, "A2", "450", cell_type="float")
+        set_cell(project, "A3", "0", cell_type="float", formula=formula)
+
+        target = tmp_path / "formula.csv"
+        export(project, str(target), preset="csv")
+
+        with target.open(encoding="utf-8", newline="") as stream:
+            assert list(csv.reader(stream)) == [["1200"], ["450"], [expected]]
 
     def test_calc_to_pdf(self, tmp_dir):
         proj = create_document(doc_type="calc", name="PDF Calc")
