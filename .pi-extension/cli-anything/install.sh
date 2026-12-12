@@ -113,6 +113,13 @@ if [ -f "$SKILL_GEN_SRC" ]; then
     echo "✓ skill_generator.py copied from $SKILL_GEN_SRC"
 fi
 
+# Copy preview_bundle.py from the canonical location
+PREVIEW_BUNDLE_SRC="$REPO_ROOT/cli-anything-plugin/preview_bundle.py"
+if [ -f "$PREVIEW_BUNDLE_SRC" ]; then
+    cp "$PREVIEW_BUNDLE_SRC" "$TARGET_DIR/scripts/preview_bundle.py"
+    echo "✓ preview_bundle.py copied from $PREVIEW_BUNDLE_SRC"
+fi
+
 # Copy tests from the canonical location
 TESTS_SRC="$REPO_ROOT/cli-anything-plugin/tests"
 if [ -d "$TESTS_SRC" ]; then

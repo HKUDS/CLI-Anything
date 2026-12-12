@@ -14,6 +14,9 @@ Before implementation, use the full methodology source of truth:
 1. Read `references/HARNESS.md` relative to this skill directory.
 2. Read the matching mode specification under `references/commands/`.
 3. Read referenced files under `references/guides/` only when they apply to the target.
+   The command specifications use the Claude Code variable `${CLAUDE_PLUGIN_ROOT}/`, which
+   Codex does not expand: read `${CLAUDE_PLUGIN_ROOT}/HARNESS.md` as `references/HARNESS.md`
+   and `${CLAUDE_PLUGIN_ROOT}/guides/...` as `references/guides/...`.
 4. If the installed resources are unavailable and this skill is being used from a
    `CLI-Anything` repository checkout, read `../cli-anything-plugin/HARNESS.md` and
    the resources around it.

@@ -68,7 +68,7 @@ ${commandMd}
 ## Extension Asset Paths
 The following resources are available on this system. Use the \`read\` tool to access them when needed:
 - Guides directory: \`${guidesDir}/\` — when HARNESS.md references guides (e.g. "See guides/session-locking.md"), read them from here
-- Scripts directory: \`${scriptsDir}/\` — contains \`skill_generator.py\`
+- Scripts directory: \`${scriptsDir}/\` — contains \`repl_skin.py\`, \`skill_generator.py\`, \`preview_bundle.py\`
 - Templates directory: \`${templatesDir}/\` — contains \`SKILL.md.template\`
 
 ## Path Remapping Rules
