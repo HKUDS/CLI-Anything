@@ -362,6 +362,39 @@ class TestSession:
 
 
 class TestPreview:
+    def test_session_json_never_read_half_written(self, tmp_path):
+        """Regression: `preview live stop` read session.json while the poller
+        process was rewriting it and crashed on the truncated file."""
+        import threading
+
+        path = tmp_path / "session.json"
+        payload = {"items": ["x" * 64] * 2000}
+        preview_mod._write_json(path, payload)
+        stop = threading.Event()
+
+        def writer():
+            while not stop.is_set():
+                preview_mod._write_json(path, payload)
+
+        thread = threading.Thread(target=writer)
+        thread.start()
+        try:
+            for _ in range(300):
+                assert preview_mod._read_json(path) == payload
+        finally:
+            stop.set()
+            thread.join()
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+    def test_session_json_write_keeps_file_mode(self, tmp_path):
+        """Rewriting session.json must not loosen a mode the user restricted."""
+        path = tmp_path / "session.json"
+        preview_mod._write_json(path, {"n": 1})
+        os.chmod(path, 0o600)
+        preview_mod._write_json(path, {"n": 2})
+        assert path.stat().st_mode & 0o777 == 0o600
+        assert preview_mod._read_json(path) == {"n": 2}
+
     @staticmethod
     def _fake_bundle(tmp_path, bundle_id):
         bundle_dir = tmp_path / bundle_id

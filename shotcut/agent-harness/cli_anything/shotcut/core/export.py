@@ -1,8 +1,10 @@
 """Export/render operations: encode projects to video files."""
 
+import math
 import os
 import subprocess
 import shutil
+import xml.etree.ElementTree as ET
 from typing import Optional
 
 from ..utils import mlt_xml
@@ -202,7 +204,7 @@ def _render_with_melt(session: Session, output_path: str,
     root = session.root
     assert root is not None
 
-    from .timeline import _update_tractor_out
+    from .timeline import _get_fps, _update_tractor_out
     _update_tractor_out(session)
 
     old_producer = root.get("producer", "main_bin")
@@ -210,12 +212,42 @@ def _render_with_melt(session: Session, output_path: str,
     tractor_id = tractor.get("id", "tractor0") if tractor is not None else "tractor0"
     root.set("producer", tractor_id)
 
+    # A size override goes into the temp file's <profile>, not onto the melt
+    # consumer: with width=/height= as consumer properties melt 7.43 never
+    # detects the end of the project and renders forever.
+    profile = root.find("profile") if width and height else None
+    synthesized = bool(width and height) and profile is None
+    if synthesized:
+        # No <profile> in the project: add one for this render only, at the
+        # frame rate the harness already assumes for such projects.
+        fps_num, fps_den = _get_fps(session)
+        profile = ET.Element("profile", {
+            "frame_rate_num": str(fps_num),
+            "frame_rate_den": str(fps_den),
+            "progressive": "1",
+        })
+        root.insert(0, profile)
+    old_profile = dict(profile.attrib) if profile is not None else None
+    if profile is not None:
+        g = math.gcd(width, height)
+        profile.attrib.update(
+            width=str(width), height=str(height),
+            sample_aspect_num="1", sample_aspect_den="1",
+            display_aspect_num=str(width // g),
+            display_aspect_den=str(height // g),
+        )
+
     try:
         with tempfile.NamedTemporaryFile(suffix=".mlt", delete=False, mode="w") as f:
             temp_mlt = f.name
             mlt_xml.write_mlt(root, temp_mlt)
     finally:
         root.set("producer", old_producer)
+        if synthesized:
+            root.remove(profile)
+        elif profile is not None:
+            profile.attrib.clear()
+            profile.attrib.update(old_profile)
 
     try:
         cmd = [melt_path, temp_mlt, "-consumer"]
@@ -239,9 +271,6 @@ def _render_with_melt(session: Session, output_path: str,
             cmd.extend(["ab=" + preset["ab"]])
         if preset.get("ar"):
             cmd.extend(["ar=" + preset["ar"]])
-
-        if width and height:
-            cmd.extend([f"width={width}", f"height={height}"])
 
         if extra_args:
             cmd.extend(extra_args)
