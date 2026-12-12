@@ -506,6 +506,28 @@ class TestGenerateSkillMd:
         assert "`pdf`" in content
         assert "`svg`" in content
 
+    @pytest.mark.parametrize("render", [generate_skill_md, generate_skill_md_simple])
+    def test_command_rows_stay_in_one_table(self, render):
+        if render is generate_skill_md:
+            pytest.importorskip("jinja2")
+        group = CommandGroup(
+            name="Panes",
+            description="Manage panes.",
+            commands=[
+                CommandInfo("select", "Move focus.\n\n    Direction: left | right"),
+                CommandInfo("raw", "cli raw \\\n    --json"),
+                CommandInfo("close", "Close the pane."),
+            ],
+        )
+        content = render(self._make_metadata(command_groups=[group]))
+        assert (
+            "| Command | Description |\n"
+            "|---------|-------------|\n"
+            "| `select` | Move focus.<br><br>Direction: left \\| right |\n"
+            "| `raw` | cli raw \\\\<br>--json |\n"
+            "| `close` | Close the pane. |"
+        ) in content
+
     def test_simple_output_has_examples(self):
         examples = [
             Example(

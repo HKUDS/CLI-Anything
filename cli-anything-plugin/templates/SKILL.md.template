@@ -61,8 +61,8 @@ cli-anything-{{ software_name }}
 
 | Command | Description |
 |---------|-------------|
-{% for cmd in group.commands %}
-| `{{ cmd.name }}` | {{ cmd.description }} |
+{% for cmd in group.commands -%}
+| `{{ cmd.name | table_cell }}` | {{ cmd.description | table_cell }} |
 {% endfor %}
 
 {% endfor %}
