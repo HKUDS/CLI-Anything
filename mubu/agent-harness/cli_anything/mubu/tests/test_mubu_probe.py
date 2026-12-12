@@ -854,6 +854,20 @@ class CreateDocSupportTests(unittest.TestCase):
         self.assertEqual(len(ambiguous), 2)
         self.assertFalse(used)
 
+    def test_create_doc_handler_reports_api_failure(self):
+        user = {"token": "t", "user_id": "u1"}
+        err = io.StringIO()
+        with mock.patch("mubu_probe.get_active_user", return_value=user), \
+                mock.patch(
+                    "mubu_probe.perform_create_document",
+                    side_effect=RuntimeError("create_doc failed: {'code': 401, 'message': 'unauthorized'}"),
+                ), \
+                contextlib.redirect_stderr(err):
+            with self.assertRaises(SystemExit) as exit_ctx:
+                main(["create-doc", "--title", "T", "--execute", "--json"])
+        self.assertEqual(exit_ctx.exception.code, 2)
+        self.assertIn("create doc failed", err.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2453,12 +2453,15 @@ def main(argv: list[str] | None = None) -> int:
                 parser.error(f"folder not found: {args.folder}")
             folder_id = folder["folder_id"]
 
-        create_result = perform_create_document(
-            user,
-            folder_id=folder_id,
-            execute=args.execute,
-            api_host=args.api_host,
-        )
+        try:
+            create_result = perform_create_document(
+                user,
+                folder_id=folder_id,
+                execute=args.execute,
+                api_host=args.api_host,
+            )
+        except RuntimeError as exc:
+            parser.error(f"create doc failed: {exc}")
         if not args.execute:
             bootstrap_preview = build_doc_bootstrap_request(
                 doc_id="<created-doc-id>",
