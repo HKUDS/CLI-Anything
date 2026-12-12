@@ -2,7 +2,7 @@
 name: >-
   cli-anything-mubu
 description: >-
-  Command-line interface for Mubu - Canonical packaged entrypoint for the Mubu live bridge....
+  Command-line interface for Mubu - Canonical packaged entrypoint for the Mubu live bridge.
 ---
 
 # cli-anything-mubu
@@ -89,6 +89,8 @@ Mutation commands for dry-run-first atomic live edits against the Mubu API.
 |---------|-------------|
 
 | `create-child` | Build or execute one child-node creation against the live Mubu API. |
+
+| `create-doc` | Create a new Mubu document (optional title, optional folder). |
 
 | `delete-node` | Build or execute one node deletion against the live Mubu API. |
 
