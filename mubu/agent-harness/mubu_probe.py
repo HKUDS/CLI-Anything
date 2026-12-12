@@ -1499,6 +1499,71 @@ def perform_create_child(
     }
 
 
+def perform_create_document(
+    user: dict[str, Any],
+    folder_id: str = "0",
+    execute: bool = False,
+    api_host: str = DEFAULT_API_HOST,
+) -> dict[str, Any]:
+    request_payload = build_create_doc_request(folder_id)
+    if not execute:
+        return {
+            "execute": False,
+            "request": request_payload,
+        }
+
+    response = post_json(
+        f"{api_host}{request_payload['pathname']}",
+        request_payload["data"],
+        build_api_headers(user),
+    )
+    if response.get("code") != 0:
+        raise RuntimeError(f"create_doc failed: {response}")
+    doc_id = (response.get("data") or {}).get("id")
+    if not doc_id:
+        raise RuntimeError(f"create_doc response missing document id: {response}")
+    return {
+        "execute": True,
+        "request": request_payload,
+        "response": response,
+        "doc_id": doc_id,
+    }
+
+
+def perform_doc_bootstrap(
+    user: dict[str, Any],
+    doc_id: str,
+    member_id: str,
+    title: str | None = None,
+    execute: bool = False,
+    api_host: str = DEFAULT_API_HOST,
+) -> dict[str, Any]:
+    request_payload = build_doc_bootstrap_request(
+        doc_id=doc_id,
+        member_id=member_id,
+        title=title,
+    )
+    if not execute:
+        return {
+            "execute": False,
+            "request": request_payload,
+        }
+
+    response = post_json(
+        f"{api_host}{request_payload['pathname']}",
+        request_payload["data"],
+        build_api_headers(user),
+    )
+    if response.get("code") != 0:
+        raise RuntimeError(f"document bootstrap failed for {doc_id}: {response}")
+    return {
+        "execute": True,
+        "request": request_payload,
+        "response": response,
+        "root_node_id": request_payload["data"]["events"][-1]["created"][0]["node"]["id"],
+    }
+
+
 def perform_delete_node(
     user: dict[str, Any],
     doc_id: str,

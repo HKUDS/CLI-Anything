@@ -30,6 +30,8 @@ from mubu_probe import (
     normalize_user_record,
     parent_context_for_path,
     parse_client_sync_line,
+    perform_create_document,
+    perform_doc_bootstrap,
     resolve_document_reference,
     search_documents,
     show_document_by_reference,
@@ -714,6 +716,44 @@ class CreateDocSupportTests(unittest.TestCase):
         )
         created = request["data"]["events"][0]["created"][0]
         self.assertEqual(created["node"]["id"], "RootNode001")
+
+    def test_perform_create_document_dry_run_does_not_post(self):
+        with mock.patch("mubu_probe.post_json") as post:
+            result = perform_create_document({}, execute=False)
+        post.assert_not_called()
+        self.assertFalse(result["execute"])
+        self.assertEqual(result["request"]["pathname"], "/v3/api/list/create_doc")
+
+    def test_perform_create_document_execute_returns_doc_id(self):
+        user = {"token": "t", "user_id": "u1"}
+        with mock.patch(
+            "mubu_probe.post_json",
+            return_value={"code": 0, "data": {"id": "AbCdEfGh123"}},
+        ) as post:
+            result = perform_create_document(user, execute=True)
+        self.assertEqual(result["doc_id"], "AbCdEfGh123")
+        self.assertTrue(result["execute"])
+        self.assertIn("/v3/api/list/create_doc", post.call_args[0][0])
+
+    def test_perform_create_document_raises_on_bad_code(self):
+        user = {"token": "t", "user_id": "u1"}
+        with mock.patch("mubu_probe.post_json", return_value={"code": 401}):
+            with self.assertRaises(RuntimeError):
+                perform_create_document(user, execute=True)
+
+    def test_perform_doc_bootstrap_dry_run_does_not_post(self):
+        with mock.patch("mubu_probe.post_json") as post:
+            result = perform_doc_bootstrap({}, "DqX8pQn2abc", "123", title="T", execute=False)
+        post.assert_not_called()
+        self.assertFalse(result["execute"])
+
+    def test_perform_doc_bootstrap_execute_posts_colla_events(self):
+        user = {"token": "t", "user_id": "u1"}
+        with mock.patch("mubu_probe.post_json", return_value={"code": 0}) as post:
+            result = perform_doc_bootstrap(user, "DqX8pQn2abc", "123", title="T", execute=True)
+        self.assertEqual(result["response"], {"code": 0})
+        self.assertTrue(result["execute"])
+        self.assertIn("/v3/api/colla/events", post.call_args[0][0])
 
 
 if __name__ == "__main__":
