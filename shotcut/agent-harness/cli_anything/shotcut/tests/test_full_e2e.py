@@ -826,6 +826,36 @@ class TestCLISubprocess:
             profile = saved.root.find("profile")
             assert (profile.get("width"), profile.get("height")) == ("1920", "1080")
 
+    def test_export_render_size_override_without_profile(self, preview_video):
+        """A project with no <profile> element must still honour --width/--height."""
+        from cli_anything.shotcut.utils.mlt_xml import parse_mlt, write_mlt
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            project_path = os.path.join(tmp_dir, "noprofile.mlt")
+            output = os.path.join(tmp_dir, "noprofile.mp4")
+
+            session = Session()
+            proj_mod.new_project(session, "hd1080p30")
+            tl_mod.add_track(session, "video", "V1")
+            clip_id = media_mod.import_media(session, preview_video)["clip_id"]
+            tl_mod.add_clip(session, clip_id, 1,
+                            in_point="00:00:00.000", out_point="00:00:02.000")
+            proj_mod.save_project(session, project_path)
+
+            root = parse_mlt(project_path)
+            root.remove(root.find("profile"))
+            write_mlt(root, project_path)
+
+            r = self._run("--project", project_path, "export", "render", output,
+                          "--width", "640", "--height", "480", timeout=60)
+            assert r.returncode == 0, r.stderr
+
+            stream = media_mod.probe_media(output)["video_streams"][0]
+            assert (stream["width"], stream["height"]) == (640, 480)
+
+            # The temporary profile must not be written back to the project.
+            assert parse_mlt(project_path).find("profile") is None
+
     def test_preview_capture_json(self, preview_video):
         with tempfile.TemporaryDirectory() as tmp_dir:
             project_path = os.path.join(tmp_dir, "preview_source.mlt")

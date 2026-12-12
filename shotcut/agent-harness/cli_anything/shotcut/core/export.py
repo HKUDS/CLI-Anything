@@ -4,6 +4,7 @@ import math
 import os
 import subprocess
 import shutil
+import xml.etree.ElementTree as ET
 from typing import Optional
 
 from ..utils import mlt_xml
@@ -203,7 +204,7 @@ def _render_with_melt(session: Session, output_path: str,
     root = session.root
     assert root is not None
 
-    from .timeline import _update_tractor_out
+    from .timeline import _get_fps, _update_tractor_out
     _update_tractor_out(session)
 
     old_producer = root.get("producer", "main_bin")
@@ -215,6 +216,17 @@ def _render_with_melt(session: Session, output_path: str,
     # consumer: with width=/height= as consumer properties melt 7.43 never
     # detects the end of the project and renders forever.
     profile = root.find("profile") if width and height else None
+    synthesized = bool(width and height) and profile is None
+    if synthesized:
+        # No <profile> in the project: add one for this render only, at the
+        # frame rate the harness already assumes for such projects.
+        fps_num, fps_den = _get_fps(session)
+        profile = ET.Element("profile", {
+            "frame_rate_num": str(fps_num),
+            "frame_rate_den": str(fps_den),
+            "progressive": "1",
+        })
+        root.insert(0, profile)
     old_profile = dict(profile.attrib) if profile is not None else None
     if profile is not None:
         g = math.gcd(width, height)
@@ -231,7 +243,9 @@ def _render_with_melt(session: Session, output_path: str,
             mlt_xml.write_mlt(root, temp_mlt)
     finally:
         root.set("producer", old_producer)
-        if profile is not None:
+        if synthesized:
+            root.remove(profile)
+        elif profile is not None:
             profile.attrib.clear()
             profile.attrib.update(old_profile)
 

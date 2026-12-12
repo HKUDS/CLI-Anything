@@ -344,6 +344,9 @@ def _write_json(path: Path, payload: Dict[str, Any]) -> Path:
     # file concurrently, and a plain open("w") exposes it truncated.
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     with open(tmp, "w", encoding="utf-8") as fh:
+        if path.exists():
+            # Keep a mode the user restricted; set it before any content lands.
+            os.chmod(tmp, path.stat().st_mode & 0o777)
         json.dump(payload, fh, indent=2, ensure_ascii=False, default=str)
         fh.write("\n")
     os.replace(tmp, path)
