@@ -797,6 +797,45 @@ class CreateDocSupportTests(unittest.TestCase):
         self.assertFalse(used)
         self.assertEqual(meta["doc_id"], "31sC3BzMP80")
 
+    def test_update_text_handler_derives_member_id_when_no_sync_log(self):
+        user = {"token": "t", "user_id": "u1"}
+        definition = json.dumps({"nodes": [{"id": "n1", "text": "<span>old</span>", "children": []}]})
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch("mubu_probe.get_active_user", return_value=user), \
+                    mock.patch("mubu_probe.load_document_metas", return_value=[]), \
+                    mock.patch("mubu_probe.load_folders", return_value=[]), \
+                    mock.patch("mubu_probe.load_change_events", return_value=[]), \
+                    mock.patch("mubu_probe.fetch_document_remote", return_value={"definition": definition, "baseVersion": 3}), \
+                    mock.patch("mubu_probe.post_json", return_value={"code": 0}) as post:
+                rc = main([
+                    "update-text", "DocIdPass001", "--node-id", "n1", "--text", "新文本",
+                    "--execute", "--storage-root", tmp, "--log-root", tmp,
+                ])
+        self.assertEqual(rc, 0)
+        payload = post.call_args[0][1]
+        self.assertEqual(payload["memberId"], derive_member_id("DocIdPass001"))
+
+    def test_perform_doc_bootstrap_raises_on_bad_code(self):
+        user = {"token": "t", "user_id": "u1"}
+        with mock.patch("mubu_probe.post_json", return_value={"code": 401, "message": "unauthorized"}):
+            with self.assertRaises(RuntimeError):
+                perform_doc_bootstrap(user, "DqX8pQn2abc", "123", title="T", execute=True)
+
+    def test_create_doc_handler_reports_bootstrap_api_failure(self):
+        user = {"token": "t", "user_id": "u1"}
+        err = io.StringIO()
+        with mock.patch("mubu_probe.get_active_user", return_value=user), \
+                mock.patch(
+                    "mubu_probe.perform_create_document",
+                    return_value={"execute": True, "request": {}, "response": {"code": 0}, "doc_id": "NewDocId001"},
+                ), \
+                mock.patch("mubu_probe.post_json", return_value={"code": 401, "message": "unauthorized"}), \
+                contextlib.redirect_stderr(err):
+            with self.assertRaises(SystemExit) as exit_ctx:
+                main(["create-doc", "--title", "T", "--execute", "--json"])
+        self.assertEqual(exit_ctx.exception.code, 2)
+        self.assertIn("doc_id=NewDocId001", err.getvalue())
+
     def test_resolve_doc_ref_passthrough_preserves_local_ambiguity(self):
         folders = [
             {"folder_id": "rootA", "name": "Workspace", "parent_id": "0"},

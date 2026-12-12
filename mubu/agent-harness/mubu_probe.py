@@ -2389,7 +2389,7 @@ def main(argv: list[str] | None = None) -> int:
         result = perform_text_update(
             user=user,
             doc_id=meta["doc_id"],
-            member_id=member_context.get("member_id"),
+            member_id=member_id,
             version=remote_doc.get("baseVersion", 0),
             node=node,
             path=path,
@@ -2475,20 +2475,18 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         doc_id = create_result["doc_id"]
-        bootstrap_request = build_doc_bootstrap_request(
-            doc_id=doc_id,
-            member_id=derive_member_id(doc_id),
-            title=args.title,
-        )
         try:
-            bootstrap_response = post_json(
-                f"{args.api_host}{bootstrap_request['pathname']}",
-                bootstrap_request["data"],
-                build_api_headers(user),
+            bootstrap = perform_doc_bootstrap(
+                user,
+                doc_id,
+                derive_member_id(doc_id),
+                title=args.title,
+                execute=True,
+                api_host=args.api_host,
             )
         except RuntimeError as exc:
             parser.error(f"document created but bootstrap failed; doc_id={doc_id}: {exc}")
-        root_node_id = bootstrap_request["data"]["events"][-1]["created"][0]["node"]["id"]
+        root_node_id = bootstrap["root_node_id"]
         dump_output(
             {
                 "execute": True,
@@ -2498,7 +2496,7 @@ def main(argv: list[str] | None = None) -> int:
                     "folder_id": folder_id,
                 },
                 "root_node_id": root_node_id,
-                "bootstrap_response": bootstrap_response,
+                "bootstrap_response": bootstrap["response"],
             },
             args.json,
         )
