@@ -53,6 +53,8 @@ Per-app skills live under the repo `skills/` tree and install via `npx skills ad
 
 | Document reference | Installed plugin path |
 |--------------------|----------------------|
+| `${CLAUDE_PLUGIN_ROOT}/HARNESS.md` | `references/HARNESS.md` |
+| `${CLAUDE_PLUGIN_ROOT}/guides/...` | `references/guides/...` |
 | `guides/...` | `references/guides/...` |
 | `cli-anything-plugin/repl_skin.py` | `scripts/repl_skin.py` |
 | `cli-anything-plugin/preview_bundle.py` | `scripts/preview_bundle.py` |

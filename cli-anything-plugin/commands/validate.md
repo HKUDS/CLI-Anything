@@ -1,10 +1,15 @@
+---
+description: Validate a CLI harness against the HARNESS.md standards
+argument-hint: "<software-path-or-repo>"
+---
+
 # cli-anything:validate Command
 
 Validate a CLI harness against HARNESS.md standards and best practices.
 
 ## CRITICAL: Read HARNESS.md First
 
-**Before validating, read `./HARNESS.md`.** It is the single source of truth for all validation checks below. Every check in this command maps to a requirement in HARNESS.md.
+**Before validating, read `${CLAUDE_PLUGIN_ROOT}/HARNESS.md`.** HARNESS.md refers to other plugin files by relative path (`guides/`, `templates/`, `repl_skin.py`, `skill_generator.py`, `preview_bundle.py`); resolve all of them against `${CLAUDE_PLUGIN_ROOT}/`, not the current directory. It is the single source of truth for all validation checks below. Every check in this command maps to a requirement in HARNESS.md.
 
 ## Usage
 
@@ -20,7 +25,7 @@ Validate a CLI harness against HARNESS.md standards and best practices.
 
   If a GitHub URL is provided, the agent clones the repo locally first, then works on the local copy.
 
-  The software name is derived from the directory name. The agent locates the CLI harness at `/root/cli-anything/<software-name>/agent-harness/`.
+  The software name is derived from the directory name. The agent locates the CLI harness at `<software-name>/agent-harness/` under the current working directory, which is where `/cli-anything` creates it (the harness is kept separate from the software's source tree).
 
 ## What This Command Validates
 
@@ -98,7 +103,7 @@ The command generates a detailed report:
 ```
 CLI Harness Validation Report
 Software: gimp
-Path: /root/cli-anything/gimp/agent-harness/cli_anything/gimp
+Path: ./gimp/agent-harness/cli_anything/gimp
 
 Directory Structure (5/5 checks passed)
 Required Files (9/9 files present)

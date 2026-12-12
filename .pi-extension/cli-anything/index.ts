@@ -68,7 +68,7 @@ ${commandMd}
 ## Extension Asset Paths
 The following resources are available on this system. Use the \`read\` tool to access them when needed:
 - Guides directory: \`${guidesDir}/\` — when HARNESS.md references guides (e.g. "See guides/session-locking.md"), read them from here
-- Scripts directory: \`${scriptsDir}/\` — contains \`skill_generator.py\`
+- Scripts directory: \`${scriptsDir}/\` — contains \`repl_skin.py\`, \`skill_generator.py\`, \`preview_bundle.py\`
 - Templates directory: \`${templatesDir}/\` — contains \`SKILL.md.template\`
 
 ## Path Remapping Rules
@@ -78,6 +78,7 @@ The command specs and HARNESS.md were written for a containerized environment. A
 3. \`cli-anything-plugin/skill_generator.py\` → use \`${scriptsDir}/skill_generator.py\`
 4. \`~/.claude/plugins/cli-anything/\` → use \`${__dirname}/\`
 5. All relative paths in HARNESS.md (e.g. \`guides/...\`, \`templates/...\`) resolve against the asset paths above, NOT the working directory.
+6. \`\${CLAUDE_PLUGIN_ROOT}/\` is a Claude Code variable that this host does not expand. Treat it as the plugin root: HARNESS.md is the copy included above, and \`guides/\`, \`templates/\` and the helper scripts resolve against the asset paths above.
 
 ---
 

@@ -1,10 +1,15 @@
+---
+description: Run the tests for a CLI harness and update TEST.md with the results
+argument-hint: "<software-path-or-repo>"
+---
+
 # cli-anything:test Command
 
 Run tests for a CLI harness and update TEST.md with results.
 
 ## CRITICAL: Read HARNESS.md First
 
-**Before running tests, read `./HARNESS.md`.** It defines the test standards, expected structure, and what constitutes a passing test suite.
+**Before running tests, read `${CLAUDE_PLUGIN_ROOT}/HARNESS.md`.** HARNESS.md refers to other plugin files by relative path (`guides/`, `templates/`, `repl_skin.py`, `skill_generator.py`, `preview_bundle.py`); resolve all of them against `${CLAUDE_PLUGIN_ROOT}/`, not the current directory. It defines the test standards, expected structure, and what constitutes a passing test suite.
 
 ## Usage
 
@@ -20,7 +25,7 @@ Run tests for a CLI harness and update TEST.md with results.
 
   If a GitHub URL is provided, the agent clones the repo locally first, then works on the local copy.
 
-  The software name is derived from the directory name. The agent locates the CLI harness at `/root/cli-anything/<software-name>/agent-harness/`.
+  The software name is derived from the directory name. The agent locates the CLI harness at `<software-name>/agent-harness/` under the current working directory, which is where `/cli-anything` creates it (the harness is kept separate from the software's source tree).
 
 ## What This Command Does
 

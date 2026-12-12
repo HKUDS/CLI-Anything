@@ -132,6 +132,7 @@ describe("CLI-Anything Extension", () => {
 		expect(msg).toContain("/path/to/software");
 		expect(msg).toContain("Extension Asset Paths");
 		expect(msg).toContain("Path Remapping Rules");
+		expect(msg).toContain("${CLAUDE_PLUGIN_ROOT}/");
 	});
 
 	it("should show warning when /cli-anything is invoked without args", async () => {
