@@ -25,7 +25,7 @@ Run tests for a CLI harness and update TEST.md with results.
 
   If a GitHub URL is provided, the agent clones the repo locally first, then works on the local copy.
 
-  The software name is derived from the directory name. The agent locates the CLI harness at `<software-path>/agent-harness/` (inside the local path given, or inside the clone when a URL was given).
+  The software name is derived from the directory name. The agent locates the CLI harness at `<software-name>/agent-harness/` under the current working directory, which is where `/cli-anything` creates it (the harness is kept separate from the software's source tree).
 
 ## What This Command Does
 

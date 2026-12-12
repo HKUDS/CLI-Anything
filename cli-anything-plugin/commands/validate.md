@@ -25,7 +25,7 @@ Validate a CLI harness against HARNESS.md standards and best practices.
 
   If a GitHub URL is provided, the agent clones the repo locally first, then works on the local copy.
 
-  The software name is derived from the directory name. The agent locates the CLI harness at `<software-path>/agent-harness/` (inside the local path given, or inside the clone when a URL was given).
+  The software name is derived from the directory name. The agent locates the CLI harness at `<software-name>/agent-harness/` under the current working directory, which is where `/cli-anything` creates it (the harness is kept separate from the software's source tree).
 
 ## What This Command Validates
 
@@ -103,7 +103,7 @@ The command generates a detailed report:
 ```
 CLI Harness Validation Report
 Software: gimp
-Path: /home/user/gimp/agent-harness/cli_anything/gimp
+Path: ./gimp/agent-harness/cli_anything/gimp
 
 Directory Structure (5/5 checks passed)
 Required Files (9/9 files present)

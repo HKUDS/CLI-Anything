@@ -83,7 +83,7 @@ from cli_anything.blender.core.scene import create_scene
 
 **Test local installation:**
 ```bash
-cd <software-path>/agent-harness
+cd <software-name>/agent-harness
 pip install -e .
 ```
 
@@ -95,7 +95,7 @@ cli-anything-<software> --help
 
 **Run tests against the installed command:**
 ```bash
-cd <software-path>/agent-harness
+cd <software-name>/agent-harness
 CLI_ANYTHING_FORCE_INSTALLED=1 python3 -m pytest cli_anything/<software>/tests/ -v -s
 ```
 The output must show `[_resolve_cli] Using installed command: /path/to/cli-anything-<software>`
