@@ -969,10 +969,13 @@ class CreateFolderSupportTests(unittest.TestCase):
         err = io.StringIO()
         with mock.patch("mubu_probe.get_active_user", return_value=user), \
                 mock.patch("mubu_probe.load_folders", return_value=folders), \
+                mock.patch("mubu_probe.post_json") as post, \
                 contextlib.redirect_stderr(err):
             with self.assertRaises(SystemExit) as exit_ctx:
                 main(["create-folder", "--name", "X", "--parent", "同名", "--execute", "--json"])
         self.assertEqual(exit_ctx.exception.code, 2)
+        self.assertIn("ambiguous folder reference", err.getvalue())
+        post.assert_not_called()
 
     def test_create_folder_handler_resolves_parent_by_id(self):
         user = {"token": "t", "user_id": "u1"}
