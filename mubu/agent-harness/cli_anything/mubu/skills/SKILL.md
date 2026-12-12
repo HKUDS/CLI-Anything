@@ -92,6 +92,8 @@ Mutation commands for dry-run-first atomic live edits against the Mubu API.
 
 | `create-doc` | Create a new Mubu document (optional title, optional folder). |
 
+| `create-folder` | Create a new Mubu folder (parent defaults to the root). |
+
 | `delete-node` | Build or execute one node deletion against the live Mubu API. |
 
 | `update-text` | Build or execute one text update against the live Mubu API. |

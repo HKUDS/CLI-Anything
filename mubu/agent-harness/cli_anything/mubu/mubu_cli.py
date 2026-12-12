@@ -588,6 +588,14 @@ def create_doc(ctx: click.Context, probe_args: tuple[str, ...]) -> int:
     return invoke_probe_command(ctx, "create-doc", probe_args)
 
 
+@mutate.command("create-folder", context_settings=CONTEXT_SETTINGS, add_help_option=False)
+@click.argument("probe_args", nargs=-1, type=click.UNPROCESSED)
+@click.pass_context
+def create_folder(ctx: click.Context, probe_args: tuple[str, ...]) -> int:
+    """Create a new Mubu folder (parent defaults to the root)."""
+    return invoke_probe_command(ctx, "create-folder", probe_args)
+
+
 @mutate.command("delete-node", context_settings=CONTEXT_SETTINGS, add_help_option=False)
 @click.argument("probe_args", nargs=-1, type=click.UNPROCESSED)
 @click.pass_context

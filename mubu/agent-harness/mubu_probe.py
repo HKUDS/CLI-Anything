@@ -1874,6 +1874,17 @@ def build_parser() -> argparse.ArgumentParser:
     create_doc_parser.add_argument("--execute", action="store_true", help="Actually create the document.")
     create_doc_parser.add_argument("--json", action="store_true")
 
+    create_folder_parser = subparsers.add_parser(
+        "create-folder",
+        help="Create a new Mubu folder (parent defaults to the root).",
+    )
+    create_folder_parser.add_argument("--name", required=True, help="Folder name (trimmed before sending).")
+    create_folder_parser.add_argument("--parent", default="0", help="Parent folder id, path, or name; '0' is the root.")
+    create_folder_parser.add_argument("--storage-root", type=Path, default=DEFAULT_STORAGE_ROOT)
+    create_folder_parser.add_argument("--api-host", default=DEFAULT_API_HOST)
+    create_folder_parser.add_argument("--execute", action="store_true", help="Actually create the folder.")
+    create_folder_parser.add_argument("--json", action="store_true")
+
     return parser
 
 
@@ -2543,6 +2554,51 @@ def main(argv: list[str] | None = None) -> int:
                 },
                 "root_node_id": root_node_id,
                 "bootstrap_response": bootstrap["response"],
+            },
+            args.json,
+        )
+        return 0
+
+    if args.command == "create-folder":
+        user = get_active_user(args.storage_root)
+        if user is None:
+            parser.error("no active user auth found in local storage")
+
+        parent_id = "0"
+        if args.parent != "0":
+            folders = load_folders(args.storage_root)
+            parent, parent_ambiguous = resolve_folder_reference(folders, args.parent)
+            if parent is None:
+                if parent_ambiguous:
+                    parser.error(ambiguous_error_message("folder", args.parent, parent_ambiguous, "path"))
+                parser.error(f"folder not found: {args.parent}")
+            parent_id = parent["folder_id"]
+
+        try:
+            create_result = perform_create_folder(
+                user,
+                folder_id=parent_id,
+                name=args.name,
+                execute=args.execute,
+                api_host=args.api_host,
+            )
+        except ValueError as exc:
+            parser.error(str(exc))
+        except RuntimeError as exc:
+            parser.error(f"create folder failed: {exc}")
+
+        if not args.execute:
+            dump_output({"execute": False, "request": create_result["request"]}, args.json)
+            return 0
+
+        dump_output(
+            {
+                "execute": True,
+                "folder": {
+                    "folder_id": create_result["folder_id"],
+                    "name": (args.name or "").strip(),
+                    "parent_id": parent_id,
+                },
             },
             args.json,
         )

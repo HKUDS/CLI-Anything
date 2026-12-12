@@ -915,6 +915,79 @@ class CreateFolderSupportTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 perform_create_folder(user, name="X", execute=True)
 
+    def test_create_folder_handler_creates_in_root(self):
+        user = {"token": "t", "user_id": "u1"}
+        err = io.StringIO()
+        out = io.StringIO()
+        with mock.patch("mubu_probe.get_active_user", return_value=user), \
+                mock.patch("mubu_probe.post_json", return_value={"code": 0, "data": {"folder": {"id": "FldRoot001"}}}), \
+                contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
+            rc = main(["create-folder", "--name", "验证目录", "--execute", "--json"])
+        self.assertEqual(rc, 0)
+        payload = json.loads(out.getvalue())
+        self.assertTrue(payload["execute"])
+        self.assertEqual(payload["folder"]["folder_id"], "FldRoot001")
+        self.assertEqual(payload["folder"]["parent_id"], "0")
+
+    def test_create_folder_handler_dry_run_matches_live_payload(self):
+        user = {"token": "t", "user_id": "u1"}
+        out = io.StringIO()
+        with mock.patch("mubu_probe.get_active_user", return_value=user), \
+                mock.patch("mubu_probe.post_json", return_value={"code": 0, "data": {"folder": {"id": "Fld0000001"}}}), \
+                contextlib.redirect_stdout(out):
+            rc = main(["create-folder", "--name", "X", "--json"])
+        self.assertEqual(rc, 0)
+        dry_request = json.loads(out.getvalue())["request"]
+        out = io.StringIO()
+        with mock.patch("mubu_probe.get_active_user", return_value=user), \
+                mock.patch(
+                    "mubu_probe.post_json",
+                    return_value={"code": 0, "data": {"folder": {"id": "Fld0000001"}}},
+                ) as post, \
+                contextlib.redirect_stdout(out):
+            rc = main(["create-folder", "--name", "X", "--execute", "--json"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(dry_request["data"], post.call_args[0][1])
+
+    def test_create_folder_handler_reports_api_failure(self):
+        user = {"token": "t", "user_id": "u1"}
+        err = io.StringIO()
+        with mock.patch("mubu_probe.get_active_user", return_value=user), \
+                mock.patch("mubu_probe.post_json", return_value={"code": 401, "message": "unauthorized"}), \
+                contextlib.redirect_stderr(err):
+            with self.assertRaises(SystemExit) as exit_ctx:
+                main(["create-folder", "--name", "X", "--execute", "--json"])
+        self.assertEqual(exit_ctx.exception.code, 2)
+        self.assertIn("create folder failed", err.getvalue())
+
+    def test_create_folder_handler_rejects_ambiguous_parent(self):
+        user = {"token": "t", "user_id": "u1"}
+        folders = [
+            {"folder_id": "fA", "name": "同名", "parent_id": "0"},
+            {"folder_id": "fB", "name": "同名", "parent_id": "0"},
+        ]
+        err = io.StringIO()
+        with mock.patch("mubu_probe.get_active_user", return_value=user), \
+                mock.patch("mubu_probe.load_folders", return_value=folders), \
+                contextlib.redirect_stderr(err):
+            with self.assertRaises(SystemExit) as exit_ctx:
+                main(["create-folder", "--name", "X", "--parent", "同名", "--execute", "--json"])
+        self.assertEqual(exit_ctx.exception.code, 2)
+
+    def test_create_folder_handler_resolves_parent_by_id(self):
+        user = {"token": "t", "user_id": "u1"}
+        folders = [{"folder_id": "fTarget01", "name": "目标", "parent_id": "0"}]
+        out = io.StringIO()
+        with mock.patch("mubu_probe.get_active_user", return_value=user), \
+                mock.patch("mubu_probe.load_folders", return_value=folders), \
+                mock.patch("mubu_probe.post_json", return_value={"code": 0, "data": {"folder": {"id": "FldNew0001"}}}) as post, \
+                contextlib.redirect_stdout(out):
+            rc = main(["create-folder", "--name", "子目录", "--parent", "fTarget01", "--execute", "--json"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(post.call_args[0][1]["folderId"], "fTarget01")
+        payload = json.loads(out.getvalue())
+        self.assertEqual(payload["folder"]["parent_id"], "fTarget01")
+
 
 if __name__ == "__main__":
     unittest.main()
