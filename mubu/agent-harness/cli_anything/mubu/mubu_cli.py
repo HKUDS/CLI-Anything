@@ -117,7 +117,7 @@ def default_session_state() -> dict[str, object]:
 def load_session_state() -> dict[str, object]:
     path = session_state_path()
     try:
-        data = json.loads(path.read_text(errors="replace"))
+        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
     except FileNotFoundError:
         return default_session_state()
     except json.JSONDecodeError:
@@ -135,9 +135,9 @@ def load_session_state() -> dict[str, object]:
 def locked_save_json(path: Path, data: dict[str, object]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        handle = open(path, "r+")
+        handle = open(path, "r+", encoding="utf-8")
     except FileNotFoundError:
-        handle = open(path, "w")
+        handle = open(path, "w", encoding="utf-8")
     with handle:
         locked = False
         try:

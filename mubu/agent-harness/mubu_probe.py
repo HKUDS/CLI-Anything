@@ -311,7 +311,7 @@ def normalize_folder_record(raw: dict[str, Any]) -> dict[str, Any]:
 def load_folders(storage_root: Path = DEFAULT_STORAGE_ROOT) -> list[dict[str, Any]]:
     records = load_collection_records(
         storage_root,
-        "mubu_desktop_app-rxdb-2-folders*/*",
+        "mubu_desktop_app*-rxdb-*-folders*/*",
         lambda obj: "|o" in obj and isinstance(obj.get("id"), str),
     )
     return [normalize_folder_record(record) for record in dedupe_latest_records(records, timestamp_fields=["|n", "|t", "|v"])]
@@ -337,7 +337,7 @@ def normalize_document_meta_record(raw: dict[str, Any]) -> dict[str, Any]:
 def load_document_metas(storage_root: Path = DEFAULT_STORAGE_ROOT) -> list[dict[str, Any]]:
     records = load_collection_records(
         storage_root,
-        "mubu_desktop_app-rxdb-1-document_meta*/*",
+        "mubu_desktop_app*-rxdb-*-document_meta*/*",
         lambda obj: "|n" in obj and "|h" in obj and isinstance(obj.get("id"), str),
     )
     return [
@@ -618,9 +618,9 @@ def iter_log_files(log_root: Path) -> list[Path]:
 
 def read_log_text(path: Path) -> str:
     if path.suffix == ".gz":
-        with gzip.open(path, "rt", errors="replace") as handle:
+        with gzip.open(path, "rt", encoding="utf-8", errors="replace") as handle:
             return handle.read()
-    return path.read_text(errors="replace")
+    return path.read_text(encoding="utf-8", errors="replace")
 
 
 def load_change_events(log_root: Path = DEFAULT_LOG_ROOT, doc_id: str | None = None, limit: int | None = None) -> list[dict[str, Any]]:
@@ -771,7 +771,7 @@ def normalize_user_record(raw: dict[str, Any]) -> dict[str, Any]:
 def load_users(storage_root: Path = DEFAULT_STORAGE_ROOT) -> list[dict[str, Any]]:
     records = load_collection_records(
         storage_root,
-        "mubu_desktop_app-rxdb-1-users*/*",
+        "mubu_desktop_app*-rxdb-*-users*/*",
         lambda obj: isinstance(obj.get("id"), int) and isinstance(obj.get("|u"), str),
     )
     users = [
