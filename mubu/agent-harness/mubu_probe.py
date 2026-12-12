@@ -1244,6 +1244,14 @@ def build_create_doc_request(folder_id: str = "0") -> dict[str, Any]:
     }
 
 
+def build_create_folder_request(folder_id: str = "0", name: str = "") -> dict[str, Any]:
+    return {
+        "pathname": "/v3/api/list/create_folder",
+        "method": "POST",
+        "data": {"folderId": folder_id, "name": name},
+    }
+
+
 def build_doc_bootstrap_request(
     doc_id: str,
     member_id: str | None,
@@ -1560,6 +1568,41 @@ def perform_create_document(
         "request": request_payload,
         "response": response,
         "doc_id": doc_id,
+    }
+
+
+def perform_create_folder(
+    user: dict[str, Any],
+    folder_id: str = "0",
+    name: str = "",
+    execute: bool = False,
+    api_host: str = DEFAULT_API_HOST,
+) -> dict[str, Any]:
+    trimmed = (name or "").strip()
+    if not trimmed:
+        raise ValueError("folder name is empty")
+    request_payload = build_create_folder_request(folder_id, trimmed)
+    if not execute:
+        return {
+            "execute": False,
+            "request": request_payload,
+        }
+
+    response = post_json(
+        f"{api_host}{request_payload['pathname']}",
+        request_payload["data"],
+        build_api_headers(user),
+    )
+    if response.get("code") != 0:
+        raise RuntimeError(f"create_folder failed: {response}")
+    folder_id_created = ((response.get("data") or {}).get("folder") or {}).get("id")
+    if not folder_id_created:
+        raise RuntimeError(f"create_folder response missing folder id: {response}")
+    return {
+        "execute": True,
+        "request": request_payload,
+        "response": response,
+        "folder_id": folder_id_created,
     }
 
 

@@ -10,6 +10,7 @@ from mubu_probe import (
     build_api_headers,
     build_create_child_request,
     build_create_doc_request,
+    build_create_folder_request,
     build_delete_node_request,
     build_doc_bootstrap_request,
     derive_member_id,
@@ -31,6 +32,7 @@ from mubu_probe import (
     parent_context_for_path,
     parse_client_sync_line,
     perform_create_document,
+    perform_create_folder,
     perform_doc_bootstrap,
     resolve_document_reference,
     resolve_doc_ref_or_passthrough,
@@ -867,6 +869,51 @@ class CreateDocSupportTests(unittest.TestCase):
                 main(["create-doc", "--title", "T", "--execute", "--json"])
         self.assertEqual(exit_ctx.exception.code, 2)
         self.assertIn("create doc failed", err.getvalue())
+
+
+class CreateFolderSupportTests(unittest.TestCase):
+    def test_build_create_folder_request_matches_desktop_shape(self):
+        request = build_create_folder_request("0", "测试目录")
+        self.assertEqual(request["pathname"], "/v3/api/list/create_folder")
+        self.assertEqual(request["method"], "POST")
+        self.assertEqual(request["data"], {"folderId": "0", "name": "测试目录"})
+
+    def test_perform_create_folder_dry_run_does_not_post(self):
+        with mock.patch("mubu_probe.post_json") as post:
+            result = perform_create_folder({}, name="X", execute=False)
+        post.assert_not_called()
+        self.assertFalse(result["execute"])
+        self.assertEqual(result["request"]["pathname"], "/v3/api/list/create_folder")
+
+    def test_perform_create_folder_trims_and_rejects_blank_name(self):
+        with mock.patch("mubu_probe.post_json") as post:
+            result = perform_create_folder({}, name="  目录  ", execute=False)
+        self.assertEqual(result["request"]["data"]["name"], "目录")
+        with self.assertRaises(ValueError):
+            perform_create_folder({}, name="   ", execute=False)
+
+    def test_perform_create_folder_execute_returns_folder_id(self):
+        user = {"token": "t", "user_id": "u1"}
+        with mock.patch(
+            "mubu_probe.post_json",
+            return_value={"code": 0, "data": {"folder": {"id": "Fld123abc"}}},
+        ) as post:
+            result = perform_create_folder(user, name="X", execute=True)
+        self.assertEqual(result["folder_id"], "Fld123abc")
+        self.assertTrue(result["execute"])
+        self.assertIn("/v3/api/list/create_folder", post.call_args[0][0])
+
+    def test_perform_create_folder_raises_on_bad_code(self):
+        user = {"token": "t", "user_id": "u1"}
+        with mock.patch("mubu_probe.post_json", return_value={"code": 401}):
+            with self.assertRaises(RuntimeError):
+                perform_create_folder(user, name="X", execute=True)
+
+    def test_perform_create_folder_raises_on_missing_folder_in_response(self):
+        user = {"token": "t", "user_id": "u1"}
+        with mock.patch("mubu_probe.post_json", return_value={"code": 0, "data": {}}):
+            with self.assertRaises(RuntimeError):
+                perform_create_folder(user, name="X", execute=True)
 
 
 if __name__ == "__main__":
