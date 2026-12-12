@@ -580,6 +580,14 @@ def create_child(ctx: click.Context, probe_args: tuple[str, ...]) -> int:
     return invoke_probe_command(ctx, "create-child", probe_args)
 
 
+@mutate.command("create-doc", context_settings=CONTEXT_SETTINGS, add_help_option=False)
+@click.argument("probe_args", nargs=-1, type=click.UNPROCESSED)
+@click.pass_context
+def create_doc(ctx: click.Context, probe_args: tuple[str, ...]) -> int:
+    """Create a new Mubu document (optional title, optional folder)."""
+    return invoke_probe_command(ctx, "create-doc", probe_args)
+
+
 @mutate.command("delete-node", context_settings=CONTEXT_SETTINGS, add_help_option=False)
 @click.argument("probe_args", nargs=-1, type=click.UNPROCESSED)
 @click.pass_context

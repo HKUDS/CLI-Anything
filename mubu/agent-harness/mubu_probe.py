@@ -1820,6 +1820,17 @@ def build_parser() -> argparse.ArgumentParser:
     update_text_parser.add_argument("--execute", action="store_true", help="Actually POST the CHANGE event.")
     update_text_parser.add_argument("--json", action="store_true")
 
+    create_doc_parser = subparsers.add_parser(
+        "create-doc",
+        help="Create a new Mubu document (optional title, optional folder).",
+    )
+    create_doc_parser.add_argument("--title", default=None, help="Document title sent as a nameChanged colla event.")
+    create_doc_parser.add_argument("--folder", default="0", help="Folder id, path, or name; '0' is the root.")
+    create_doc_parser.add_argument("--storage-root", type=Path, default=DEFAULT_STORAGE_ROOT)
+    create_doc_parser.add_argument("--api-host", default=DEFAULT_API_HOST)
+    create_doc_parser.add_argument("--execute", action="store_true", help="Actually create the document.")
+    create_doc_parser.add_argument("--json", action="store_true")
+
     return parser
 
 
@@ -2425,6 +2436,72 @@ def main(argv: list[str] | None = None) -> int:
             }
 
         dump_output(payload, args.json)
+        return 0
+
+    if args.command == "create-doc":
+        user = get_active_user(args.storage_root)
+        if user is None:
+            parser.error("no active user auth found in local storage")
+
+        folder_id = "0"
+        if args.folder != "0":
+            folders = load_folders(args.storage_root)
+            folder, folder_ambiguous = resolve_folder_reference(folders, args.folder)
+            if folder is None:
+                if folder_ambiguous:
+                    parser.error(ambiguous_error_message("folder", args.folder, folder_ambiguous, "path"))
+                parser.error(f"folder not found: {args.folder}")
+            folder_id = folder["folder_id"]
+
+        create_result = perform_create_document(
+            user,
+            folder_id=folder_id,
+            execute=args.execute,
+            api_host=args.api_host,
+        )
+        if not args.execute:
+            bootstrap_preview = build_doc_bootstrap_request(
+                doc_id="<created-doc-id>",
+                member_id="<derived-from-doc-id>",
+                title=args.title,
+            )
+            dump_output(
+                {
+                    "execute": False,
+                    "requests": [create_result["request"], bootstrap_preview],
+                },
+                args.json,
+            )
+            return 0
+
+        doc_id = create_result["doc_id"]
+        bootstrap_request = build_doc_bootstrap_request(
+            doc_id=doc_id,
+            member_id=derive_member_id(doc_id),
+            title=args.title,
+        )
+        try:
+            bootstrap_response = post_json(
+                f"{args.api_host}{bootstrap_request['pathname']}",
+                bootstrap_request["data"],
+                build_api_headers(user),
+            )
+        except RuntimeError as exc:
+            parser.error(f"document created but bootstrap failed; doc_id={doc_id}: {exc}")
+        root_node_id = bootstrap_request["data"]["events"][-1]["created"][0]["node"]["id"]
+        dump_output(
+            {
+                "execute": True,
+                "document": {
+                    "doc_id": doc_id,
+                    "title": args.title,
+                    "folder_id": folder_id,
+                },
+                "root_node_id": root_node_id,
+                "bootstrap_response": bootstrap_response,
+            },
+            args.json,
+        )
         return 0
 
     parser.error("unknown command")
