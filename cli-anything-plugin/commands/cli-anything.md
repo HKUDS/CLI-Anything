@@ -75,7 +75,7 @@ This command implements the complete cli-anything methodology to build a product
 - Documents test coverage and any gaps
 
 ### Phase 6.5: SKILL.md Generation
-- Extracts CLI metadata using `${CLAUDE_PLUGIN_ROOT}/skill_generator.py`
+- Extracts CLI metadata using `skill_generator.py`
 - Generates SKILL.md with YAML frontmatter and Markdown body
 - Includes command groups, examples, and agent-specific guidance
 - Outputs the canonical skill to `skills/cli-anything-<software>/SKILL.md` and refreshes the packaged compatibility copy at `cli_anything/<software>/skills/SKILL.md`
