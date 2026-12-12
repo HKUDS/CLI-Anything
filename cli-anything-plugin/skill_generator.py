@@ -374,6 +374,12 @@ cli-anything-{software_name} --json project new -o myproject.json"""
     return examples
 
 
+def _markdown_table_cell(text: str) -> str:
+    """Keep multiline help and literal pipes inside one Markdown cell."""
+    line = "<br>".join(part.strip() for part in text.splitlines())
+    return re.sub(r"(?<!\\)\|", r"\\|", line)
+
+
 def generate_skill_md(metadata: SkillMetadata, template_path: Optional[str] = None) -> str:
     """
     Generate SKILL.md content from metadata using Jinja2 template.
@@ -401,6 +407,7 @@ def generate_skill_md(metadata: SkillMetadata, template_path: Optional[str] = No
         return generate_skill_md_simple(metadata)
 
     env = Environment(loader=FileSystemLoader(template_path.parent))
+    env.filters["table_cell"] = _markdown_table_cell
     template = env.get_template(template_path.name)
 
     # Render template
@@ -491,7 +498,9 @@ def generate_skill_md_simple(metadata: SkillMetadata) -> str:
                 lines.append("| Command | Description |")
                 lines.append("|---------|-------------|")
                 for cmd in group.commands:
-                    lines.append(f"| `{cmd.name}` | {cmd.description} |")
+                    name = _markdown_table_cell(cmd.name)
+                    description = _markdown_table_cell(cmd.description)
+                    lines.append(f"| `{name}` | {description} |")
                 lines.append("")
 
     # Add examples
