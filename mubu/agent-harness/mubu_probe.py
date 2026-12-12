@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import gzip
 import html
 import json
@@ -311,7 +312,7 @@ def normalize_folder_record(raw: dict[str, Any]) -> dict[str, Any]:
 def load_folders(storage_root: Path = DEFAULT_STORAGE_ROOT) -> list[dict[str, Any]]:
     records = load_collection_records(
         storage_root,
-        "mubu_desktop_app-rxdb-2-folders*/*",
+        "mubu_desktop_app*-rxdb-*-folders*/*",
         lambda obj: "|o" in obj and isinstance(obj.get("id"), str),
     )
     return [normalize_folder_record(record) for record in dedupe_latest_records(records, timestamp_fields=["|n", "|t", "|v"])]
@@ -337,7 +338,7 @@ def normalize_document_meta_record(raw: dict[str, Any]) -> dict[str, Any]:
 def load_document_metas(storage_root: Path = DEFAULT_STORAGE_ROOT) -> list[dict[str, Any]]:
     records = load_collection_records(
         storage_root,
-        "mubu_desktop_app-rxdb-1-document_meta*/*",
+        "mubu_desktop_app*-rxdb-*-document_meta*/*",
         lambda obj: "|n" in obj and "|h" in obj and isinstance(obj.get("id"), str),
     )
     return [
@@ -618,9 +619,9 @@ def iter_log_files(log_root: Path) -> list[Path]:
 
 def read_log_text(path: Path) -> str:
     if path.suffix == ".gz":
-        with gzip.open(path, "rt", errors="replace") as handle:
+        with gzip.open(path, "rt", encoding="utf-8", errors="replace") as handle:
             return handle.read()
-    return path.read_text(errors="replace")
+    return path.read_text(encoding="utf-8", errors="replace")
 
 
 def load_change_events(log_root: Path = DEFAULT_LOG_ROOT, doc_id: str | None = None, limit: int | None = None) -> list[dict[str, Any]]:
@@ -771,7 +772,7 @@ def normalize_user_record(raw: dict[str, Any]) -> dict[str, Any]:
 def load_users(storage_root: Path = DEFAULT_STORAGE_ROOT) -> list[dict[str, Any]]:
     records = load_collection_records(
         storage_root,
-        "mubu_desktop_app-rxdb-1-users*/*",
+        "mubu_desktop_app*-rxdb-*-users*/*",
         lambda obj: isinstance(obj.get("id"), int) and isinstance(obj.get("|u"), str),
     )
     users = [
@@ -1045,6 +1046,39 @@ def resolve_document_reference(
     return None, []
 
 
+DOC_ID_PATTERN = re.compile(r"^[A-Za-z0-9]{10,16}$")
+
+
+def resolve_doc_ref_or_passthrough(
+    document_metas: Iterable[dict[str, Any]],
+    folders: Iterable[dict[str, Any]],
+    doc_ref: str,
+    user: dict[str, Any],
+    api_host: str = DEFAULT_API_HOST,
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]] | None, bool]:
+    """Resolve a document reference, falling back to a raw doc-id passthrough.
+
+    Local metadata (RxDB document_meta) is unreadable on some installs, and
+    freshly created documents never appear in it at all. When local
+    resolution finds nothing and the reference looks like a doc id, verify
+    the id against the server and synthesize a minimal meta for it.
+    """
+    meta, ambiguous = resolve_document_reference(document_metas, folders, doc_ref)
+    if meta is not None or ambiguous:
+        return meta, ambiguous, False
+    if DOC_ID_PATTERN.match(doc_ref):
+        try:
+            fetch_document_remote(doc_ref, user, api_host=api_host)
+        except RuntimeError:
+            return None, None, False
+        return (
+            {"doc_id": doc_ref, "title": None, "doc_path": None, "folder_path": None},
+            None,
+            True,
+        )
+    return None, None, False
+
+
 def show_document_by_reference(
     documents: Iterable[dict[str, Any]],
     document_metas: Iterable[dict[str, Any]],
@@ -1187,6 +1221,85 @@ def node_path_to_api_path(path: Iterable[Any]) -> list[Any]:
 
 def generate_node_id(length: int = 10) -> str:
     return "".join(secrets.choice(NODE_ID_ALPHABET) for _ in range(length))
+
+
+def derive_member_id(doc_id: str) -> str:
+    """Deterministically derive a colla member id for a document.
+
+    The desktop client generates its own random member id per document
+    (``String(floor(random() * (2**53 - 1000)) + 1000)``) and the server
+    accepts it unvalidated, so a stateless CLI can derive a stable one
+    from the document id instead of needing local sync logs.
+    """
+    span = 2**53 - 2001
+    value = int(hashlib.sha256(doc_id.encode("utf-8")).hexdigest(), 16) % span + 1000
+    return str(value)
+
+
+def build_create_doc_request(folder_id: str = "0") -> dict[str, Any]:
+    return {
+        "pathname": "/v3/api/list/create_doc",
+        "method": "POST",
+        "data": {"folderId": folder_id, "type": 0},
+    }
+
+
+def build_create_folder_request(folder_id: str = "0", name: str = "") -> dict[str, Any]:
+    return {
+        "pathname": "/v3/api/list/create_folder",
+        "method": "POST",
+        "data": {"folderId": folder_id, "name": name},
+    }
+
+
+def build_doc_bootstrap_request(
+    doc_id: str,
+    member_id: str | None,
+    title: str | None = None,
+    version: int = 0,
+    root_node_id: str | None = None,
+    modified_ms: int | None = None,
+) -> dict[str, Any]:
+    """Build the first CHANGE for a freshly created document.
+
+    Mirrors the desktop client's real first packet: a new document starts
+    at version 0 with no nodes, and the first change names it (optional)
+    and creates the single empty root node at index 0.
+    """
+    modified_ms = modified_ms or int(datetime.now(tz=timezone.utc).timestamp() * 1000)
+    events: list[dict[str, Any]] = []
+    if title:
+        events.append({"name": "nameChanged", "title": title, "original": ""})
+    events.append(
+        {
+            "name": "create",
+            "created": [
+                {
+                    "index": 0,
+                    "parentId": None,
+                    "node": {
+                        "id": root_node_id or generate_node_id(),
+                        "taskStatus": 0,
+                        "text": "",
+                        "modified": modified_ms,
+                        "children": [],
+                    },
+                    "path": ["nodes", 0],
+                }
+            ],
+        }
+    )
+    return {
+        "pathname": "/v3/api/colla/events",
+        "method": "POST",
+        "data": {
+            "memberId": member_id,
+            "type": "CHANGE",
+            "version": version,
+            "documentId": doc_id,
+            "events": events,
+        },
+    }
 
 
 def build_text_update_request(
@@ -1427,6 +1540,106 @@ def perform_create_child(
     }
 
 
+def perform_create_document(
+    user: dict[str, Any],
+    folder_id: str = "0",
+    execute: bool = False,
+    api_host: str = DEFAULT_API_HOST,
+) -> dict[str, Any]:
+    request_payload = build_create_doc_request(folder_id)
+    if not execute:
+        return {
+            "execute": False,
+            "request": request_payload,
+        }
+
+    response = post_json(
+        f"{api_host}{request_payload['pathname']}",
+        request_payload["data"],
+        build_api_headers(user),
+    )
+    if response.get("code") != 0:
+        raise RuntimeError(f"create_doc failed: {response}")
+    doc_id = (response.get("data") or {}).get("id")
+    if not doc_id:
+        raise RuntimeError(f"create_doc response missing document id: {response}")
+    return {
+        "execute": True,
+        "request": request_payload,
+        "response": response,
+        "doc_id": doc_id,
+    }
+
+
+def perform_create_folder(
+    user: dict[str, Any],
+    folder_id: str = "0",
+    name: str = "",
+    execute: bool = False,
+    api_host: str = DEFAULT_API_HOST,
+) -> dict[str, Any]:
+    trimmed = (name or "").strip()
+    if not trimmed:
+        raise ValueError("folder name is empty")
+    request_payload = build_create_folder_request(folder_id, trimmed)
+    if not execute:
+        return {
+            "execute": False,
+            "request": request_payload,
+        }
+
+    response = post_json(
+        f"{api_host}{request_payload['pathname']}",
+        request_payload["data"],
+        build_api_headers(user),
+    )
+    if response.get("code") != 0:
+        raise RuntimeError(f"create_folder failed: {response}")
+    folder_id_created = ((response.get("data") or {}).get("folder") or {}).get("id")
+    if not folder_id_created:
+        raise RuntimeError(f"create_folder response missing folder id: {response}")
+    return {
+        "execute": True,
+        "request": request_payload,
+        "response": response,
+        "folder_id": folder_id_created,
+    }
+
+
+def perform_doc_bootstrap(
+    user: dict[str, Any],
+    doc_id: str,
+    member_id: str,
+    title: str | None = None,
+    execute: bool = False,
+    api_host: str = DEFAULT_API_HOST,
+) -> dict[str, Any]:
+    request_payload = build_doc_bootstrap_request(
+        doc_id=doc_id,
+        member_id=member_id,
+        title=title,
+    )
+    if not execute:
+        return {
+            "execute": False,
+            "request": request_payload,
+        }
+
+    response = post_json(
+        f"{api_host}{request_payload['pathname']}",
+        request_payload["data"],
+        build_api_headers(user),
+    )
+    if response.get("code") != 0:
+        raise RuntimeError(f"document bootstrap failed for {doc_id}: {response}")
+    return {
+        "execute": True,
+        "request": request_payload,
+        "response": response,
+        "root_node_id": request_payload["data"]["events"][-1]["created"][0]["node"]["id"],
+    }
+
+
 def perform_delete_node(
     user: dict[str, Any],
     doc_id: str,
@@ -1649,6 +1862,28 @@ def build_parser() -> argparse.ArgumentParser:
     update_text_parser.add_argument("--api-host", default=DEFAULT_API_HOST)
     update_text_parser.add_argument("--execute", action="store_true", help="Actually POST the CHANGE event.")
     update_text_parser.add_argument("--json", action="store_true")
+
+    create_doc_parser = subparsers.add_parser(
+        "create-doc",
+        help="Create a new Mubu document (optional title, optional folder).",
+    )
+    create_doc_parser.add_argument("--title", default=None, help="Document title sent as a nameChanged colla event.")
+    create_doc_parser.add_argument("--folder", default="0", help="Folder id, path, or name; '0' is the root.")
+    create_doc_parser.add_argument("--storage-root", type=Path, default=DEFAULT_STORAGE_ROOT)
+    create_doc_parser.add_argument("--api-host", default=DEFAULT_API_HOST)
+    create_doc_parser.add_argument("--execute", action="store_true", help="Actually create the document.")
+    create_doc_parser.add_argument("--json", action="store_true")
+
+    create_folder_parser = subparsers.add_parser(
+        "create-folder",
+        help="Create a new Mubu folder (parent defaults to the root).",
+    )
+    create_folder_parser.add_argument("--name", required=True, help="Folder name (trimmed before sending).")
+    create_folder_parser.add_argument("--parent", default="0", help="Parent folder id, path, or name; '0' is the root.")
+    create_folder_parser.add_argument("--storage-root", type=Path, default=DEFAULT_STORAGE_ROOT)
+    create_folder_parser.add_argument("--api-host", default=DEFAULT_API_HOST)
+    create_folder_parser.add_argument("--execute", action="store_true", help="Actually create the folder.")
+    create_folder_parser.add_argument("--json", action="store_true")
 
     return parser
 
@@ -1928,7 +2163,7 @@ def main(argv: list[str] | None = None) -> int:
 
         metas = load_document_metas(args.storage_root)
         folders = load_folders(args.storage_root)
-        meta, ambiguous = resolve_document_reference(metas, folders, args.doc_ref)
+        meta, ambiguous, _ = resolve_doc_ref_or_passthrough(metas, folders, args.doc_ref, user, args.api_host)
         if meta is None:
             if ambiguous:
                 parser.error(ambiguous_error_message("document", args.doc_ref, ambiguous, "doc_path"))
@@ -1973,7 +2208,7 @@ def main(argv: list[str] | None = None) -> int:
 
         metas = load_document_metas(args.storage_root)
         folders = load_folders(args.storage_root)
-        meta, ambiguous = resolve_document_reference(metas, folders, args.doc_ref)
+        meta, ambiguous, _ = resolve_doc_ref_or_passthrough(metas, folders, args.doc_ref, user, args.api_host)
         if meta is None:
             if ambiguous:
                 parser.error(ambiguous_error_message("document", args.doc_ref, ambiguous, "doc_path"))
@@ -1981,8 +2216,8 @@ def main(argv: list[str] | None = None) -> int:
 
         events = load_change_events(args.log_root, doc_id=meta["doc_id"], limit=None)
         member_context = resolve_mutation_member_context(events, meta["doc_id"], execute=args.execute)
-        if member_context is None:
-            parser.error(f"no member context found in sync logs for document: {meta['doc_id']}")
+        member_id = (member_context or {}).get("member_id") or derive_member_id(meta["doc_id"])
+        member_source = "sync_log" if (member_context or {}).get("member_id") else "derived_no_log"
 
         remote_doc = fetch_document_remote(meta["doc_id"], user, api_host=args.api_host)
         definition_raw = remote_doc.get("definition")
@@ -2006,7 +2241,7 @@ def main(argv: list[str] | None = None) -> int:
             result = perform_create_child(
                 user=user,
                 doc_id=meta["doc_id"],
-                member_id=member_context.get("member_id"),
+                member_id=member_id,
                 version=remote_doc.get("baseVersion", 0),
                 parent_node=parent_node,
                 parent_path=parent_path,
@@ -2047,8 +2282,8 @@ def main(argv: list[str] | None = None) -> int:
             },
             "request": result["request"],
         }
-        if member_context.get("member_id") is None:
-            payload["warning"] = "dry-run request uses a placeholder member context because no recent sync log entry was found"
+        if member_source == "derived_no_log":
+            payload["warning"] = "no sync-log member context found; using a derived member id (stable per document id)"
 
         if args.execute:
             payload["response"] = result["response"]
@@ -2078,7 +2313,7 @@ def main(argv: list[str] | None = None) -> int:
 
         metas = load_document_metas(args.storage_root)
         folders = load_folders(args.storage_root)
-        meta, ambiguous = resolve_document_reference(metas, folders, args.doc_ref)
+        meta, ambiguous, _ = resolve_doc_ref_or_passthrough(metas, folders, args.doc_ref, user, args.api_host)
         if meta is None:
             if ambiguous:
                 parser.error(ambiguous_error_message("document", args.doc_ref, ambiguous, "doc_path"))
@@ -2086,8 +2321,8 @@ def main(argv: list[str] | None = None) -> int:
 
         events = load_change_events(args.log_root, doc_id=meta["doc_id"], limit=None)
         member_context = resolve_mutation_member_context(events, meta["doc_id"], execute=args.execute)
-        if member_context is None:
-            parser.error(f"no member context found in sync logs for document: {meta['doc_id']}")
+        member_id = (member_context or {}).get("member_id") or derive_member_id(meta["doc_id"])
+        member_source = "sync_log" if (member_context or {}).get("member_id") else "derived_no_log"
 
         remote_doc = fetch_document_remote(meta["doc_id"], user, api_host=args.api_host)
         definition_raw = remote_doc.get("definition")
@@ -2112,7 +2347,7 @@ def main(argv: list[str] | None = None) -> int:
             result = perform_delete_node(
                 user=user,
                 doc_id=meta["doc_id"],
-                member_id=member_context.get("member_id"),
+                member_id=member_id,
                 version=remote_doc.get("baseVersion", 0),
                 node=node,
                 path=path,
@@ -2146,8 +2381,8 @@ def main(argv: list[str] | None = None) -> int:
             },
             "request": result["request"],
         }
-        if member_context.get("member_id") is None:
-            payload["warning"] = "dry-run request uses a placeholder member context because no recent sync log entry was found"
+        if member_source == "derived_no_log":
+            payload["warning"] = "no sync-log member context found; using a derived member id (stable per document id)"
 
         if args.execute:
             payload["response"] = result["response"]
@@ -2176,7 +2411,7 @@ def main(argv: list[str] | None = None) -> int:
 
         metas = load_document_metas(args.storage_root)
         folders = load_folders(args.storage_root)
-        meta, ambiguous = resolve_document_reference(metas, folders, args.doc_ref)
+        meta, ambiguous, _ = resolve_doc_ref_or_passthrough(metas, folders, args.doc_ref, user, args.api_host)
         if meta is None:
             if ambiguous:
                 parser.error(ambiguous_error_message("document", args.doc_ref, ambiguous, "doc_path"))
@@ -2184,8 +2419,8 @@ def main(argv: list[str] | None = None) -> int:
 
         events = load_change_events(args.log_root, doc_id=meta["doc_id"], limit=None)
         member_context = resolve_mutation_member_context(events, meta["doc_id"], execute=args.execute)
-        if member_context is None:
-            parser.error(f"no member context found in sync logs for document: {meta['doc_id']}")
+        member_id = (member_context or {}).get("member_id") or derive_member_id(meta["doc_id"])
+        member_source = "sync_log" if (member_context or {}).get("member_id") else "derived_no_log"
 
         remote_doc = fetch_document_remote(meta["doc_id"], user, api_host=args.api_host)
         definition_raw = remote_doc.get("definition")
@@ -2208,7 +2443,7 @@ def main(argv: list[str] | None = None) -> int:
         result = perform_text_update(
             user=user,
             doc_id=meta["doc_id"],
-            member_id=member_context.get("member_id"),
+            member_id=member_id,
             version=remote_doc.get("baseVersion", 0),
             node=node,
             path=path,
@@ -2236,8 +2471,8 @@ def main(argv: list[str] | None = None) -> int:
             },
             "request": result["request"],
         }
-        if member_context.get("member_id") is None:
-            payload["warning"] = "dry-run request uses a placeholder member context because no recent sync log entry was found"
+        if member_source == "derived_no_log":
+            payload["warning"] = "no sync-log member context found; using a derived member id (stable per document id)"
 
         if args.execute:
             payload["response"] = result["response"]
@@ -2255,6 +2490,118 @@ def main(argv: list[str] | None = None) -> int:
             }
 
         dump_output(payload, args.json)
+        return 0
+
+    if args.command == "create-doc":
+        user = get_active_user(args.storage_root)
+        if user is None:
+            parser.error("no active user auth found in local storage")
+
+        folder_id = "0"
+        if args.folder != "0":
+            folders = load_folders(args.storage_root)
+            folder, folder_ambiguous = resolve_folder_reference(folders, args.folder)
+            if folder is None:
+                if folder_ambiguous:
+                    parser.error(ambiguous_error_message("folder", args.folder, folder_ambiguous, "path"))
+                parser.error(f"folder not found: {args.folder}")
+            folder_id = folder["folder_id"]
+
+        try:
+            create_result = perform_create_document(
+                user,
+                folder_id=folder_id,
+                execute=args.execute,
+                api_host=args.api_host,
+            )
+        except RuntimeError as exc:
+            parser.error(f"create doc failed: {exc}")
+        if not args.execute:
+            bootstrap_preview = build_doc_bootstrap_request(
+                doc_id="<created-doc-id>",
+                member_id="<derived-from-doc-id>",
+                title=args.title,
+            )
+            dump_output(
+                {
+                    "execute": False,
+                    "requests": [create_result["request"], bootstrap_preview],
+                },
+                args.json,
+            )
+            return 0
+
+        doc_id = create_result["doc_id"]
+        try:
+            bootstrap = perform_doc_bootstrap(
+                user,
+                doc_id,
+                derive_member_id(doc_id),
+                title=args.title,
+                execute=True,
+                api_host=args.api_host,
+            )
+        except RuntimeError as exc:
+            parser.error(f"document created but bootstrap failed; doc_id={doc_id}: {exc}")
+        root_node_id = bootstrap["root_node_id"]
+        dump_output(
+            {
+                "execute": True,
+                "document": {
+                    "doc_id": doc_id,
+                    "title": args.title,
+                    "folder_id": folder_id,
+                },
+                "root_node_id": root_node_id,
+                "bootstrap_response": bootstrap["response"],
+            },
+            args.json,
+        )
+        return 0
+
+    if args.command == "create-folder":
+        user = get_active_user(args.storage_root)
+        if user is None:
+            parser.error("no active user auth found in local storage")
+
+        parent_id = "0"
+        if args.parent != "0":
+            folders = load_folders(args.storage_root)
+            parent, parent_ambiguous = resolve_folder_reference(folders, args.parent)
+            if parent is None:
+                if parent_ambiguous:
+                    parser.error(ambiguous_error_message("folder", args.parent, parent_ambiguous, "path"))
+                parser.error(f"folder not found: {args.parent}")
+            parent_id = parent["folder_id"]
+
+        try:
+            create_result = perform_create_folder(
+                user,
+                folder_id=parent_id,
+                name=args.name,
+                execute=args.execute,
+                api_host=args.api_host,
+            )
+        except ValueError as exc:
+            parser.error(str(exc))
+        except RuntimeError as exc:
+            parser.error(f"create folder failed: {exc}")
+
+        if not args.execute:
+            dump_output({"execute": False, "request": create_result["request"]}, args.json)
+            return 0
+
+        dump_output(
+            {
+                "execute": True,
+                "folder": {
+                    "folder_id": create_result["folder_id"],
+                    "name": (args.name or "").strip(),
+                    "parent_id": parent_id,
+                },
+            },
+            args.json,
+        )
         return 0
 
     parser.error("unknown command")

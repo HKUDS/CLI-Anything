@@ -9,7 +9,11 @@ from unittest import mock
 from mubu_probe import (
     build_api_headers,
     build_create_child_request,
+    build_create_doc_request,
+    build_create_folder_request,
     build_delete_node_request,
+    build_doc_bootstrap_request,
+    derive_member_id,
     build_text_update_request,
     choose_current_daily_document,
     document_links,
@@ -27,7 +31,11 @@ from mubu_probe import (
     normalize_user_record,
     parent_context_for_path,
     parse_client_sync_line,
+    perform_create_document,
+    perform_create_folder,
+    perform_doc_bootstrap,
     resolve_document_reference,
+    resolve_doc_ref_or_passthrough,
     search_documents,
     show_document_by_reference,
 )
@@ -653,6 +661,335 @@ class WritePathTests(unittest.TestCase):
         self.assertEqual(deleted["node"]["id"], "child-2")
         self.assertEqual(deleted["node"]["text"], "<span>临时删除节点</span>")
         self.assertEqual(deleted["node"]["note"], "<span>delete dry-run</span>")
+
+
+class CreateDocSupportTests(unittest.TestCase):
+    def test_derive_member_id_is_stable_and_in_desktop_range(self):
+        a = derive_member_id("31sC3BzMP80")
+        b = derive_member_id("31sC3BzMP80")
+        self.assertEqual(a, b)
+        self.assertTrue(a.isdigit())
+        self.assertGreaterEqual(int(a), 1001)
+        self.assertLess(int(a), 2**53 - 1000)
+        self.assertNotEqual(derive_member_id("2epeLqWGgU0"), a)
+
+    def test_build_create_doc_request_matches_desktop_shape(self):
+        request = build_create_doc_request("0")
+        self.assertEqual(request["pathname"], "/v3/api/list/create_doc")
+        self.assertEqual(request["method"], "POST")
+        self.assertEqual(request["data"], {"folderId": "0", "type": 0})
+
+    def test_build_doc_bootstrap_request_bundles_name_changed_and_root_create(self):
+        request = build_doc_bootstrap_request(
+            doc_id="DqX8pQn2abc",
+            member_id="1846917380859194",
+            title="测试 标题 test",
+        )
+        self.assertEqual(request["pathname"], "/v3/api/colla/events")
+        self.assertEqual(request["method"], "POST")
+        data = request["data"]
+        self.assertEqual(data["version"], 0)
+        self.assertEqual(data["documentId"], "DqX8pQn2abc")
+        self.assertEqual(data["memberId"], "1846917380859194")
+        events = data["events"]
+        self.assertEqual(len(events), 2)
+        self.assertEqual(
+            events[0],
+            {"name": "nameChanged", "title": "测试 标题 test", "original": ""},
+        )
+        created = events[1]["created"][0]
+        self.assertIsNone(created["parentId"])
+        self.assertEqual(created["path"], ["nodes", 0])
+        self.assertEqual(created["index"], 0)
+        self.assertEqual(created["node"]["text"], "")
+        self.assertEqual(created["node"]["children"], [])
+        self.assertEqual(len(created["node"]["id"]), 10)
+
+    def test_build_doc_bootstrap_request_without_title_has_single_create(self):
+        request = build_doc_bootstrap_request(doc_id="DqX8pQn2abc", member_id="1846917380859194")
+        events = request["data"]["events"]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["name"], "create")
+
+    def test_build_doc_bootstrap_request_accepts_fixed_root_node_id(self):
+        request = build_doc_bootstrap_request(
+            doc_id="DqX8pQn2abc",
+            member_id="1846917380859194",
+            root_node_id="RootNode001",
+        )
+        created = request["data"]["events"][0]["created"][0]
+        self.assertEqual(created["node"]["id"], "RootNode001")
+
+    def test_perform_create_document_dry_run_does_not_post(self):
+        with mock.patch("mubu_probe.post_json") as post:
+            result = perform_create_document({}, execute=False)
+        post.assert_not_called()
+        self.assertFalse(result["execute"])
+        self.assertEqual(result["request"]["pathname"], "/v3/api/list/create_doc")
+
+    def test_perform_create_document_execute_returns_doc_id(self):
+        user = {"token": "t", "user_id": "u1"}
+        with mock.patch(
+            "mubu_probe.post_json",
+            return_value={"code": 0, "data": {"id": "AbCdEfGh123"}},
+        ) as post:
+            result = perform_create_document(user, execute=True)
+        self.assertEqual(result["doc_id"], "AbCdEfGh123")
+        self.assertTrue(result["execute"])
+        self.assertIn("/v3/api/list/create_doc", post.call_args[0][0])
+
+    def test_perform_create_document_raises_on_bad_code(self):
+        user = {"token": "t", "user_id": "u1"}
+        with mock.patch("mubu_probe.post_json", return_value={"code": 401}):
+            with self.assertRaises(RuntimeError):
+                perform_create_document(user, execute=True)
+
+    def test_perform_doc_bootstrap_dry_run_does_not_post(self):
+        with mock.patch("mubu_probe.post_json") as post:
+            result = perform_doc_bootstrap({}, "DqX8pQn2abc", "123", title="T", execute=False)
+        post.assert_not_called()
+        self.assertFalse(result["execute"])
+
+    def test_perform_doc_bootstrap_execute_posts_colla_events(self):
+        user = {"token": "t", "user_id": "u1"}
+        with mock.patch("mubu_probe.post_json", return_value={"code": 0}) as post:
+            result = perform_doc_bootstrap(user, "DqX8pQn2abc", "123", title="T", execute=True)
+        self.assertEqual(result["response"], {"code": 0})
+        self.assertTrue(result["execute"])
+        self.assertIn("/v3/api/colla/events", post.call_args[0][0])
+
+    def test_resolve_doc_ref_passthrough_synthesizes_meta_after_remote_fetch(self):
+        user = {"token": "t", "user_id": "u1"}
+        with mock.patch(
+            "mubu_probe.fetch_document_remote",
+            return_value={"definition": "{}"},
+        ) as fetch:
+            meta, ambiguous, used = resolve_doc_ref_or_passthrough([], [], "31sC3BzMP80", user)
+        self.assertTrue(used)
+        self.assertIsNone(ambiguous)
+        self.assertEqual(meta["doc_id"], "31sC3BzMP80")
+        self.assertIsNone(meta["title"])
+        self.assertIsNone(meta["doc_path"])
+        fetch.assert_called_once()
+
+    def test_resolve_doc_ref_passthrough_rejects_missing_doc(self):
+        user = {"token": "t", "user_id": "u1"}
+        with mock.patch(
+            "mubu_probe.fetch_document_remote",
+            side_effect=RuntimeError("document get failed"),
+        ):
+            meta, ambiguous, used = resolve_doc_ref_or_passthrough([], [], "NoSuchDoc999", user)
+        self.assertIsNone(meta)
+        self.assertIsNone(ambiguous)
+        self.assertFalse(used)
+
+    def test_resolve_doc_ref_passthrough_skips_non_id_refs(self):
+        user = {"token": "t", "user_id": "u1"}
+        with mock.patch("mubu_probe.fetch_document_remote") as fetch:
+            meta, ambiguous, used = resolve_doc_ref_or_passthrough([], [], "我的 会议笔记", user)
+        fetch.assert_not_called()
+        self.assertIsNone(meta)
+        self.assertFalse(used)
+
+    def test_resolve_doc_ref_passthrough_not_used_when_local_resolution_hits(self):
+        metas = [{"doc_id": "31sC3BzMP80", "doc_path": "f/d", "folder_path": "f", "title": "t"}]
+        with mock.patch("mubu_probe.fetch_document_remote") as fetch:
+            meta, ambiguous, used = resolve_doc_ref_or_passthrough(metas, [], "31sC3BzMP80", {})
+        fetch.assert_not_called()
+        self.assertFalse(used)
+        self.assertEqual(meta["doc_id"], "31sC3BzMP80")
+
+    def test_update_text_handler_derives_member_id_when_no_sync_log(self):
+        user = {"token": "t", "user_id": "u1"}
+        definition = json.dumps({"nodes": [{"id": "n1", "text": "<span>old</span>", "children": []}]})
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch("mubu_probe.get_active_user", return_value=user), \
+                    mock.patch("mubu_probe.load_document_metas", return_value=[]), \
+                    mock.patch("mubu_probe.load_folders", return_value=[]), \
+                    mock.patch("mubu_probe.load_change_events", return_value=[]), \
+                    mock.patch("mubu_probe.fetch_document_remote", return_value={"definition": definition, "baseVersion": 3}), \
+                    mock.patch("mubu_probe.post_json", return_value={"code": 0}) as post:
+                rc = main([
+                    "update-text", "DocIdPass001", "--node-id", "n1", "--text", "新文本",
+                    "--execute", "--storage-root", tmp, "--log-root", tmp,
+                ])
+        self.assertEqual(rc, 0)
+        payload = post.call_args[0][1]
+        self.assertEqual(payload["memberId"], derive_member_id("DocIdPass001"))
+
+    def test_perform_doc_bootstrap_raises_on_bad_code(self):
+        user = {"token": "t", "user_id": "u1"}
+        with mock.patch("mubu_probe.post_json", return_value={"code": 401, "message": "unauthorized"}):
+            with self.assertRaises(RuntimeError):
+                perform_doc_bootstrap(user, "DqX8pQn2abc", "123", title="T", execute=True)
+
+    def test_create_doc_handler_reports_bootstrap_api_failure(self):
+        user = {"token": "t", "user_id": "u1"}
+        err = io.StringIO()
+        with mock.patch("mubu_probe.get_active_user", return_value=user), \
+                mock.patch(
+                    "mubu_probe.perform_create_document",
+                    return_value={"execute": True, "request": {}, "response": {"code": 0}, "doc_id": "NewDocId001"},
+                ), \
+                mock.patch("mubu_probe.post_json", return_value={"code": 401, "message": "unauthorized"}), \
+                contextlib.redirect_stderr(err):
+            with self.assertRaises(SystemExit) as exit_ctx:
+                main(["create-doc", "--title", "T", "--execute", "--json"])
+        self.assertEqual(exit_ctx.exception.code, 2)
+        self.assertIn("doc_id=NewDocId001", err.getvalue())
+
+    def test_resolve_doc_ref_passthrough_preserves_local_ambiguity(self):
+        folders = [
+            {"folder_id": "rootA", "name": "Workspace", "parent_id": "0"},
+            {"folder_id": "rootB", "name": "Archive", "parent_id": "0"},
+            {"folder_id": "dailyA", "name": "Daily", "parent_id": "rootA"},
+            {"folder_id": "dailyB", "name": "Daily", "parent_id": "rootB"},
+        ]
+        metas = [
+            {"doc_id": "DocId000001", "folder_id": "dailyA", "title": "同名", "updated_at": 20},
+            {"doc_id": "DocId000002", "folder_id": "dailyB", "title": "同名", "updated_at": 30},
+        ]
+        with mock.patch("mubu_probe.fetch_document_remote") as fetch:
+            meta, ambiguous, used = resolve_doc_ref_or_passthrough(metas, folders, "同名", {})
+        fetch.assert_not_called()
+        self.assertIsNone(meta)
+        self.assertEqual(len(ambiguous), 2)
+        self.assertFalse(used)
+
+    def test_create_doc_handler_reports_api_failure(self):
+        user = {"token": "t", "user_id": "u1"}
+        err = io.StringIO()
+        with mock.patch("mubu_probe.get_active_user", return_value=user), \
+                mock.patch(
+                    "mubu_probe.perform_create_document",
+                    side_effect=RuntimeError("create_doc failed: {'code': 401, 'message': 'unauthorized'}"),
+                ), \
+                contextlib.redirect_stderr(err):
+            with self.assertRaises(SystemExit) as exit_ctx:
+                main(["create-doc", "--title", "T", "--execute", "--json"])
+        self.assertEqual(exit_ctx.exception.code, 2)
+        self.assertIn("create doc failed", err.getvalue())
+
+
+class CreateFolderSupportTests(unittest.TestCase):
+    def test_build_create_folder_request_matches_desktop_shape(self):
+        request = build_create_folder_request("0", "测试目录")
+        self.assertEqual(request["pathname"], "/v3/api/list/create_folder")
+        self.assertEqual(request["method"], "POST")
+        self.assertEqual(request["data"], {"folderId": "0", "name": "测试目录"})
+
+    def test_perform_create_folder_dry_run_does_not_post(self):
+        with mock.patch("mubu_probe.post_json") as post:
+            result = perform_create_folder({}, name="X", execute=False)
+        post.assert_not_called()
+        self.assertFalse(result["execute"])
+        self.assertEqual(result["request"]["pathname"], "/v3/api/list/create_folder")
+
+    def test_perform_create_folder_trims_and_rejects_blank_name(self):
+        with mock.patch("mubu_probe.post_json") as post:
+            result = perform_create_folder({}, name="  目录  ", execute=False)
+        self.assertEqual(result["request"]["data"]["name"], "目录")
+        with self.assertRaises(ValueError):
+            perform_create_folder({}, name="   ", execute=False)
+
+    def test_perform_create_folder_execute_returns_folder_id(self):
+        user = {"token": "t", "user_id": "u1"}
+        with mock.patch(
+            "mubu_probe.post_json",
+            return_value={"code": 0, "data": {"folder": {"id": "Fld123abc"}}},
+        ) as post:
+            result = perform_create_folder(user, name="X", execute=True)
+        self.assertEqual(result["folder_id"], "Fld123abc")
+        self.assertTrue(result["execute"])
+        self.assertIn("/v3/api/list/create_folder", post.call_args[0][0])
+
+    def test_perform_create_folder_raises_on_bad_code(self):
+        user = {"token": "t", "user_id": "u1"}
+        with mock.patch("mubu_probe.post_json", return_value={"code": 401}):
+            with self.assertRaises(RuntimeError):
+                perform_create_folder(user, name="X", execute=True)
+
+    def test_perform_create_folder_raises_on_missing_folder_in_response(self):
+        user = {"token": "t", "user_id": "u1"}
+        with mock.patch("mubu_probe.post_json", return_value={"code": 0, "data": {}}):
+            with self.assertRaises(RuntimeError):
+                perform_create_folder(user, name="X", execute=True)
+
+    def test_create_folder_handler_creates_in_root(self):
+        user = {"token": "t", "user_id": "u1"}
+        err = io.StringIO()
+        out = io.StringIO()
+        with mock.patch("mubu_probe.get_active_user", return_value=user), \
+                mock.patch("mubu_probe.post_json", return_value={"code": 0, "data": {"folder": {"id": "FldRoot001"}}}), \
+                contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
+            rc = main(["create-folder", "--name", "验证目录", "--execute", "--json"])
+        self.assertEqual(rc, 0)
+        payload = json.loads(out.getvalue())
+        self.assertTrue(payload["execute"])
+        self.assertEqual(payload["folder"]["folder_id"], "FldRoot001")
+        self.assertEqual(payload["folder"]["parent_id"], "0")
+
+    def test_create_folder_handler_dry_run_matches_live_payload(self):
+        user = {"token": "t", "user_id": "u1"}
+        out = io.StringIO()
+        with mock.patch("mubu_probe.get_active_user", return_value=user), \
+                mock.patch("mubu_probe.post_json", return_value={"code": 0, "data": {"folder": {"id": "Fld0000001"}}}), \
+                contextlib.redirect_stdout(out):
+            rc = main(["create-folder", "--name", "X", "--json"])
+        self.assertEqual(rc, 0)
+        dry_request = json.loads(out.getvalue())["request"]
+        out = io.StringIO()
+        with mock.patch("mubu_probe.get_active_user", return_value=user), \
+                mock.patch(
+                    "mubu_probe.post_json",
+                    return_value={"code": 0, "data": {"folder": {"id": "Fld0000001"}}},
+                ) as post, \
+                contextlib.redirect_stdout(out):
+            rc = main(["create-folder", "--name", "X", "--execute", "--json"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(dry_request["data"], post.call_args[0][1])
+
+    def test_create_folder_handler_reports_api_failure(self):
+        user = {"token": "t", "user_id": "u1"}
+        err = io.StringIO()
+        with mock.patch("mubu_probe.get_active_user", return_value=user), \
+                mock.patch("mubu_probe.post_json", return_value={"code": 401, "message": "unauthorized"}), \
+                contextlib.redirect_stderr(err):
+            with self.assertRaises(SystemExit) as exit_ctx:
+                main(["create-folder", "--name", "X", "--execute", "--json"])
+        self.assertEqual(exit_ctx.exception.code, 2)
+        self.assertIn("create folder failed", err.getvalue())
+
+    def test_create_folder_handler_rejects_ambiguous_parent(self):
+        user = {"token": "t", "user_id": "u1"}
+        folders = [
+            {"folder_id": "fA", "name": "同名", "parent_id": "0"},
+            {"folder_id": "fB", "name": "同名", "parent_id": "0"},
+        ]
+        err = io.StringIO()
+        with mock.patch("mubu_probe.get_active_user", return_value=user), \
+                mock.patch("mubu_probe.load_folders", return_value=folders), \
+                mock.patch("mubu_probe.post_json") as post, \
+                contextlib.redirect_stderr(err):
+            with self.assertRaises(SystemExit) as exit_ctx:
+                main(["create-folder", "--name", "X", "--parent", "同名", "--execute", "--json"])
+        self.assertEqual(exit_ctx.exception.code, 2)
+        self.assertIn("ambiguous folder reference", err.getvalue())
+        post.assert_not_called()
+
+    def test_create_folder_handler_resolves_parent_by_id(self):
+        user = {"token": "t", "user_id": "u1"}
+        folders = [{"folder_id": "fTarget01", "name": "目标", "parent_id": "0"}]
+        out = io.StringIO()
+        with mock.patch("mubu_probe.get_active_user", return_value=user), \
+                mock.patch("mubu_probe.load_folders", return_value=folders), \
+                mock.patch("mubu_probe.post_json", return_value={"code": 0, "data": {"folder": {"id": "FldNew0001"}}}) as post, \
+                contextlib.redirect_stdout(out):
+            rc = main(["create-folder", "--name", "子目录", "--parent", "fTarget01", "--execute", "--json"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(post.call_args[0][1]["folderId"], "fTarget01")
+        payload = json.loads(out.getvalue())
+        self.assertEqual(payload["folder"]["parent_id"], "fTarget01")
 
 
 if __name__ == "__main__":
