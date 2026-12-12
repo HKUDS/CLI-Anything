@@ -1046,6 +1046,39 @@ def resolve_document_reference(
     return None, []
 
 
+DOC_ID_PATTERN = re.compile(r"^[A-Za-z0-9]{10,16}$")
+
+
+def resolve_doc_ref_or_passthrough(
+    document_metas: Iterable[dict[str, Any]],
+    folders: Iterable[dict[str, Any]],
+    doc_ref: str,
+    user: dict[str, Any],
+    api_host: str = DEFAULT_API_HOST,
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]] | None, bool]:
+    """Resolve a document reference, falling back to a raw doc-id passthrough.
+
+    Local metadata (RxDB document_meta) is unreadable on some installs, and
+    freshly created documents never appear in it at all. When local
+    resolution finds nothing and the reference looks like a doc id, verify
+    the id against the server and synthesize a minimal meta for it.
+    """
+    meta, ambiguous = resolve_document_reference(document_metas, folders, doc_ref)
+    if meta is not None or ambiguous:
+        return meta, ambiguous, False
+    if DOC_ID_PATTERN.match(doc_ref):
+        try:
+            fetch_document_remote(doc_ref, user, api_host=api_host)
+        except RuntimeError:
+            return None, None, False
+        return (
+            {"doc_id": doc_ref, "title": None, "doc_path": None, "folder_path": None},
+            None,
+            True,
+        )
+    return None, None, False
+
+
 def show_document_by_reference(
     documents: Iterable[dict[str, Any]],
     document_metas: Iterable[dict[str, Any]],
@@ -2065,7 +2098,7 @@ def main(argv: list[str] | None = None) -> int:
 
         metas = load_document_metas(args.storage_root)
         folders = load_folders(args.storage_root)
-        meta, ambiguous = resolve_document_reference(metas, folders, args.doc_ref)
+        meta, ambiguous, _ = resolve_doc_ref_or_passthrough(metas, folders, args.doc_ref, user, args.api_host)
         if meta is None:
             if ambiguous:
                 parser.error(ambiguous_error_message("document", args.doc_ref, ambiguous, "doc_path"))
@@ -2110,7 +2143,7 @@ def main(argv: list[str] | None = None) -> int:
 
         metas = load_document_metas(args.storage_root)
         folders = load_folders(args.storage_root)
-        meta, ambiguous = resolve_document_reference(metas, folders, args.doc_ref)
+        meta, ambiguous, _ = resolve_doc_ref_or_passthrough(metas, folders, args.doc_ref, user, args.api_host)
         if meta is None:
             if ambiguous:
                 parser.error(ambiguous_error_message("document", args.doc_ref, ambiguous, "doc_path"))
@@ -2118,8 +2151,8 @@ def main(argv: list[str] | None = None) -> int:
 
         events = load_change_events(args.log_root, doc_id=meta["doc_id"], limit=None)
         member_context = resolve_mutation_member_context(events, meta["doc_id"], execute=args.execute)
-        if member_context is None:
-            parser.error(f"no member context found in sync logs for document: {meta['doc_id']}")
+        member_id = (member_context or {}).get("member_id") or derive_member_id(meta["doc_id"])
+        member_source = "sync_log" if (member_context or {}).get("member_id") else "derived_no_log"
 
         remote_doc = fetch_document_remote(meta["doc_id"], user, api_host=args.api_host)
         definition_raw = remote_doc.get("definition")
@@ -2143,7 +2176,7 @@ def main(argv: list[str] | None = None) -> int:
             result = perform_create_child(
                 user=user,
                 doc_id=meta["doc_id"],
-                member_id=member_context.get("member_id"),
+                member_id=member_id,
                 version=remote_doc.get("baseVersion", 0),
                 parent_node=parent_node,
                 parent_path=parent_path,
@@ -2184,8 +2217,8 @@ def main(argv: list[str] | None = None) -> int:
             },
             "request": result["request"],
         }
-        if member_context.get("member_id") is None:
-            payload["warning"] = "dry-run request uses a placeholder member context because no recent sync log entry was found"
+        if member_source == "derived_no_log":
+            payload["warning"] = "no sync-log member context found; using a derived member id (stable per document id)"
 
         if args.execute:
             payload["response"] = result["response"]
@@ -2215,7 +2248,7 @@ def main(argv: list[str] | None = None) -> int:
 
         metas = load_document_metas(args.storage_root)
         folders = load_folders(args.storage_root)
-        meta, ambiguous = resolve_document_reference(metas, folders, args.doc_ref)
+        meta, ambiguous, _ = resolve_doc_ref_or_passthrough(metas, folders, args.doc_ref, user, args.api_host)
         if meta is None:
             if ambiguous:
                 parser.error(ambiguous_error_message("document", args.doc_ref, ambiguous, "doc_path"))
@@ -2223,8 +2256,8 @@ def main(argv: list[str] | None = None) -> int:
 
         events = load_change_events(args.log_root, doc_id=meta["doc_id"], limit=None)
         member_context = resolve_mutation_member_context(events, meta["doc_id"], execute=args.execute)
-        if member_context is None:
-            parser.error(f"no member context found in sync logs for document: {meta['doc_id']}")
+        member_id = (member_context or {}).get("member_id") or derive_member_id(meta["doc_id"])
+        member_source = "sync_log" if (member_context or {}).get("member_id") else "derived_no_log"
 
         remote_doc = fetch_document_remote(meta["doc_id"], user, api_host=args.api_host)
         definition_raw = remote_doc.get("definition")
@@ -2249,7 +2282,7 @@ def main(argv: list[str] | None = None) -> int:
             result = perform_delete_node(
                 user=user,
                 doc_id=meta["doc_id"],
-                member_id=member_context.get("member_id"),
+                member_id=member_id,
                 version=remote_doc.get("baseVersion", 0),
                 node=node,
                 path=path,
@@ -2283,8 +2316,8 @@ def main(argv: list[str] | None = None) -> int:
             },
             "request": result["request"],
         }
-        if member_context.get("member_id") is None:
-            payload["warning"] = "dry-run request uses a placeholder member context because no recent sync log entry was found"
+        if member_source == "derived_no_log":
+            payload["warning"] = "no sync-log member context found; using a derived member id (stable per document id)"
 
         if args.execute:
             payload["response"] = result["response"]
@@ -2313,7 +2346,7 @@ def main(argv: list[str] | None = None) -> int:
 
         metas = load_document_metas(args.storage_root)
         folders = load_folders(args.storage_root)
-        meta, ambiguous = resolve_document_reference(metas, folders, args.doc_ref)
+        meta, ambiguous, _ = resolve_doc_ref_or_passthrough(metas, folders, args.doc_ref, user, args.api_host)
         if meta is None:
             if ambiguous:
                 parser.error(ambiguous_error_message("document", args.doc_ref, ambiguous, "doc_path"))
@@ -2321,8 +2354,8 @@ def main(argv: list[str] | None = None) -> int:
 
         events = load_change_events(args.log_root, doc_id=meta["doc_id"], limit=None)
         member_context = resolve_mutation_member_context(events, meta["doc_id"], execute=args.execute)
-        if member_context is None:
-            parser.error(f"no member context found in sync logs for document: {meta['doc_id']}")
+        member_id = (member_context or {}).get("member_id") or derive_member_id(meta["doc_id"])
+        member_source = "sync_log" if (member_context or {}).get("member_id") else "derived_no_log"
 
         remote_doc = fetch_document_remote(meta["doc_id"], user, api_host=args.api_host)
         definition_raw = remote_doc.get("definition")
@@ -2373,8 +2406,8 @@ def main(argv: list[str] | None = None) -> int:
             },
             "request": result["request"],
         }
-        if member_context.get("member_id") is None:
-            payload["warning"] = "dry-run request uses a placeholder member context because no recent sync log entry was found"
+        if member_source == "derived_no_log":
+            payload["warning"] = "no sync-log member context found; using a derived member id (stable per document id)"
 
         if args.execute:
             payload["response"] = result["response"]

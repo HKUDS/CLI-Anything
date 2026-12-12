@@ -33,6 +33,7 @@ from mubu_probe import (
     perform_create_document,
     perform_doc_bootstrap,
     resolve_document_reference,
+    resolve_doc_ref_or_passthrough,
     search_documents,
     show_document_by_reference,
 )
@@ -754,6 +755,65 @@ class CreateDocSupportTests(unittest.TestCase):
         self.assertEqual(result["response"], {"code": 0})
         self.assertTrue(result["execute"])
         self.assertIn("/v3/api/colla/events", post.call_args[0][0])
+
+    def test_resolve_doc_ref_passthrough_synthesizes_meta_after_remote_fetch(self):
+        user = {"token": "t", "user_id": "u1"}
+        with mock.patch(
+            "mubu_probe.fetch_document_remote",
+            return_value={"definition": "{}"},
+        ) as fetch:
+            meta, ambiguous, used = resolve_doc_ref_or_passthrough([], [], "31sC3BzMP80", user)
+        self.assertTrue(used)
+        self.assertIsNone(ambiguous)
+        self.assertEqual(meta["doc_id"], "31sC3BzMP80")
+        self.assertIsNone(meta["title"])
+        self.assertIsNone(meta["doc_path"])
+        fetch.assert_called_once()
+
+    def test_resolve_doc_ref_passthrough_rejects_missing_doc(self):
+        user = {"token": "t", "user_id": "u1"}
+        with mock.patch(
+            "mubu_probe.fetch_document_remote",
+            side_effect=RuntimeError("document get failed"),
+        ):
+            meta, ambiguous, used = resolve_doc_ref_or_passthrough([], [], "NoSuchDoc999", user)
+        self.assertIsNone(meta)
+        self.assertIsNone(ambiguous)
+        self.assertFalse(used)
+
+    def test_resolve_doc_ref_passthrough_skips_non_id_refs(self):
+        user = {"token": "t", "user_id": "u1"}
+        with mock.patch("mubu_probe.fetch_document_remote") as fetch:
+            meta, ambiguous, used = resolve_doc_ref_or_passthrough([], [], "我的 会议笔记", user)
+        fetch.assert_not_called()
+        self.assertIsNone(meta)
+        self.assertFalse(used)
+
+    def test_resolve_doc_ref_passthrough_not_used_when_local_resolution_hits(self):
+        metas = [{"doc_id": "31sC3BzMP80", "doc_path": "f/d", "folder_path": "f", "title": "t"}]
+        with mock.patch("mubu_probe.fetch_document_remote") as fetch:
+            meta, ambiguous, used = resolve_doc_ref_or_passthrough(metas, [], "31sC3BzMP80", {})
+        fetch.assert_not_called()
+        self.assertFalse(used)
+        self.assertEqual(meta["doc_id"], "31sC3BzMP80")
+
+    def test_resolve_doc_ref_passthrough_preserves_local_ambiguity(self):
+        folders = [
+            {"folder_id": "rootA", "name": "Workspace", "parent_id": "0"},
+            {"folder_id": "rootB", "name": "Archive", "parent_id": "0"},
+            {"folder_id": "dailyA", "name": "Daily", "parent_id": "rootA"},
+            {"folder_id": "dailyB", "name": "Daily", "parent_id": "rootB"},
+        ]
+        metas = [
+            {"doc_id": "DocId000001", "folder_id": "dailyA", "title": "同名", "updated_at": 20},
+            {"doc_id": "DocId000002", "folder_id": "dailyB", "title": "同名", "updated_at": 30},
+        ]
+        with mock.patch("mubu_probe.fetch_document_remote") as fetch:
+            meta, ambiguous, used = resolve_doc_ref_or_passthrough(metas, folders, "同名", {})
+        fetch.assert_not_called()
+        self.assertIsNone(meta)
+        self.assertEqual(len(ambiguous), 2)
+        self.assertFalse(used)
 
 
 if __name__ == "__main__":
