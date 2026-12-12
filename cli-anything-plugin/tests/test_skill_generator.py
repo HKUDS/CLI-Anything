@@ -515,6 +515,7 @@ class TestGenerateSkillMd:
             description="Manage panes.",
             commands=[
                 CommandInfo("select", "Move focus.\n\n    Direction: left | right"),
+                CommandInfo("raw", "cli raw \\\n    --json"),
                 CommandInfo("close", "Close the pane."),
             ],
         )
@@ -523,6 +524,7 @@ class TestGenerateSkillMd:
             "| Command | Description |\n"
             "|---------|-------------|\n"
             "| `select` | Move focus.<br><br>Direction: left \\| right |\n"
+            "| `raw` | cli raw \\\\<br>--json |\n"
             "| `close` | Close the pane. |"
         ) in content
 

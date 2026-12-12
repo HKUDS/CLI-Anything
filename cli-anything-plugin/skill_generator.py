@@ -376,8 +376,12 @@ cli-anything-{software_name} --json project new -o myproject.json"""
 
 def _markdown_table_cell(text: str) -> str:
     """Keep multiline help and literal pipes inside one Markdown cell."""
-    line = "<br>".join(part.strip() for part in text.splitlines())
-    return re.sub(r"(?<!\\)\|", r"\\|", line)
+    lines = [part.strip() for part in text.splitlines()]
+    for i, line in enumerate(lines[:-1]):
+        # Escape trailing backslashes so a shell continuation cannot escape <br>.
+        trailing = len(line) - len(line.rstrip("\\"))
+        lines[i] += "\\" * trailing
+    return re.sub(r"(?<!\\)\|", r"\\|", "<br>".join(lines))
 
 
 def generate_skill_md(metadata: SkillMetadata, template_path: Optional[str] = None) -> str:
