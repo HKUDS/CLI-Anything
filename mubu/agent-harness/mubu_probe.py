@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import gzip
 import html
 import json
@@ -1187,6 +1188,77 @@ def node_path_to_api_path(path: Iterable[Any]) -> list[Any]:
 
 def generate_node_id(length: int = 10) -> str:
     return "".join(secrets.choice(NODE_ID_ALPHABET) for _ in range(length))
+
+
+def derive_member_id(doc_id: str) -> str:
+    """Deterministically derive a colla member id for a document.
+
+    The desktop client generates its own random member id per document
+    (``String(floor(random() * (2**53 - 1000)) + 1000)``) and the server
+    accepts it unvalidated, so a stateless CLI can derive a stable one
+    from the document id instead of needing local sync logs.
+    """
+    span = 2**53 - 2001
+    value = int(hashlib.sha256(doc_id.encode("utf-8")).hexdigest(), 16) % span + 1000
+    return str(value)
+
+
+def build_create_doc_request(folder_id: str = "0") -> dict[str, Any]:
+    return {
+        "pathname": "/v3/api/list/create_doc",
+        "method": "POST",
+        "data": {"folderId": folder_id, "type": 0},
+    }
+
+
+def build_doc_bootstrap_request(
+    doc_id: str,
+    member_id: str | None,
+    title: str | None = None,
+    version: int = 0,
+    root_node_id: str | None = None,
+    modified_ms: int | None = None,
+) -> dict[str, Any]:
+    """Build the first CHANGE for a freshly created document.
+
+    Mirrors the desktop client's real first packet: a new document starts
+    at version 0 with no nodes, and the first change names it (optional)
+    and creates the single empty root node at index 0.
+    """
+    modified_ms = modified_ms or int(datetime.now(tz=timezone.utc).timestamp() * 1000)
+    events: list[dict[str, Any]] = []
+    if title:
+        events.append({"name": "nameChanged", "title": title, "original": ""})
+    events.append(
+        {
+            "name": "create",
+            "created": [
+                {
+                    "index": 0,
+                    "parentId": None,
+                    "node": {
+                        "id": root_node_id or generate_node_id(),
+                        "taskStatus": 0,
+                        "text": "",
+                        "modified": modified_ms,
+                        "children": [],
+                    },
+                    "path": ["nodes", 0],
+                }
+            ],
+        }
+    )
+    return {
+        "pathname": "/v3/api/colla/events",
+        "method": "POST",
+        "data": {
+            "memberId": member_id,
+            "type": "CHANGE",
+            "version": version,
+            "documentId": doc_id,
+            "events": events,
+        },
+    }
 
 
 def build_text_update_request(

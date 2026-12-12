@@ -9,7 +9,10 @@ from unittest import mock
 from mubu_probe import (
     build_api_headers,
     build_create_child_request,
+    build_create_doc_request,
     build_delete_node_request,
+    build_doc_bootstrap_request,
+    derive_member_id,
     build_text_update_request,
     choose_current_daily_document,
     document_links,
@@ -653,6 +656,64 @@ class WritePathTests(unittest.TestCase):
         self.assertEqual(deleted["node"]["id"], "child-2")
         self.assertEqual(deleted["node"]["text"], "<span>临时删除节点</span>")
         self.assertEqual(deleted["node"]["note"], "<span>delete dry-run</span>")
+
+
+class CreateDocSupportTests(unittest.TestCase):
+    def test_derive_member_id_is_stable_and_in_desktop_range(self):
+        a = derive_member_id("31sC3BzMP80")
+        b = derive_member_id("31sC3BzMP80")
+        self.assertEqual(a, b)
+        self.assertTrue(a.isdigit())
+        self.assertGreaterEqual(int(a), 1001)
+        self.assertLess(int(a), 2**53 - 1000)
+        self.assertNotEqual(derive_member_id("2epeLqWGgU0"), a)
+
+    def test_build_create_doc_request_matches_desktop_shape(self):
+        request = build_create_doc_request("0")
+        self.assertEqual(request["pathname"], "/v3/api/list/create_doc")
+        self.assertEqual(request["method"], "POST")
+        self.assertEqual(request["data"], {"folderId": "0", "type": 0})
+
+    def test_build_doc_bootstrap_request_bundles_name_changed_and_root_create(self):
+        request = build_doc_bootstrap_request(
+            doc_id="DqX8pQn2abc",
+            member_id="1846917380859194",
+            title="测试 标题 test",
+        )
+        self.assertEqual(request["pathname"], "/v3/api/colla/events")
+        self.assertEqual(request["method"], "POST")
+        data = request["data"]
+        self.assertEqual(data["version"], 0)
+        self.assertEqual(data["documentId"], "DqX8pQn2abc")
+        self.assertEqual(data["memberId"], "1846917380859194")
+        events = data["events"]
+        self.assertEqual(len(events), 2)
+        self.assertEqual(
+            events[0],
+            {"name": "nameChanged", "title": "测试 标题 test", "original": ""},
+        )
+        created = events[1]["created"][0]
+        self.assertIsNone(created["parentId"])
+        self.assertEqual(created["path"], ["nodes", 0])
+        self.assertEqual(created["index"], 0)
+        self.assertEqual(created["node"]["text"], "")
+        self.assertEqual(created["node"]["children"], [])
+        self.assertEqual(len(created["node"]["id"]), 10)
+
+    def test_build_doc_bootstrap_request_without_title_has_single_create(self):
+        request = build_doc_bootstrap_request(doc_id="DqX8pQn2abc", member_id="1846917380859194")
+        events = request["data"]["events"]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["name"], "create")
+
+    def test_build_doc_bootstrap_request_accepts_fixed_root_node_id(self):
+        request = build_doc_bootstrap_request(
+            doc_id="DqX8pQn2abc",
+            member_id="1846917380859194",
+            root_node_id="RootNode001",
+        )
+        created = request["data"]["events"][0]["created"][0]
+        self.assertEqual(created["node"]["id"], "RootNode001")
 
 
 if __name__ == "__main__":
