@@ -1513,6 +1513,25 @@
           "url": "https://github.com/workcr"
         }
       ]
+    },
+    {
+      "name": "holdindex",
+      "display_name": "HoldIndex",
+      "version": "0.6.0",
+      "description": "India's first open-source index that prices every mutual fund investor decision against simply holding: Hold Index and rupee bill for a transaction history, crash tests, holding odds, lump sum vs STP, SIP date, FD line, rebalancing, winner-chasing and SEBI category investor gaps. MIT License.",
+      "requires": "Node.js 18+",
+      "homepage": "https://holdindex.jaideeprao.com",
+      "source_url": "https://github.com/jaideeprao22/HoldIndex",
+      "install_cmd": "pip install \"git+https://github.com/jaideeprao22/HoldIndex.git#subdirectory=cli\"",
+      "entry_point": "cli-anything-holdindex",
+      "skill_md": "https://raw.githubusercontent.com/jaideeprao22/HoldIndex/main/cli/skills/cli-anything-holdindex/SKILL.md",
+      "category": "finance",
+      "contributors": [
+        {
+          "name": "jaideeprao22",
+          "url": "https://github.com/jaideeprao22"
+        }
+      ]
     }
   ]
 }
