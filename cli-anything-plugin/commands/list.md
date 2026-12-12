@@ -1,3 +1,8 @@
+---
+description: List installed and generated CLI-Anything tools
+argument-hint: "[--path <directory>] [--depth <n>] [--json]"
+---
+
 # cli-anything:list Command
 
 List all available CLI-Anything tools (installed and generated).

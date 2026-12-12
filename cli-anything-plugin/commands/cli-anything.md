@@ -1,10 +1,15 @@
+---
+description: Build a complete, stateful CLI harness for a GUI application from its source code
+argument-hint: "<software-path-or-repo>"
+---
+
 # cli-anything Command
 
 Build a complete, stateful CLI harness for any GUI application.
 
 ## CRITICAL: Read HARNESS.md First
 
-**Before doing anything else, you MUST read `./HARNESS.md`.** It defines the complete methodology, architecture standards, and implementation patterns. Every phase below follows HARNESS.md. Do not improvise — follow the harness specification.
+**Before doing anything else, you MUST read `${CLAUDE_PLUGIN_ROOT}/HARNESS.md`.** HARNESS.md refers to other plugin files by relative path (`guides/`, `templates/`, `repl_skin.py`, `skill_generator.py`, `preview_bundle.py`); resolve all of them against `${CLAUDE_PLUGIN_ROOT}/`, not the current directory. It defines the complete methodology, architecture standards, and implementation patterns. Every phase below follows HARNESS.md. Do not improvise — follow the harness specification.
 
 ## Usage
 
@@ -70,7 +75,7 @@ This command implements the complete cli-anything methodology to build a product
 - Documents test coverage and any gaps
 
 ### Phase 6.5: SKILL.md Generation
-- Extracts CLI metadata using `skill_generator.py`
+- Extracts CLI metadata using `${CLAUDE_PLUGIN_ROOT}/skill_generator.py`
 - Generates SKILL.md with YAML frontmatter and Markdown body
 - Includes command groups, examples, and agent-specific guidance
 - Outputs the canonical skill to `skills/cli-anything-<software>/SKILL.md` and refreshes the packaged compatibility copy at `cli_anything/<software>/skills/SKILL.md`
@@ -129,7 +134,7 @@ skills/
 
 **Session-based CLIs must auto-save after one-shot mutations.** Without this, one-shot commands silently lose changes because `save_session()` is never called before the process exits. A `--dry-run` flag must also be provided to suppress the save.
 
-See [`guides/auto-save-dry-run.md`](../guides/auto-save-dry-run.md) for the full pattern, code examples, and when it applies.
+See [`guides/auto-save-dry-run.md`](${CLAUDE_PLUGIN_ROOT}/guides/auto-save-dry-run.md) for the full pattern, code examples, and when it applies.
 
 ## Success Criteria
 
@@ -144,4 +149,4 @@ The command succeeds when:
 8. SKILL.md is generated with proper YAML frontmatter and command documentation
 9. setup.py is created and local installation works
 10. CLI is available in PATH as `cli-anything-<software>`
-11. **Session-based CLIs implement auto-save + `--dry-run`** (see [guide](../guides/auto-save-dry-run.md))
+11. **Session-based CLIs implement auto-save + `--dry-run`** (see [guide](${CLAUDE_PLUGIN_ROOT}/guides/auto-save-dry-run.md))

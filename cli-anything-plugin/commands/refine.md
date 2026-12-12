@@ -1,10 +1,15 @@
+---
+description: Refine an existing CLI harness to cover more of the software, optionally focused on one area
+argument-hint: "<software-path> [focus]"
+---
+
 # cli-anything:refine Command
 
 Refine an existing CLI harness to improve coverage of the software's functions and usage patterns.
 
 ## CRITICAL: Read HARNESS.md First
 
-**Before refining, read `./HARNESS.md`.** All new commands and tests must follow the same standards as the original build. HARNESS.md is the single source of truth for architecture, patterns, and quality requirements.
+**Before refining, read `${CLAUDE_PLUGIN_ROOT}/HARNESS.md`.** HARNESS.md refers to other plugin files by relative path (`guides/`, `templates/`, `repl_skin.py`, `skill_generator.py`, `preview_bundle.py`); resolve all of them against `${CLAUDE_PLUGIN_ROOT}/`, not the current directory. All new commands and tests must follow the same standards as the original build. HARNESS.md is the single source of truth for architecture, patterns, and quality requirements.
 
 ## Usage
 
