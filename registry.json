@@ -1513,6 +1513,25 @@
           "url": "https://github.com/workcr"
         }
       ]
+    },
+    {
+      "name": "sudoquantum",
+      "display_name": "Sudo Quantum",
+      "version": "1.0.0",
+      "description": "Run 130+ hosted tools with one free key: exchange rates, weather, packages, vulnerabilities, papers, web pages, circuit simulation, randomness measured in a quantum optics lab, post-quantum keys and signed receipts",
+      "requires": "Python 3.10+, a free key from sudoquantum.xyz to run tools",
+      "homepage": "https://sudoquantum.xyz",
+      "source_url": "https://github.com/sudoquantumxyz/sudoq",
+      "install_cmd": "pip install git+https://github.com/sudoquantumxyz/sudoq.git",
+      "entry_point": "cli-anything-sudoquantum",
+      "skill_md": "https://github.com/sudoquantumxyz/sudoq/blob/main/skills/cli-anything-sudoquantum/SKILL.md",
+      "category": "ai",
+      "contributors": [
+        {
+          "name": "sudoquantumxyz",
+          "url": "https://github.com/sudoquantumxyz"
+        }
+      ]
     }
   ]
 }
