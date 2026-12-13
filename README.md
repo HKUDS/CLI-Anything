@@ -856,6 +856,18 @@ AI agents are great at reasoning but terrible at using real professional softwar
 
 ## 🎯 What Can You Do with CLI-Anything?
 
+### In plain language
+
+CLI-Anything helps people and AI assistants control software with written commands instead of clicking through menus. It can help you find a ready-made command tool in CLI-Hub or build one for an app. It is the bridge to the software, not the software itself.
+
+With the right command tool, you can:
+
+- **Start an image project:** make a new canvas and work with layers in GIMP.
+- **Make a report:** add a heading and table to a LibreOffice Writer document, then export it as a PDF.
+- **Create a 3D picture:** add a cube to a Blender scene and render an image.
+
+These are real examples from the project. Each app has its own supported commands, and some tasks need the app itself installed.
+
 <table>
 <tr>
 <td width="33%">
