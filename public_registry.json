@@ -537,6 +537,27 @@
           "url": "https://vivideo.ai"
         }
       ]
+    },
+    {
+      "name": "logbrew",
+      "display_name": "LogBrew CLI",
+      "version": "0.1.99",
+      "description": "Read production errors, logs, traces, and releases from LogBrew in the terminal, with JSON output for scripts and AI coding agents.",
+      "category": "devtools",
+      "requires": "Node.js >= 18 and a LogBrew account; sign in with logbrew login or set LOGBREW_TOKEN",
+      "homepage": "https://logbrew.co",
+      "source_url": "https://github.com/LogBrewCo/cli",
+      "package_manager": "npm",
+      "npm_package": "logbrew-cli",
+      "install_cmd": "npm install -g logbrew-cli",
+      "skill_md": "https://github.com/LogBrewCo/observability/blob/0b2555cbf6026929f02bf30348fb52397820f3c4/plugins/logbrew/skills/debug-production/SKILL.md",
+      "entry_point": "logbrew",
+      "contributors": [
+        {
+          "name": "LogBrewCo",
+          "url": "https://github.com/LogBrewCo"
+        }
+      ]
     }
   ]
 }
