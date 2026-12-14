@@ -734,8 +734,10 @@ def _run_repl(s: Session, skin):
                     skin.error(f"Cell not found: {args[0]}")
                     continue
                 s.checkpoint()
-                drawio_xml.remove_cell(s.root, args[0])
-                skin.success(f"Removed: {args[0]}")
+                if drawio_xml.remove_cell(s.root, args[0]):
+                    skin.success(f"Removed: {args[0]}")
+                else:
+                    skin.error(f"Cannot remove structural cell: {args[0]}")
             elif cmd == "shapes":
                 result = shapes_mod.list_shapes(s)
                 for sh in result:

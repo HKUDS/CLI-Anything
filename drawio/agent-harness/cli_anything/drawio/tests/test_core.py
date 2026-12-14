@@ -101,6 +101,15 @@ class TestDrawioXml:
         drawio_xml.remove_cell(root, v1)
         assert len(drawio_xml.get_all_cells(root)) == 0
 
+    def test_remove_cell_keeps_root_and_layer(self):
+        root = drawio_xml.create_blank_diagram()
+        v1 = drawio_xml.add_vertex(root, "rectangle", 10, 20, 120, 60, "A")
+        assert not drawio_xml.remove_cell(root, "0")
+        assert not drawio_xml.remove_cell(root, "1")
+        assert drawio_xml.find_cell_by_id(root, "0") is not None
+        assert drawio_xml.find_cell_by_id(root, "1") is not None
+        assert drawio_xml.find_cell_by_id(root, v1) is not None
+
     def test_remove_vertex_also_removes_edges(self):
         root = drawio_xml.create_blank_diagram()
         v1 = drawio_xml.add_vertex(root, "rectangle", 10, 20, 120, 60, "A")
