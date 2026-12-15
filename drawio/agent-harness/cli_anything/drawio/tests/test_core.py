@@ -507,6 +507,19 @@ class TestShapes:
         shapes_mod.remove_shape(s, cell_id)
         assert len(shapes_mod.list_shapes(s)) == 0
 
+    def test_rejected_removal_keeps_undo_history(self):
+        s = Session()
+        proj_mod.new_project(s)
+        shape = shapes_mod.add_shape(s, "rectangle", label="A")["id"]
+        s.undo()
+        before = (len(s._undo_stack), len(s._redo_stack), s.is_modified)
+        for remove, cell_id in [(shapes_mod.remove_shape, "1"), (conn_mod.remove_connector, "0"),
+                                (shapes_mod.remove_shape, shape)]:
+            with pytest.raises(ValueError):
+                remove(s, cell_id)
+            assert (len(s._undo_stack), len(s._redo_stack), s.is_modified) == before
+        assert s.redo()
+
     def test_remove_shape_not_found(self):
         s = Session()
         proj_mod.new_project(s)

@@ -60,6 +60,12 @@ def remove_shape(session: Session, cell_id: str,
     if not session.is_open:
         raise RuntimeError("No project is open")
 
+    # validate before checkpoint: a rejected removal must not clear redo or mark the project modified
+    cell = drawio_xml.find_cell_by_id(session.root, cell_id, diagram_index)
+    if cell is None:
+        raise ValueError(f"Shape not found: {cell_id}")
+    if drawio_xml.is_structural(cell):
+        raise ValueError(f"Cannot remove structural cell: {cell_id}")
     session.checkpoint()
     found = drawio_xml.remove_cell(session.root, cell_id, diagram_index)
     if not found:

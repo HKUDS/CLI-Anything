@@ -393,6 +393,11 @@ def add_edge(mxfile: ET.Element, source_id: str, target_id: str,
     return edge_id
 
 
+def is_structural(cell: ET.Element) -> bool:
+    """The root cell and layers (parent "0") hold the diagram together."""
+    return cell.get("parent") in (None, "0")
+
+
 def remove_cell(mxfile: ET.Element, cell_id: str,
                 diagram_index: int = 0) -> bool:
     """Remove a cell by ID. Also removes edges connected to it.
@@ -408,7 +413,7 @@ def remove_cell(mxfile: ET.Element, cell_id: str,
     for cell in root.findall("mxCell"):
         cid = cell.get("id", "")
         if cid == cell_id:
-            if cell.get("parent") in (None, "0"):
+            if is_structural(cell):
                 return False
             to_remove.append(cell)
             removed = True
