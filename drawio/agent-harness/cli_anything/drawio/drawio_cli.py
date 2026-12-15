@@ -733,6 +733,9 @@ def _run_repl(s: Session, skin):
                 if cell is None:
                     skin.error(f"Cell not found: {args[0]}")
                     continue
+                if drawio_xml.is_structural(cell):
+                    skin.error(f"Cannot remove structural cell: {args[0]}")
+                    continue
                 s.checkpoint()
                 drawio_xml.remove_cell(s.root, args[0])
                 skin.success(f"Removed: {args[0]}")

@@ -101,6 +101,15 @@ class TestDrawioXml:
         drawio_xml.remove_cell(root, v1)
         assert len(drawio_xml.get_all_cells(root)) == 0
 
+    def test_remove_cell_keeps_root_and_layer(self):
+        root = drawio_xml.create_blank_diagram()
+        v1 = drawio_xml.add_vertex(root, "rectangle", 10, 20, 120, 60, "A")
+        assert not drawio_xml.remove_cell(root, "0")
+        assert not drawio_xml.remove_cell(root, "1")
+        assert drawio_xml.find_cell_by_id(root, "0") is not None
+        assert drawio_xml.find_cell_by_id(root, "1") is not None
+        assert drawio_xml.find_cell_by_id(root, v1) is not None
+
     def test_remove_vertex_also_removes_edges(self):
         root = drawio_xml.create_blank_diagram()
         v1 = drawio_xml.add_vertex(root, "rectangle", 10, 20, 120, 60, "A")
@@ -497,6 +506,19 @@ class TestShapes:
         cell_id = result["id"]
         shapes_mod.remove_shape(s, cell_id)
         assert len(shapes_mod.list_shapes(s)) == 0
+
+    def test_rejected_removal_keeps_undo_history(self):
+        s = Session()
+        proj_mod.new_project(s)
+        shape = shapes_mod.add_shape(s, "rectangle", label="A")["id"]
+        s.undo()
+        before = (len(s._undo_stack), len(s._redo_stack), s.is_modified)
+        for remove, cell_id in [(shapes_mod.remove_shape, "1"), (conn_mod.remove_connector, "0"),
+                                (shapes_mod.remove_shape, shape)]:
+            with pytest.raises(ValueError):
+                remove(s, cell_id)
+            assert (len(s._undo_stack), len(s._redo_stack), s.is_modified) == before
+        assert s.redo()
 
     def test_remove_shape_not_found(self):
         s = Session()
