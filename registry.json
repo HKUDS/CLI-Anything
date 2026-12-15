@@ -750,6 +750,28 @@
       ]
     },
     {
+      "name": "musectl",
+      "display_name": "musectl (Muse)",
+      "version": "0.3.0",
+      "description": "Command line and MCP server for Muse (muse.ai): speech, image and video generation, plus conversations, library, files and feed, through a headless browser, with --json output",
+      "requires": "Python 3.12+, Chromium (Playwright), a Muse account",
+      "homepage": "https://muse.ai",
+      "source_url": "https://github.com/ffroliva/musectl",
+      "install_cmd": "pip install musectl",
+      "install_strategy": "command",
+      "uninstall_cmd": "pip uninstall -y musectl",
+      "update_cmd": "pip install --upgrade musectl",
+      "entry_point": "musectl",
+      "skill_md": "https://github.com/ffroliva/musectl/blob/main/plugins/musectl/skills/musectl/SKILL.md",
+      "category": "generation",
+      "contributors": [
+        {
+          "name": "ffroliva",
+          "url": "https://github.com/ffroliva"
+        }
+      ]
+    },
+    {
       "name": "musescore",
       "display_name": "MuseScore",
       "version": "1.0.0",
