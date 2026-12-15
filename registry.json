@@ -1513,6 +1513,28 @@
           "url": "https://github.com/workcr"
         }
       ]
+    },
+    {
+      "name": "gflow",
+      "display_name": "gflow (Google Flow)",
+      "version": "0.118.1",
+      "description": "CLI and MCP server for Google Flow: Veo 3.1 text-to-video and image-to-video, Nano Banana images, and local speech narration, with --json output for agents",
+      "requires": "Python 3.11+, Chromium (Playwright), a Google Flow account",
+      "homepage": "https://flow.google.com/",
+      "source_url": "https://github.com/ffroliva/gflow-cli",
+      "install_cmd": "pip install gflow-cli",
+      "install_strategy": "command",
+      "uninstall_cmd": "pip uninstall -y gflow-cli",
+      "update_cmd": "pip install --upgrade gflow-cli",
+      "entry_point": "gflow",
+      "skill_md": "https://github.com/ffroliva/gflow-cli/blob/main/skills/gflow-cli/SKILL.md",
+      "category": "video",
+      "contributors": [
+        {
+          "name": "ffroliva",
+          "url": "https://github.com/ffroliva"
+        }
+      ]
     }
   ]
 }
