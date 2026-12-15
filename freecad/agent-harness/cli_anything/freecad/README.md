@@ -12,6 +12,13 @@ macros and executes them headlessly via `freecadcmd`.
 - **Linux**: `sudo apt install freecad` or `snap install freecad`
 - **macOS**: `brew install --cask freecad`
 
+On Windows, discovery checks `%ProgramW6432%` for native installations when
+running under 32-bit Python, then the configured `%ProgramFiles%` and
+`%ProgramFiles(x86)%` directories, followed by per-user installations under
+`%LOCALAPPDATA%\Programs\FreeCAD*\bin`. `FREECAD_PATH` and executables on
+`PATH` take precedence. Within these installation directories, GUI operations
+prefer `FreeCAD.exe`, while headless operations prefer `FreeCADCmd.exe`.
+
 Verify installation:
 ```bash
 freecadcmd --version

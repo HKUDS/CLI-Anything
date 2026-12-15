@@ -30,6 +30,7 @@ _INSTALL_INSTRUCTIONS = textwrap.dedent("""\
 
       Windows:
         - C:\\Program Files\\FreeCAD*\\bin\\FreeCADCmd.exe
+        - %LOCALAPPDATA%\\Programs\\FreeCAD*\\bin\\FreeCADCmd.exe
         Download from https://www.freecad.org/downloads.php
 
       macOS:
@@ -57,7 +58,7 @@ def find_freecad(gui_required: bool = False) -> str:
     Search order:
       1. ``FREECAD_PATH`` environment variable (explicit override).
       2. Known executable names on ``PATH`` (via :func:`shutil.which`).
-      3. Common Windows install directories (glob-matched).
+      3. Windows Program Files and per-user install directories (glob-matched).
       4. Common macOS application bundle path.
       5. Common Linux paths.
 
@@ -87,16 +88,26 @@ def find_freecad(gui_required: bool = False) -> str:
 
     # 3. Windows common locations
     if platform.system() == "Windows":
-        win_patterns = [
-            "C:/Program Files/FreeCAD*/bin/FreeCADCmd.exe",
-            "C:/Program Files (x86)/FreeCAD*/bin/FreeCADCmd.exe",
-            "C:/Program Files/FreeCAD*/bin/FreeCAD.exe",
-            "C:/Program Files (x86)/FreeCAD*/bin/FreeCAD.exe",
+        win_roots = [
+            os.environ.get("ProgramFiles") or "C:/Program Files",
+            os.environ.get("ProgramFiles(x86)") or "C:/Program Files (x86)",
         ]
-        for pattern in win_patterns:
-            matches = sorted(glob.glob(pattern), reverse=True)
-            if matches:
-                return os.path.abspath(matches[0])
+        native_program_files = os.environ.get("ProgramW6432")
+        if native_program_files and native_program_files not in win_roots:
+            win_roots.insert(0, native_program_files)
+        local_appdata = os.environ.get("LOCALAPPDATA")
+        if local_appdata:
+            win_roots.append(os.path.join(local_appdata, "Programs"))
+        win_names = (
+            ["FreeCAD.exe", "FreeCADCmd.exe"] if gui_required
+            else ["FreeCADCmd.exe", "FreeCAD.exe"]
+        )
+        for name in win_names:
+            for root in win_roots:
+                pattern = os.path.join(glob.escape(root), "FreeCAD*", "bin", name)
+                for match in sorted(glob.glob(pattern), reverse=True):
+                    if os.path.isfile(match):
+                        return os.path.abspath(match)
 
     # 4. macOS application bundle
     if platform.system() == "Darwin":
