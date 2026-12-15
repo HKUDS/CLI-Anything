@@ -92,6 +92,9 @@ def find_freecad(gui_required: bool = False) -> str:
             os.environ.get("ProgramFiles") or "C:/Program Files",
             os.environ.get("ProgramFiles(x86)") or "C:/Program Files (x86)",
         ]
+        native_program_files = os.environ.get("ProgramW6432")
+        if native_program_files and native_program_files not in win_roots:
+            win_roots.insert(0, native_program_files)
         local_appdata = os.environ.get("LOCALAPPDATA")
         if local_appdata:
             win_roots.append(os.path.join(local_appdata, "Programs"))

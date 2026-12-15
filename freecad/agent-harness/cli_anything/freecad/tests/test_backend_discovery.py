@@ -17,6 +17,7 @@ def windows_installs(tmp_path, monkeypatch):
     }
     for name, path in roots.items():
         monkeypatch.setenv(name, str(path))
+    monkeypatch.delenv("ProgramW6432", raising=False)
     monkeypatch.delenv("FREECAD_PATH", raising=False)
     monkeypatch.setattr(backend.platform, "system", lambda: "Windows")
     monkeypatch.setattr(backend.shutil, "which", lambda _: None)
@@ -90,6 +91,37 @@ def test_machine_installation_uses_configured_program_files(
 ):
     binary = _binary(windows_installs[root_name], "FreeCADCmd.exe")
     assert backend.find_freecad() == str(binary.resolve())
+
+
+@pytest.mark.parametrize("gui_required", [False, True])
+def test_wow64_finds_native_program_files(windows_installs, monkeypatch, gui_required):
+    native = windows_installs["ProgramFiles"]
+    x86 = windows_installs["ProgramFiles(x86)"]
+    monkeypatch.setenv("ProgramFiles", str(x86))
+    monkeypatch.setenv("ProgramW6432", str(native))
+    console = _binary(native, "FreeCADCmd.exe")
+    gui = _binary(native, "FreeCAD.exe")
+    expected = gui if gui_required else console
+    assert backend.find_freecad(gui_required=gui_required) == str(expected.resolve())
+
+
+def test_wow64_prefers_native_installation(windows_installs, monkeypatch):
+    native = windows_installs["ProgramFiles"]
+    x86 = windows_installs["ProgramFiles(x86)"]
+    monkeypatch.setenv("ProgramFiles", str(x86))
+    monkeypatch.setenv("ProgramW6432", str(native))
+    expected = _binary(native, "FreeCADCmd.exe")
+    _binary(x86, "FreeCADCmd.exe")
+    assert backend.find_freecad() == str(expected.resolve())
+
+
+def test_wow64_falls_back_to_x86_installation(windows_installs, monkeypatch):
+    native = windows_installs["ProgramFiles"]
+    x86 = windows_installs["ProgramFiles(x86)"]
+    monkeypatch.setenv("ProgramFiles", str(x86))
+    monkeypatch.setenv("ProgramW6432", str(native))
+    expected = _binary(x86, "FreeCADCmd.exe")
+    assert backend.find_freecad() == str(expected.resolve())
 
 
 @pytest.mark.parametrize("gui_required", [False, True])
