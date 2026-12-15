@@ -106,6 +106,66 @@ class TestGeneratedScriptSyntax:
         compile(script, "<test>", "exec")
 
 
+class TestKeyframeInterpolation:
+    """A keyframe's interpolation must reach the generated script."""
+
+    def _project(self, keyframes):
+        project = _minimal_project()
+        project["objects"] = [{"name": "Pivot", "type": "EMPTY", "keyframes": keyframes}]
+        return project
+
+    @pytest.mark.parametrize("prop,data_path", [
+        ("location", "location"),
+        ("rotation", "rotation_euler"),
+        ("scale", "scale"),
+        ("visible", "hide_render"),
+    ])
+    def test_requested_interpolation_is_set_before_the_insert(
+            self, prop: str, data_path: str) -> None:
+        """keyframe_insert takes the interpolation from the preference, so it
+        has to be set before the insert, not stored in the project only."""
+        script = generate_full_script(self._project([
+            {"frame": 1, "property": prop, "value": [0, 0, 0],
+             "interpolation": "LINEAR"},
+        ]), "/tmp/render.png")
+
+        preference = "bpy.context.preferences.edit.keyframe_new_interpolation_type = 'LINEAR'"
+        insert = f"obj.keyframe_insert(data_path='{data_path}', frame=1)"
+        assert preference in script
+        assert script.index(preference) < script.index(insert)
+
+    def test_missing_interpolation_falls_back_to_blender_default(self) -> None:
+        script = generate_full_script(self._project([
+            {"frame": 3, "property": "location", "value": [1, 2, 3]},
+        ]), "/tmp/render.png")
+
+        assert "keyframe_new_interpolation_type = 'BEZIER'" in script
+
+    def test_unknown_interpolation_is_not_pasted_into_the_script(self) -> None:
+        """A hand-edited project file must not be able to inject code here."""
+        script = generate_full_script(self._project([
+            {"frame": 3, "property": "location", "value": [1, 2, 3],
+             "interpolation": "LINEAR' ; import os"},
+        ]), "/tmp/render.png")
+
+        assert "LINEAR' ;" not in script
+        assert "keyframe_new_interpolation_type = 'BEZIER'" in script
+
+    def test_each_keyframe_keeps_its_own_interpolation(self) -> None:
+        script = generate_full_script(self._project([
+            {"frame": 1, "property": "rotation", "value": [0, 0, 0],
+             "interpolation": "LINEAR"},
+            {"frame": 121, "property": "rotation", "value": [0, 0, 360],
+             "interpolation": "CONSTANT"},
+        ]), "/tmp/render.png")
+
+        linear = script.index("keyframe_new_interpolation_type = 'LINEAR'")
+        constant = script.index("keyframe_new_interpolation_type = 'CONSTANT'")
+        first = script.index("obj.keyframe_insert(data_path='rotation_euler', frame=1)")
+        second = script.index("obj.keyframe_insert(data_path='rotation_euler', frame=121)")
+        assert linear < first < constant < second
+
+
 def _excerpt(err: SyntaxError, script: str) -> str:
     """Return a short excerpt of the script around the syntax error."""
     lines = script.splitlines()

@@ -466,6 +466,26 @@ def _gen_lights(project: Dict[str, Any]) -> List[str]:
     return lines
 
 
+# Interpolation types the CLI accepts (see core/animation.py). Anything else in
+# a hand-edited project file is ignored rather than pasted into the script.
+_KEYFRAME_INTERPOLATIONS = ("CONSTANT", "LINEAR", "BEZIER")
+
+
+def _keyframe_lines(data_path: str, frame: int, interpolation: str) -> List[str]:
+    """Insert a keyframe and give it the requested interpolation.
+
+    ``keyframe_insert`` takes the interpolation from the "new keyframe"
+    preference, so it is set just before the insert.  Doing it that way works
+    with both the legacy ``action.fcurves`` API and the layered action API in
+    Blender 4.4+, where walking the fcurves to fix the interpolation afterwards
+    needs different code per version.
+    """
+    return [
+        f"    bpy.context.preferences.edit.keyframe_new_interpolation_type = '{interpolation}'",
+        f"    obj.keyframe_insert(data_path='{data_path}', frame={frame})",
+    ]
+
+
 def _gen_keyframes(project: Dict[str, Any]) -> List[str]:
     """Generate keyframe animation code."""
     objects = project.get("objects", [])
@@ -489,21 +509,23 @@ def _gen_keyframes(project: Dict[str, Any]) -> List[str]:
             frame = kf["frame"]
             prop = kf["property"]
             value = kf["value"]
-            interp = kf.get("interpolation", "BEZIER")
+            interp = str(kf.get("interpolation", "BEZIER")).upper()
+            if interp not in _KEYFRAME_INTERPOLATIONS:
+                interp = "BEZIER"
 
             if prop == "location":
                 lines.append(f"    obj.location = ({value[0]}, {value[1]}, {value[2]})")
-                lines.append(f"    obj.keyframe_insert(data_path='location', frame={frame})")
+                lines.extend(_keyframe_lines("location", frame, interp))
             elif prop == "rotation":
                 lines.append(f"    obj.rotation_euler = (math.radians({value[0]}), math.radians({value[1]}), math.radians({value[2]}))")
-                lines.append(f"    obj.keyframe_insert(data_path='rotation_euler', frame={frame})")
+                lines.extend(_keyframe_lines("rotation_euler", frame, interp))
             elif prop == "scale":
                 lines.append(f"    obj.scale = ({value[0]}, {value[1]}, {value[2]})")
-                lines.append(f"    obj.keyframe_insert(data_path='scale', frame={frame})")
+                lines.extend(_keyframe_lines("scale", frame, interp))
             elif prop == "visible":
                 hide_val = "False" if value else "True"
                 lines.append(f"    obj.hide_render = {hide_val}")
-                lines.append(f"    obj.keyframe_insert(data_path='hide_render', frame={frame})")
+                lines.extend(_keyframe_lines("hide_render", frame, interp))
 
         lines.append("")
 
