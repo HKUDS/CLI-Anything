@@ -132,7 +132,7 @@ def _gen_world_settings(project: Dict[str, Any]) -> List[str]:
         "    world = bpy.data.worlds.new('World')",
         "    scene.world = world",
         "world.use_nodes = True",
-        "bg_node = world.node_tree.nodes.get('Background')",
+        "bg_node = next((n for n in world.node_tree.nodes if n.bl_idname == 'ShaderNodeBackground'), None)",
         "if bg_node:",
         f"    bg_node.inputs[0].default_value = ({bg[0]}, {bg[1]}, {bg[2]}, 1.0)",
     ]
@@ -174,7 +174,7 @@ def _gen_materials(project: Dict[str, Any]) -> List[str]:
         lines.extend([
             f"mat_{var_name} = bpy.data.materials.new(name='{name}')",
             f"mat_{var_name}.use_nodes = True",
-            f"bsdf_{var_name} = mat_{var_name}.node_tree.nodes.get('Principled BSDF')",
+            f"bsdf_{var_name} = next((n for n in mat_{var_name}.node_tree.nodes if n.bl_idname == 'ShaderNodeBsdfPrincipled'), None)",
             f"if bsdf_{var_name}:",
             f"    bsdf_{var_name}.inputs['Base Color'].default_value = ({color[0]}, {color[1]}, {color[2]}, {color[3]})",
             f"    bsdf_{var_name}.inputs['Metallic'].default_value = {metallic}",
