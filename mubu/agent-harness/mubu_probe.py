@@ -230,24 +230,61 @@ def iter_json_objects_from_text(text: str) -> Iterable[dict[str, Any]]:
         cursor = start + consumed
 
 
-def iter_storage_collection_files(storage_root: Path, pattern: str) -> Iterable[Path]:
-    for path in sorted(storage_root.glob(pattern)):
-        if path.is_file() and path.suffix in {".ldb", ".log"}:
-            yield path
+def collection_storage_dirs(storage_root: Path, collection: str) -> list[Path]:
+    """Match the storage directories of one RxDB collection by exact name.
+
+    Desktop app build variants share the ``mubu_desktop_app`` prefix (for
+    example ``mubu_desktop_app_x64``) and the database number drifts
+    between installs and collections, so the prefix and the number stay
+    flexible while everything else is anchored on both ends. Decoy or
+    companion directories therefore never contribute records:
+    ``mubu_desktop_app_EVIL-rxdb-junk-usersbackup``, ``mubu_desktop_appx64``,
+    and ``...-users-mrview-<hash>`` view indexes all fail this match.
+    """
+    if not storage_root.is_dir():
+        return []
+    pattern = re.compile(rf"mubu_desktop_app(?:_[A-Za-z0-9]+)?-rxdb-\d+-{re.escape(collection)}$")
+    return sorted(path for path in storage_root.iterdir() if path.is_dir() and pattern.fullmatch(path.name))
+
+
+def cross_store_timestamp(record: dict[str, Any], timestamp_fields: Iterable[str]) -> int:
+    return max(numeric_values(*(record.get(field) for field in timestamp_fields)), default=0)
 
 
 def load_collection_records(
     storage_root: Path,
-    pattern: str,
+    collection: str,
     predicate,
+    timestamp_fields: Iterable[str] = (),
 ) -> list[dict[str, Any]]:
-    records: list[dict[str, Any]] = []
-    for path in iter_storage_collection_files(storage_root, pattern):
-        text = path.read_text(errors="ignore")
-        for obj in iter_json_objects_from_text(text):
-            if predicate(obj):
-                records.append(obj)
-    return records
+    """Collect the latest records of one collection across every storage directory.
+
+    The same collection can exist in several directories (an old install
+    layout beside the current one). LevelDB revisions are only comparable
+    inside a single database, so records are deduped per directory with
+    their revisions first and then merged across directories purely by
+    timestamp, where the newest record wins.
+    """
+    fields = tuple(timestamp_fields)
+    merged: dict[str, dict[str, Any]] = {}
+    for directory in collection_storage_dirs(storage_root, collection):
+        dir_records: list[dict[str, Any]] = []
+        for path in sorted(directory.iterdir()):
+            if not path.is_file() or path.suffix not in {".ldb", ".log"}:
+                continue
+            text = path.read_text(errors="ignore")
+            for obj in iter_json_objects_from_text(text):
+                if predicate(obj):
+                    dir_records.append(obj)
+        for record in dedupe_latest_records(dir_records, timestamp_fields=fields):
+            record_id = record.get("id")
+            if not isinstance(record_id, (str, int)):
+                continue
+            record_key = str(record_id)
+            current = merged.get(record_key)
+            if current is None or cross_store_timestamp(record, fields) >= cross_store_timestamp(current, fields):
+                merged[record_key] = record
+    return list(merged.values())
 
 
 def dedupe_latest_records(
@@ -311,8 +348,9 @@ def normalize_folder_record(raw: dict[str, Any]) -> dict[str, Any]:
 def load_folders(storage_root: Path = DEFAULT_STORAGE_ROOT) -> list[dict[str, Any]]:
     records = load_collection_records(
         storage_root,
-        "mubu_desktop_app*-rxdb-*-folders*/*",
+        "folders",
         lambda obj: "|o" in obj and isinstance(obj.get("id"), str),
+        timestamp_fields=["|n", "|t", "|v"],
     )
     return [normalize_folder_record(record) for record in dedupe_latest_records(records, timestamp_fields=["|n", "|t", "|v"])]
 
@@ -337,8 +375,9 @@ def normalize_document_meta_record(raw: dict[str, Any]) -> dict[str, Any]:
 def load_document_metas(storage_root: Path = DEFAULT_STORAGE_ROOT) -> list[dict[str, Any]]:
     records = load_collection_records(
         storage_root,
-        "mubu_desktop_app*-rxdb-*-document_meta*/*",
+        "document_meta",
         lambda obj: "|n" in obj and "|h" in obj and isinstance(obj.get("id"), str),
+        timestamp_fields=["|m", "|B", "|z", "|e"],
     )
     return [
         normalize_document_meta_record(record)
@@ -771,8 +810,9 @@ def normalize_user_record(raw: dict[str, Any]) -> dict[str, Any]:
 def load_users(storage_root: Path = DEFAULT_STORAGE_ROOT) -> list[dict[str, Any]]:
     records = load_collection_records(
         storage_root,
-        "mubu_desktop_app*-rxdb-*-users*/*",
+        "users",
         lambda obj: isinstance(obj.get("id"), int) and isinstance(obj.get("|u"), str),
+        timestamp_fields=["|h"],
     )
     users = [
         normalize_user_record(record)
