@@ -100,6 +100,14 @@ def _load_json(path: Path) -> Dict[str, Any]:
         return json.load(fh)
 
 
+def _read_manifest(path: Path) -> Optional[Dict[str, Any]]:
+    try:
+        manifest = _load_json(path)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return manifest if isinstance(manifest, dict) else None
+
+
 def find_cached_manifest(
     software: str,
     recipe: str,
@@ -110,9 +118,8 @@ def find_cached_manifest(
 ) -> Optional[Dict[str, Any]]:
     root = bundle_root(software, recipe, project_path=project_path, root_dir=root_dir)
     for manifest_path in _iter_manifests(root):
-        try:
-            manifest = _load_json(manifest_path)
-        except (OSError, json.JSONDecodeError):
+        manifest = _read_manifest(manifest_path)
+        if manifest is None:
             continue
         if (
             manifest.get("protocol_version") == PROTOCOL_VERSION
@@ -147,9 +154,8 @@ def find_latest_manifest(
     if recipe:
         search_root = search_root / _slug(recipe)
     for manifest_path in _iter_manifests(search_root):
-        try:
-            manifest = _load_json(manifest_path)
-        except (OSError, json.JSONDecodeError):
+        manifest = _read_manifest(manifest_path)
+        if manifest is None:
             continue
         if manifest.get("software") != software:
             continue
