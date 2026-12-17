@@ -105,7 +105,12 @@ def _read_manifest(path: Path) -> Optional[Dict[str, Any]]:
         manifest = _load_json(path)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
-    return manifest if isinstance(manifest, dict) else None
+    if not isinstance(manifest, dict) or manifest.get("status") not in ("ok", "partial"):
+        return None
+    summary = manifest.get("summary_path", "summary.json")
+    if not isinstance(summary, str) or not summary or "\x00" in summary:
+        return None
+    return manifest
 
 
 def find_cached_manifest(
@@ -126,7 +131,6 @@ def find_cached_manifest(
             and manifest.get("software") == software
             and manifest.get("recipe") == recipe
             and manifest.get("bundle_kind") == bundle_kind
-            and manifest.get("status") in {"ok", "partial"}
             and manifest.get("cache_key") == cache_key
         ):
             manifest["_manifest_path"] = str(manifest_path.resolve())
@@ -162,8 +166,6 @@ def find_latest_manifest(
         if recipe and manifest.get("recipe") != recipe:
             continue
         if bundle_kind and manifest.get("bundle_kind") != bundle_kind:
-            continue
-        if manifest.get("status") not in {"ok", "partial"}:
             continue
         manifest["_manifest_path"] = str(manifest_path.resolve())
         manifest["_bundle_dir"] = str(manifest_path.parent.resolve())
