@@ -14,6 +14,7 @@ import secrets
 import string
 import sys
 from datetime import datetime, timezone
+from http.client import HTTPException
 from json import JSONDecoder
 from pathlib import Path
 from typing import Any, Iterable, Mapping
@@ -167,6 +168,11 @@ def post_json(
         raise RuntimeError(f"HTTP {exc.code} for {url}: {body[:500]}") from exc
     except URLError as exc:
         raise RuntimeError(f"request failed for {url}: {exc}") from exc
+    except (TimeoutError, ConnectionError, HTTPException, OSError) as exc:
+        # Read timeouts and resets surface as raw exceptions from
+        # response.read(), not as URLError; normalize them so command
+        # handlers can report a clean error instead of a traceback.
+        raise RuntimeError(f"request failed for {url}: {type(exc).__name__}: {exc}") from exc
 
     try:
         return json.loads(body)
@@ -827,14 +833,32 @@ def fetch_document_versions(user: dict[str, Any], api_host: str = DEFAULT_API_HO
     }
 
 
+class DocumentLookupError(RuntimeError):
+    """document/get failed for a reason that does not prove the document is missing."""
+
+
+class DocumentNotFoundError(DocumentLookupError):
+    """The server answered with its verified missing-document code (16)."""
+
+
 def fetch_document_remote(doc_id: str, user: dict[str, Any], api_host: str = DEFAULT_API_HOST) -> dict[str, Any]:
-    response = post_json(
-        f"{api_host}/v3/api/document/get",
-        {"docId": doc_id},
-        build_api_headers(user),
-    )
+    try:
+        response = post_json(
+            f"{api_host}/v3/api/document/get",
+            {"docId": doc_id},
+            build_api_headers(user),
+        )
+    except RuntimeError as exc:
+        # Transport, HTTP and protocol failures do not prove anything
+        # about the document's existence; wrap them so callers can tell
+        # them apart from a verified missing document.
+        raise DocumentLookupError(f"document get failed for {doc_id}: {exc}") from exc
     if response.get("code") != 0:
-        raise RuntimeError(f"document get failed for {doc_id}: {response}")
+        if response.get("code") == 16:
+            # Verified missing-document answer from the server
+            # (``{'code': 16, 'msg': '<userId>:<docId>'}``).
+            raise DocumentNotFoundError(f"document not found for {doc_id}: {response}")
+        raise DocumentLookupError(f"document get failed for {doc_id}: {response}")
     return response["data"]
 
 
@@ -1069,7 +1093,11 @@ def resolve_doc_ref_or_passthrough(
     if DOC_ID_PATTERN.match(doc_ref):
         try:
             fetch_document_remote(doc_ref, user, api_host=api_host)
-        except RuntimeError:
+        except DocumentNotFoundError:
+            # The server verified the id does not exist; fall through to
+            # the unresolved-reference result. Connection, auth, HTTP and
+            # other server errors propagate so they are not mistaken for
+            # a missing document.
             return None, None, False
         return (
             {"doc_id": doc_ref, "title": None, "doc_path": None, "folder_path": None},
@@ -2163,7 +2191,10 @@ def main(argv: list[str] | None = None) -> int:
 
         metas = load_document_metas(args.storage_root)
         folders = load_folders(args.storage_root)
-        meta, ambiguous, _ = resolve_doc_ref_or_passthrough(metas, folders, args.doc_ref, user, args.api_host)
+        try:
+            meta, ambiguous, _ = resolve_doc_ref_or_passthrough(metas, folders, args.doc_ref, user, args.api_host)
+        except DocumentLookupError as exc:
+            parser.error(f"document lookup failed: {exc}")
         if meta is None:
             if ambiguous:
                 parser.error(ambiguous_error_message("document", args.doc_ref, ambiguous, "doc_path"))
@@ -2208,7 +2239,10 @@ def main(argv: list[str] | None = None) -> int:
 
         metas = load_document_metas(args.storage_root)
         folders = load_folders(args.storage_root)
-        meta, ambiguous, _ = resolve_doc_ref_or_passthrough(metas, folders, args.doc_ref, user, args.api_host)
+        try:
+            meta, ambiguous, _ = resolve_doc_ref_or_passthrough(metas, folders, args.doc_ref, user, args.api_host)
+        except DocumentLookupError as exc:
+            parser.error(f"document lookup failed: {exc}")
         if meta is None:
             if ambiguous:
                 parser.error(ambiguous_error_message("document", args.doc_ref, ambiguous, "doc_path"))
@@ -2313,7 +2347,10 @@ def main(argv: list[str] | None = None) -> int:
 
         metas = load_document_metas(args.storage_root)
         folders = load_folders(args.storage_root)
-        meta, ambiguous, _ = resolve_doc_ref_or_passthrough(metas, folders, args.doc_ref, user, args.api_host)
+        try:
+            meta, ambiguous, _ = resolve_doc_ref_or_passthrough(metas, folders, args.doc_ref, user, args.api_host)
+        except DocumentLookupError as exc:
+            parser.error(f"document lookup failed: {exc}")
         if meta is None:
             if ambiguous:
                 parser.error(ambiguous_error_message("document", args.doc_ref, ambiguous, "doc_path"))
@@ -2411,7 +2448,10 @@ def main(argv: list[str] | None = None) -> int:
 
         metas = load_document_metas(args.storage_root)
         folders = load_folders(args.storage_root)
-        meta, ambiguous, _ = resolve_doc_ref_or_passthrough(metas, folders, args.doc_ref, user, args.api_host)
+        try:
+            meta, ambiguous, _ = resolve_doc_ref_or_passthrough(metas, folders, args.doc_ref, user, args.api_host)
+        except DocumentLookupError as exc:
+            parser.error(f"document lookup failed: {exc}")
         if meta is None:
             if ambiguous:
                 parser.error(ambiguous_error_message("document", args.doc_ref, ambiguous, "doc_path"))
@@ -2514,7 +2554,7 @@ def main(argv: list[str] | None = None) -> int:
                 execute=args.execute,
                 api_host=args.api_host,
             )
-        except RuntimeError as exc:
+        except (RuntimeError, OSError) as exc:
             parser.error(f"create doc failed: {exc}")
         if not args.execute:
             bootstrap_preview = build_doc_bootstrap_request(
@@ -2541,7 +2581,10 @@ def main(argv: list[str] | None = None) -> int:
                 execute=True,
                 api_host=args.api_host,
             )
-        except RuntimeError as exc:
+        except (RuntimeError, OSError) as exc:
+            # TimeoutError and friends are OSError subclasses; post_json
+            # already normalizes them to RuntimeError, this guard keeps the
+            # created doc_id visible even if a transport exception escapes.
             parser.error(f"document created but bootstrap failed; doc_id={doc_id}: {exc}")
         root_node_id = bootstrap["root_node_id"]
         dump_output(

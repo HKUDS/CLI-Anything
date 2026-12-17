@@ -17,8 +17,12 @@ from mubu_probe import (
     build_text_update_request,
     choose_current_daily_document,
     document_links,
+    DocumentLookupError,
+    DocumentNotFoundError,
     extract_doc_links,
+    post_json,
     extract_plain_text,
+    fetch_document_remote,
     folder_documents,
     latest_doc_member_context,
     list_document_nodes,
@@ -776,12 +780,23 @@ class CreateDocSupportTests(unittest.TestCase):
         user = {"token": "t", "user_id": "u1"}
         with mock.patch(
             "mubu_probe.fetch_document_remote",
-            side_effect=RuntimeError("document get failed"),
+            side_effect=DocumentNotFoundError("document not found for NoSuchDoc999"),
         ):
             meta, ambiguous, used = resolve_doc_ref_or_passthrough([], [], "NoSuchDoc999", user)
         self.assertIsNone(meta)
         self.assertIsNone(ambiguous)
         self.assertFalse(used)
+
+    def test_resolve_doc_ref_passthrough_propagates_lookup_errors(self):
+        user = {"token": "t", "user_id": "u1"}
+        with mock.patch(
+            "mubu_probe.fetch_document_remote",
+            side_effect=DocumentLookupError(
+                "document get failed for NoSuchDoc999: request failed: ConnectionRefusedError"
+            ),
+        ):
+            with self.assertRaises(DocumentLookupError):
+                resolve_doc_ref_or_passthrough([], [], "NoSuchDoc999", user)
 
     def test_resolve_doc_ref_passthrough_skips_non_id_refs(self):
         user = {"token": "t", "user_id": "u1"}
@@ -990,6 +1005,65 @@ class CreateFolderSupportTests(unittest.TestCase):
         self.assertEqual(post.call_args[0][1]["folderId"], "fTarget01")
         payload = json.loads(out.getvalue())
         self.assertEqual(payload["folder"]["parent_id"], "fTarget01")
+
+
+class PostJsonTransportTests(unittest.TestCase):
+    """Transport/read failures must surface as RuntimeError, not raw tracebacks."""
+
+    def _read_raises(self, exc):
+        context = mock.MagicMock()
+        context.__enter__.return_value.read.side_effect = exc
+        context.__exit__.return_value = False
+        return context
+
+    def test_post_json_normalizes_read_timeout(self):
+        with mock.patch("mubu_probe.urlopen", return_value=self._read_raises(TimeoutError("timed out"))):
+            with self.assertRaises(RuntimeError) as ctx:
+                post_json("https://api2.mubu.com/v3/api/x", {}, {})
+        self.assertIn("request failed", str(ctx.exception))
+        self.assertIn("TimeoutError", str(ctx.exception))
+
+    def test_post_json_normalizes_connection_reset(self):
+        with mock.patch("mubu_probe.urlopen", return_value=self._read_raises(ConnectionResetError("reset"))):
+            with self.assertRaises(RuntimeError) as ctx:
+                post_json("https://api2.mubu.com/v3/api/x", {}, {})
+        self.assertIn("ConnectionResetError", str(ctx.exception))
+
+
+class FetchDocumentRemoteErrorMappingTests(unittest.TestCase):
+    def test_fetch_document_remote_maps_code_16_to_not_found(self):
+        with mock.patch(
+            "mubu_probe.post_json",
+            return_value={"code": 16, "msg": "311530:NoSuchDoc999"},
+        ):
+            with self.assertRaises(DocumentNotFoundError):
+                fetch_document_remote("NoSuchDoc999", {"token": "t", "user_id": "u1"})
+
+    def test_fetch_document_remote_maps_other_codes_to_lookup_error(self):
+        with mock.patch(
+            "mubu_probe.post_json",
+            return_value={"code": 401, "msg": "unauthorized"},
+        ):
+            with self.assertRaises(DocumentLookupError) as ctx:
+                fetch_document_remote("NoSuchDoc999", {"token": "t", "user_id": "u1"})
+        self.assertIs(type(ctx.exception), DocumentLookupError)
+
+
+class CreateDocBootstrapTimeoutTests(unittest.TestCase):
+    def test_create_doc_handler_reports_doc_id_when_bootstrap_times_out(self):
+        user = {"token": "t", "user_id": "u1"}
+        err = io.StringIO()
+        with mock.patch("mubu_probe.get_active_user", return_value=user), \
+                mock.patch(
+                    "mubu_probe.perform_create_document",
+                    return_value={"execute": True, "request": {}, "response": {"code": 0}, "doc_id": "NewDocId001"},
+                ), \
+                mock.patch("mubu_probe.post_json", side_effect=TimeoutError("timed out")), \
+                contextlib.redirect_stderr(err):
+            with self.assertRaises(SystemExit) as exit_ctx:
+                main(["create-doc", "--title", "T", "--execute", "--json"])
+        self.assertEqual(exit_ctx.exception.code, 2)
+        self.assertIn("doc_id=NewDocId001", err.getvalue())
 
 
 if __name__ == "__main__":
