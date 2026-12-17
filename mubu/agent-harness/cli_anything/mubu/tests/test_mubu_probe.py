@@ -18,7 +18,9 @@ from mubu_probe import (
     folder_documents,
     latest_doc_member_context,
     list_document_nodes,
+    load_folders,
     load_latest_backups,
+    load_users,
     looks_like_daily_title,
     main,
     node_path_to_api_path,
@@ -653,6 +655,117 @@ class WritePathTests(unittest.TestCase):
         self.assertEqual(deleted["node"]["id"], "child-2")
         self.assertEqual(deleted["node"]["text"], "<span>临时删除节点</span>")
         self.assertEqual(deleted["node"]["note"], "<span>delete dry-run</span>")
+
+
+class CollectionStorageScopingTests(unittest.TestCase):
+    """Synthetic RxDB storage fixtures for the collection-directory scoping fix.
+
+    Only plaintext ``.log`` records are used here; no real Mubu data or
+    service is involved.
+    """
+
+    def _write_collection(self, root: Path, name: str, records) -> None:
+        directory = root / name
+        directory.mkdir(parents=True)
+        payload = "\n".join(json.dumps(record, ensure_ascii=False) for record in records)
+        (directory / "000001.log").write_text(payload, encoding="utf-8")
+
+    def test_merge_across_layouts_prefers_newest_timestamp_over_revision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_collection(
+                root,
+                "mubu_desktop_app-rxdb-1-users",
+                [{"id": 1, "|u": "old-install-token", "|h": 1000, "_rev": "50-A"}],
+            )
+            self._write_collection(
+                root,
+                "mubu_desktop_app_x64-rxdb-2-users",
+                [{"id": 1, "|u": "current-install-token", "|h": 2000, "_rev": "3-B"}],
+            )
+            users = load_users(root)
+            self.assertEqual([user["token"] for user in users], ["current-install-token"])
+
+    def test_records_from_different_users_coexist_across_layouts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_collection(
+                root,
+                "mubu_desktop_app-rxdb-1-users",
+                [{"id": 1, "|u": "token-a", "|h": 900}],
+            )
+            self._write_collection(
+                root,
+                "mubu_desktop_app_x64-rxdb-2-users",
+                [{"id": 2, "|u": "token-b", "|h": 800}],
+            )
+            users = load_users(root)
+            self.assertEqual(sorted(user["token"] for user in users), ["token-a", "token-b"])
+
+    def test_decoy_and_companion_directories_never_contribute(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_collection(
+                root,
+                "mubu_desktop_app_x64-rxdb-1-users",
+                [{"id": 1, "|u": "good-token", "|h": 1000}],
+            )
+            self._write_collection(
+                root,
+                "mubu_desktop_app_EVIL-rxdb-junk-usersbackup",
+                [{"id": 9, "|u": "decoy-token", "|h": 9999}],
+            )
+            self._write_collection(
+                root,
+                "mubu_desktop_app_x64-rxdb-1-users-mrview-abc123",
+                [{"id": 8, "|u": "view-token", "|h": 8888}],
+            )
+            self._write_collection(
+                root,
+                "mubu_desktop_appx64-rxdb-1-users",
+                [{"id": 7, "|u": "smuggled-token", "|h": 7777}],
+            )
+            self._write_collection(
+                root,
+                "mubu_desktop_app_x64-rxdb-2-folders",
+                [{"id": 6, "|u": "wrong-collection-token", "|h": 6666}],
+            )
+            users = load_users(root)
+            self.assertEqual([user["token"] for user in users], ["good-token"])
+
+    def test_load_folders_reads_both_layouts_and_ignores_decoys(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder_record = {
+                "id": "folder-old-01",
+                "|o": "旧目录文件夹",
+                "|h": "0",
+                "|n": 1773313495971,
+                "|t": 1773313495971,
+                "|v": 1773313495971,
+                "_rev": "900-A",
+            }
+            self._write_collection(root, "mubu_desktop_app-rxdb-2-folders", [folder_record])
+            new_folder_record = {
+                "id": "folder-new-01",
+                "|o": "新目录文件夹",
+                "|h": "0",
+                "|n": 1773313495981,
+                "|t": 1773313495981,
+                "|v": 1773313495981,
+                "_rev": "3-B",
+            }
+            self._write_collection(root, "mubu_desktop_app_x64-rxdb-3-folders", [new_folder_record])
+            self._write_collection(
+                root,
+                "mubu_desktop_app_EVIL-rxdb-junk-foldersbackup",
+                [{"id": "folder-decoy", "|o": "诱饵", "|h": "0", "|n": 9999999999999, "_rev": "9-C"}],
+            )
+            folders = load_folders(root)
+            self.assertEqual(
+                sorted(folder["folder_id"] for folder in folders),
+                ["folder-new-01", "folder-old-01"],
+            )
 
 
 if __name__ == "__main__":
