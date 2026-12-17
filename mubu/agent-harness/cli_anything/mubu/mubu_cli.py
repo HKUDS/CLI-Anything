@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import locale
 import os
 import shlex
 import sys
@@ -114,14 +115,57 @@ def default_session_state() -> dict[str, object]:
     }
 
 
+def legacy_session_encoding() -> str | None:
+    """The pre-UTF-8 on-disk encoding of session files on this platform.
+
+    Releases before the UTF-8 switch wrote ``session.json`` with the
+    platform encoding and ``ensure_ascii=False``, so on Chinese Windows
+    (GBK/ANSI code page 936) history entries and document titles are not
+    valid UTF-8. ``mbcs`` always maps to the ANSI code page, even when
+    Python runs in UTF-8 mode.
+    """
+    if sys.platform == "win32":
+        return "mbcs"
+    try:
+        return locale.getencoding()
+    except AttributeError:
+        return locale.getpreferredencoding(False)
+
+
+def decode_session_state_bytes(raw: bytes) -> tuple[dict[str, object] | None, str | None]:
+    """Decode session state bytes, tolerating legacy locale-encoded files.
+
+    UTF-8 is tried strictly first so already-migrated files never round
+    trip through a lossy fallback. Files corrupted by the old
+    ``errors="replace"`` reader and re-saved as UTF-8 contain U+FFFD and
+    cannot be recovered here; the corruption was already permanent.
+    """
+    candidates = ["utf-8"]
+    legacy = legacy_session_encoding()
+    if legacy and legacy not in candidates:
+        candidates.append(legacy)
+    for encoding in candidates:
+        try:
+            return json.loads(raw.decode(encoding)), encoding
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            continue
+    return None, None
+
+
 def load_session_state() -> dict[str, object]:
     path = session_state_path()
     try:
-        data = json.loads(path.read_text(errors="replace"))
+        raw = path.read_bytes()
     except FileNotFoundError:
         return default_session_state()
-    except json.JSONDecodeError:
+    data, encoding = decode_session_state_bytes(raw)
+    if data is None:
         return default_session_state()
+    if encoding != "utf-8":
+        try:
+            locked_save_json(path, data)  # migrate the legacy file to UTF-8
+        except OSError:
+            pass
 
     history = data.get("command_history")
     normalized_history = [item for item in history if isinstance(item, str)] if isinstance(history, list) else []
@@ -135,9 +179,9 @@ def load_session_state() -> dict[str, object]:
 def locked_save_json(path: Path, data: dict[str, object]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        handle = open(path, "r+")
+        handle = open(path, "r+", encoding="utf-8")
     except FileNotFoundError:
-        handle = open(path, "w")
+        handle = open(path, "w", encoding="utf-8")
     with handle:
         locked = False
         try:
@@ -578,6 +622,22 @@ def mutate() -> None:
 def create_child(ctx: click.Context, probe_args: tuple[str, ...]) -> int:
     """Build or execute one child-node creation against the live Mubu API."""
     return invoke_probe_command(ctx, "create-child", probe_args)
+
+
+@mutate.command("create-doc", context_settings=CONTEXT_SETTINGS, add_help_option=False)
+@click.argument("probe_args", nargs=-1, type=click.UNPROCESSED)
+@click.pass_context
+def create_doc(ctx: click.Context, probe_args: tuple[str, ...]) -> int:
+    """Create a new Mubu document (optional title, optional folder)."""
+    return invoke_probe_command(ctx, "create-doc", probe_args)
+
+
+@mutate.command("create-folder", context_settings=CONTEXT_SETTINGS, add_help_option=False)
+@click.argument("probe_args", nargs=-1, type=click.UNPROCESSED)
+@click.pass_context
+def create_folder(ctx: click.Context, probe_args: tuple[str, ...]) -> int:
+    """Create a new Mubu folder (parent defaults to the root)."""
+    return invoke_probe_command(ctx, "create-folder", probe_args)
 
 
 @mutate.command("delete-node", context_settings=CONTEXT_SETTINGS, add_help_option=False)
