@@ -62,14 +62,15 @@ FFmpeg filter chain is fixed:
 ```bash
 ffmpeg -y -i <fixture> \
   -vf "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30,setsar=1" \
-  -an -c:v libx264 -crf 16 -preset medium -pix_fmt yuv420p \
+  -c:v libx264 -crf 16 -preset medium -pix_fmt yuv420p -c:a copy \
   <disposable_output.mp4>
 ```
 
-Audio is carried through without filter changes. The model never constructs
-this command.
+Audio is carried through via `-c:a copy` (fixed stream copy, no model-controlled strings). The model never constructs this command.
 
 ## Transport Tests
+
+The `cli-hub matrix mcp ...` commands shown below are **proposed commands requiring implementation**; `cli-hub matrix --help` currently lists only `doctor`, `info`, `install`, `list`, `preflight`, `recipes`, and `search`, so running these commands returns `Error: No such command 'mcp'.` with exit code 2 until an MCP launcher/server is added to the CLI.
 
 Local Codex (stdio):
 
