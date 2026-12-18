@@ -356,6 +356,30 @@ class TestWriter:
         item = add_table(proj, rows=2, cols=2, data=data)
         assert item["data"][0][0] == "Name"
 
+    def test_table_cells_are_bordered_in_content_xml(self):
+        from cli_anything.libreoffice.utils.odf_utils import create_content_xml
+        proj = self._make_doc()
+        add_table(proj, rows=1, cols=2, data=[["A", "B"]])
+        xml = create_content_xml("writer", proj)
+        assert "table-cell-properties" in xml
+        assert "0.5pt solid #000000" in xml
+        assert xml.count('table:style-name="Table') >= 2
+
+    def test_cli_add_table_data_option(self, tmp_path):
+        from click.testing import CliRunner
+        from cli_anything.libreoffice.libreoffice_cli import cli
+        proj_path = str(tmp_path / "t.lo-cli.json")
+        runner = CliRunner()
+        r = runner.invoke(cli, ["document", "new", "--type", "writer", "-o", proj_path])
+        assert r.exit_code == 0, r.output
+        data = json.dumps([["Tool", "Type", "Status"], ["x", "y"]])
+        r = runner.invoke(cli, ["--json", "--project", proj_path, "writer",
+                                "add-table", "--data", data])
+        assert r.exit_code == 0, r.output
+        out = json.loads(r.output)
+        assert out["rows"] == 2 and out["cols"] == 3
+        assert out["data"][1] == ["x", "y", ""]
+
     def test_add_table_invalid_dims(self):
         proj = self._make_doc()
         with pytest.raises(ValueError, match="at least 1"):

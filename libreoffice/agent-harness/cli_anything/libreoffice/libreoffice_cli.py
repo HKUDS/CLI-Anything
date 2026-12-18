@@ -341,14 +341,25 @@ def writer_add_list(items, list_style, position):
 @writer.command("add-table")
 @click.option("--rows", "-r", type=int, default=2, help="Number of rows")
 @click.option("--cols", "-c", type=int, default=2, help="Number of columns")
+@click.option("--data", "-d", default=None,
+              help="Cell data as a JSON list of rows (sets rows/cols)")
 @click.option("--position", "-p", type=int, default=None, help="Insert position")
 @handle_error
-def writer_add_table(rows, cols, position):
+def writer_add_table(rows, cols, data, position):
     """Add a table to the document."""
+    table_data = None
+    if data is not None:
+        table_data = json.loads(data)
+        if (not isinstance(table_data, list) or not table_data
+                or not all(isinstance(r, list) for r in table_data)):
+            raise click.UsageError("--data must be a non-empty JSON list of row lists")
+        rows = len(table_data)
+        cols = max(len(r) for r in table_data)
+        table_data = [[str(c) for c in r] + [""] * (cols - len(r)) for r in table_data]
     sess = get_session()
     sess.snapshot("Add table")
     item = writer_mod.add_table(
-        sess.get_project(), rows=rows, cols=cols, position=position,
+        sess.get_project(), rows=rows, cols=cols, data=table_data, position=position,
     )
     output(item, f"Added {rows}x{cols} table")
 

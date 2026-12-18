@@ -212,6 +212,15 @@ def _add_table_element(parent: ET.Element, auto_styles: ET.Element,
     table = ET.SubElement(parent, _ns("table", "table"))
     table.set(_nsattr("table", "name"), table_name)
 
+    # Bordered cell style so the table is visible when rendered
+    cell_style = f"{table_name}_cell"
+    cs = ET.SubElement(auto_styles, _ns("style", "style"))
+    cs.set(_nsattr("style", "name"), cell_style)
+    cs.set(_nsattr("style", "family"), "table-cell")
+    cp = ET.SubElement(cs, _ns("style", "table-cell-properties"))
+    cp.set(_nsattr("fo", "border"), "0.5pt solid #000000")
+    cp.set(_nsattr("fo", "padding"), "0.1cm")
+
     cols = item.get("cols", 0)
     rows_data = item.get("data", [])
 
@@ -224,6 +233,8 @@ def _add_table_element(parent: ET.Element, auto_styles: ET.Element,
         row = ET.SubElement(table, _ns("table", "table-row"))
         for cell_value in row_data:
             cell = ET.SubElement(row, _ns("table", "table-cell"))
+            cell.set(_nsattr("table", "style-name"), cell_style)
+            cell.set(_nsattr("office", "value-type"), "string")
             para = ET.SubElement(cell, _ns("text", "p"))
             para.text = str(cell_value)
 
