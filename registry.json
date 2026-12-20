@@ -1517,8 +1517,8 @@
     {
       "name": "yunx",
       "display_name": "YunX (云析)",
-      "version": "0.4.0",
-      "description": "Video & cloud-drive downloader CLI: Douyin/Xiaohongshu/Bilibili/Kuaishou/Weibo/AcFun/Pixiv + Quark/UC/Xunlei/Baidu/115/123/139/GuangYa/Lanzou shares, task queue with pause/resume, accounts, history, favorites (non-GUI reimplementation of YunX).",
+      "version": "0.5.0",
+      "description": "Video & cloud-drive downloader CLI: Douyin/Xiaohongshu/Bilibili/Kuaishou/Weibo/AcFun/Pixiv + Quark/UC/Xunlei/Baidu/115/123/139/GuangYa/Lanzou shares, task queue with pause/resume/multi-account-multi-source, accounts, history, favorites (non-GUI reimplementation of YunX).",
       "requires": "Python 3.10+; ffmpeg (optional, DASH merge); aria2c (optional, magnet/BT)",
       "homepage": "https://github.com/tidain/YunX-Desktop",
       "source_url": "https://github.com/boomzikazita/yunx-ai-cli",
