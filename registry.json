@@ -1513,6 +1513,25 @@
           "url": "https://github.com/workcr"
         }
       ]
+    },
+    {
+      "name": "yunx",
+      "display_name": "YunX (云析)",
+      "version": "0.4.0",
+      "description": "Video & cloud-drive downloader CLI: Douyin/Xiaohongshu/Bilibili/Kuaishou/Weibo/AcFun/Pixiv + Quark/UC/Xunlei/Baidu/115/123/139/GuangYa/Lanzou shares, task queue with pause/resume, accounts, history, favorites (non-GUI reimplementation of YunX).",
+      "requires": "Python 3.10+; ffmpeg (optional, DASH merge); aria2c (optional, magnet/BT)",
+      "homepage": "https://github.com/tidain/YunX-Desktop",
+      "source_url": "https://github.com/boomzikazita/yunx-ai-cli",
+      "install_cmd": "pip install \"git+https://github.com/boomzikazita/yunx-ai-cli.git\" \"git+https://github.com/boomzikazita/yunx-ai-cli.git#subdirectory=agent-harness\"",
+      "entry_point": "cli-anything-yunx",
+      "skill_md": "https://github.com/boomzikazita/yunx-ai-cli/blob/main/agent-harness/cli_anything/yunx/skills/SKILL.md",
+      "category": "video",
+      "contributors": [
+        {
+          "name": "boomzikazita",
+          "url": "https://github.com/boomzikazita"
+        }
+      ]
     }
   ]
 }
