@@ -421,10 +421,12 @@ Copy the CLI-Anything commands **and** `HARNESS.md` to your OpenCode commands di
 git clone https://github.com/HKUDS/CLI-Anything.git
 
 # Global install (available in all projects)
+mkdir -p ~/.config/opencode/commands
 cp CLI-Anything/opencode-commands/*.md ~/.config/opencode/commands/
 cp CLI-Anything/cli-anything-plugin/HARNESS.md ~/.config/opencode/commands/
 
 # Or project-level install
+mkdir -p .opencode/commands
 cp CLI-Anything/opencode-commands/*.md .opencode/commands/
 cp CLI-Anything/cli-anything-plugin/HARNESS.md .opencode/commands/
 ```
@@ -434,6 +436,13 @@ cp CLI-Anything/cli-anything-plugin/HARNESS.md .opencode/commands/
 > **Note:** `HARNESS.md` is the methodology spec that all commands reference. It must be in the same directory as the commands.
 
 This adds 5 slash commands: `/cli-anything`, `/cli-anything-refine`, `/cli-anything-test`, `/cli-anything-validate`, and `/cli-anything-list`.
+
+**Choose a model backend (optional)**
+
+OpenCode can use the existing **Nebius Token Factory** provider with your own API
+key and a tool-capable model. See [OpenCode with Token Factory](docs/OPENCODE_TOKEN_FACTORY.md)
+for provider selection, full model IDs, session/default precedence, and harness
+verification. CLI-Anything needs no additional provider adapter.
 
 **Step 2: Build a CLI in One Command**
 
