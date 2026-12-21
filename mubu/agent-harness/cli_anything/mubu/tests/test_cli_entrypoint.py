@@ -15,7 +15,6 @@ from cli_anything.mubu.mubu_cli import (
     decode_session_state_bytes,
     dispatch,
     expand_repl_aliases_with_state,
-    legacy_session_encoding,
     load_session_state,
     repl_help_text,
     session_state_dir,
@@ -320,14 +319,16 @@ class CliEntrypointTests(unittest.TestCase):
         self.assertIn(f'"current_node": "{SAMPLE_NODE_ID}"', result.stdout)
 
 
-@unittest.skipIf(sys.platform != "win32", "legacy GBK session files only occur on Windows ANSI code pages")
 class SessionStateEncodingTests(unittest.TestCase):
     """Synthetic session fixtures for the legacy-encoding migration fix.
 
     Only synthetic strings are used here; no real Mubu data or service is
-    involved.
+    involved. Fixtures pin an explicit legacy codec (and mock the helper
+    that selects it) so they do not depend on the host ANSI code page,
+    which may not be able to encode the Chinese payload at all.
     """
 
+    LEGACY_CODEC = "gbk"
     PAYLOAD = {
         "current_doc": "31sC3BzMP80",
         "current_node": None,
@@ -340,12 +341,10 @@ class SessionStateEncodingTests(unittest.TestCase):
         self.assertEqual(data, self.PAYLOAD)
 
     def test_decode_session_state_bytes_recovers_legacy_encoding(self):
-        legacy = legacy_session_encoding()
-        if legacy == "utf-8":
-            self.skipTest("legacy encoding equals UTF-8 on this machine")
-        raw = json.dumps(self.PAYLOAD, ensure_ascii=False).encode(legacy)
-        data, encoding = decode_session_state_bytes(raw)
-        self.assertEqual(encoding, legacy)
+        raw = json.dumps(self.PAYLOAD, ensure_ascii=False).encode(self.LEGACY_CODEC)
+        with mock.patch.object(mubu_cli, "legacy_session_encoding", return_value=self.LEGACY_CODEC):
+            data, encoding = decode_session_state_bytes(raw)
+        self.assertEqual(encoding, self.LEGACY_CODEC)
         self.assertEqual(data, self.PAYLOAD)
 
     def test_decode_session_state_bytes_garbage_returns_none(self):
@@ -356,10 +355,10 @@ class SessionStateEncodingTests(unittest.TestCase):
     def test_load_session_state_migrates_legacy_file_to_utf8(self):
         with tempfile.TemporaryDirectory() as tmp:
             state_dir = Path(tmp)
-            legacy = legacy_session_encoding() or "utf-8"
-            raw = json.dumps(self.PAYLOAD, ensure_ascii=False).encode(legacy)
+            raw = json.dumps(self.PAYLOAD, ensure_ascii=False).encode(self.LEGACY_CODEC)
             (state_dir / "session.json").write_bytes(raw)
-            with mock.patch.dict(os.environ, {"CLI_ANYTHING_MUBU_STATE_DIR": str(state_dir)}):
+            with mock.patch.dict(os.environ, {"CLI_ANYTHING_MUBU_STATE_DIR": str(state_dir)}), \
+                    mock.patch.object(mubu_cli, "legacy_session_encoding", return_value=self.LEGACY_CODEC):
                 data = load_session_state()
                 self.assertEqual(data["current_doc"], "31sC3BzMP80")
                 self.assertEqual(data["command_history"], ["use-doc 31sC3BzMP80 环境验证"])
