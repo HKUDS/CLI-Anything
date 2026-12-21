@@ -437,12 +437,39 @@ cp CLI-Anything/cli-anything-plugin/HARNESS.md .opencode/commands/
 
 This adds 5 slash commands: `/cli-anything`, `/cli-anything-refine`, `/cli-anything-test`, `/cli-anything-validate`, and `/cli-anything-list`.
 
-**Choose a model backend (optional)**
+**Use Nebius Token Factory (optional)**
 
-OpenCode can use the existing **Nebius Token Factory** provider with your own API
-key and a tool-capable model. See [OpenCode with Token Factory](docs/OPENCODE_TOKEN_FACTORY.md)
-for provider selection, full model IDs, session/default precedence, and harness
-verification. CLI-Anything needs no additional provider adapter.
+OpenCode already includes the **Nebius Token Factory** provider through its model
+catalog. CLI-Anything needs no additional provider adapter or proxy.
+
+1. Get your own key from the [Token Factory console](https://tokenfactory.nebius.com/)
+   using the [quickstart](https://docs.tokenfactory.nebius.com/quickstart).
+2. Start `opencode` in the project, run `/connect`, and select **Nebius Token Factory**.
+3. Run `/models` and select a currently available, tool-capable Nebius model.
+4. Confirm the selected model in that session before running `/cli-anything`.
+
+Keep the key in OpenCode's credential store, outside committed configuration.
+For a default on new work, merge this field into your existing `opencode.json`
+or `opencode.jsonc`, preserving other settings:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "nebius/openai/gpt-oss-120b"
+}
+```
+
+The first slash separates provider `nebius` from the full model ID
+`openai/gpt-oss-120b`. Check `/models` before using this example: catalog presence
+is not a guarantee of current account availability. Existing sessions and
+individual agents/commands can retain a different model; see OpenCode's
+[model precedence](https://opencode.ai/docs/models/) and
+[provider setup](https://opencode.ai/docs/providers/).
+
+After generation, run the harness's unit tests and its real-backend E2E tests
+with the required application installed, and inspect its output files. A
+successful model response alone does not establish a working harness. No
+credentialed model run is claimed by this setup example.
 
 **Step 2: Build a CLI in One Command**
 
