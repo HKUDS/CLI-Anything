@@ -1,0 +1,306 @@
+"""End-to-end tests invoking real Verilator, verilator_coverage, and CLI subprocesses."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+from cli_anything.verilator.core import ast_analyzer as ast_mod
+from cli_anything.verilator.core import coverage as cov_mod
+from cli_anything.verilator.core import gtkw as gtkw_mod
+from cli_anything.verilator.core import project as proj_mod
+from cli_anything.verilator.core import sim as sim_mod
+from cli_anything.verilator.core import wave as wave_mod
+from cli_anything.verilator.core.session import Session
+
+RTL_FIFO_SV = """\
+`timescale 1ns/1ps
+module sync_fifo #(
+    parameter int DEPTH = 4,
+    parameter int WIDTH = 8
+) (
+    input  logic             clk,
+    input  logic             rst_n,
+    input  logic             wr_en,
+    input  logic [WIDTH-1:0] wr_data,
+    input  logic             rd_en,
+    output logic [WIDTH-1:0] rd_data,
+    output logic             full,
+    output logic             empty,
+    output logic [2:0]       count
+);
+    logic [WIDTH-1:0] mem [0:DEPTH-1];
+    logic [1:0] wr_ptr, rd_ptr;
+
+    assign full  = (count == DEPTH[2:0]);
+    assign empty = (count == 3'd0);
+    assign rd_data = mem[rd_ptr];
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            wr_ptr <= 2'd0;
+            rd_ptr <= 2'd0;
+            count  <= 3'd0;
+        end else begin
+            case ({wr_en && !full, rd_en && !empty})
+                2'b10: begin
+                    mem[wr_ptr] <= wr_data;
+                    wr_ptr      <= wr_ptr + 2'd1;
+                    count       <= count + 3'd1;
+                end
+                2'b01: begin
+                    rd_ptr <= rd_ptr + 2'd1;
+                    count  <= count - 3'd1;
+                end
+                2'b11: begin
+                    mem[wr_ptr] <= wr_data;
+                    wr_ptr      <= wr_ptr + 2'd1;
+                    rd_ptr      <= rd_ptr + 2'd1;
+                end
+                default: ;
+            endcase
+        end
+    end
+endmodule
+"""
+
+TB_FIFO_SV = """\
+`timescale 1ns/1ps
+module tb_fifo;
+    logic       clk = 0;
+    logic       rst_n = 0;
+    logic       wr_en = 0;
+    logic [7:0] wr_data = 8'h00;
+    logic       rd_en = 0;
+    logic [7:0] rd_data;
+    logic       full;
+    logic       empty;
+    logic [2:0] count;
+
+    always #5 clk = ~clk;
+
+    sync_fifo #(.DEPTH(4), .WIDTH(8)) dut (
+        .clk     (clk),
+        .rst_n   (rst_n),
+        .wr_en   (wr_en),
+        .wr_data (wr_data),
+        .rd_en   (rd_en),
+        .rd_data (rd_data),
+        .full    (full),
+        .empty   (empty),
+        .count   (count)
+    );
+
+    initial begin
+        $dumpfile("fifo_sim.vcd");
+        $dumpvars(0, tb_fifo);
+
+        #12 rst_n = 1;
+
+        // Push 4 items to reach full
+        @(posedge clk); wr_en = 1; wr_data = 8'hA1;
+        @(posedge clk); wr_en = 1; wr_data = 8'hB2;
+        @(posedge clk); wr_en = 1; wr_data = 8'hC3;
+        @(posedge clk); wr_en = 1; wr_data = 8'hD4;
+        @(posedge clk); wr_en = 0;
+
+        // Pop 2 items
+        @(posedge clk); rd_en = 1;
+        @(posedge clk); rd_en = 1;
+        @(posedge clk); rd_en = 0;
+
+        #20;
+        $display("TEST_PASSED: final count=%0d", count);
+        $finish;
+    end
+endmodule
+"""
+
+
+class TestRealVerilatorPipeline:
+    def test_full_soc_fifo_verification_flow(self, tmp_path: Path):
+        rtl_file = tmp_path / "sync_fifo.sv"
+        tb_file = tmp_path / "tb_fifo.sv"
+        rtl_file.write_text(RTL_FIFO_SV)
+        tb_file.write_text(TB_FIFO_SV)
+
+        sess = Session()
+        proj_path = tmp_path / "fifo_proj.json"
+        proj_mod.create_project(
+            sess,
+            name="fifo_dv",
+            top_module="tb_fifo",
+            work_dir=str(tmp_path / "obj_dir"),
+            trace_format="vcd",
+            output_path=str(proj_path),
+        )
+        proj_mod.add_sources(sess, [str(rtl_file), str(tb_file)])
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file=str(tmp_path / "fifo_sim.vcd"))
+        proj_mod.configure_coverage(sess, enabled=True, mode="all", dat_file=str(tmp_path / "coverage.dat"))
+        sess.save_project()
+
+        # 1. Lint
+        lint_res = sim_mod.run_lint(sess)
+        assert lint_res["passed"] is True
+        assert lint_res["error_count"] == 0
+
+        # 2. Build executable binary with Verilator
+        build_res = sim_mod.build_simulation(sess, jobs=4, clean=True)
+        assert build_res["success"] is True
+        assert Path(build_res["binary"]).is_file()
+
+        # 3. Run simulation
+        sim_res = sim_mod.run_simulation(sess, cwd=str(tmp_path))
+        assert sim_res["passed"] is True
+        assert sim_res["failure_count"] == 0
+        vcd_path = tmp_path / "fifo_sim.vcd"
+        assert vcd_path.is_file()
+
+        # 4. Headless VCD queries (nWave-like)
+        hier = wave_mod.list_hierarchy(str(vcd_path), pattern="*full*")
+        assert hier["signal_count"] >= 1
+
+        # Find timestamp when FIFO becomes full (full == 1)
+        full_hits = wave_mod.find_condition(str(vcd_path), ["tb_fifo.full==1"])
+        assert full_hits["match_count"] >= 1
+        first_full_time = full_hits["matches"][0]["time"]
+        assert first_full_time > 0
+
+        # Slice signals around the full event
+        sliced = wave_mod.query_slice(
+            str(vcd_path),
+            ["tb_fifo.count", "tb_fifo.full", "tb_fifo.empty", "tb_fifo.wr_data"],
+            start_time=0,
+            end_time=first_full_time + 20,
+            radix="hex",
+        )
+        assert sliced["sample_count"] >= 4
+
+        # Check X states after reset is released
+        x_scan = wave_mod.check_x_states(str(vcd_path), timestamp=first_full_time)
+        assert x_scan["x_signal_count"] == 0
+
+        # 5. Coverage summary & annotation via real verilator_coverage
+        cov_dat = tmp_path / "coverage.dat"
+        assert cov_dat.is_file()
+        cov_summary = cov_mod.summarize_coverage(str(cov_dat))
+        assert cov_summary["total_points"] > 0
+        assert cov_summary["hit_points"] > 0
+
+        ann_dir = tmp_path / "annotated_rtl"
+        ann_res = cov_mod.annotate_coverage(str(cov_dat), str(ann_dir))
+        assert ann_res["success"] is True
+        assert len(ann_res["annotated_files"]) >= 1
+
+        # 5b. Coverage merge across two .dat files
+        cov_dat_2 = tmp_path / "coverage_2.dat"
+        cov_dat_2.write_text(cov_dat.read_text())
+        merged_dat = tmp_path / "merged_coverage.dat"
+        merge_res = cov_mod.merge_coverage_files([str(cov_dat), str(cov_dat_2)], str(merged_dat))
+        assert merge_res["success"] is True
+        assert merged_dat.is_file()
+        assert merge_res["total_points"] == cov_summary["total_points"]
+
+        # 5c. Design statistics (--stats --stats-vars)
+        stats_res = sim_mod.collect_design_stats(sess)
+        assert stats_res["total_user_signals"] > 0
+        assert stats_res["total_user_signal_bits"] > 0
+        assert Path(stats_res["stats_file"]).is_file()
+
+        # 6. Export GTKWave debug session
+        gtkw_mod.add_signal_group(
+            sess,
+            "FIFO_Status",
+            ["TOP.tb_fifo.clk", "TOP.tb_fifo.full", "TOP.tb_fifo.empty", "TOP.tb_fifo.count[2:0]"],
+            radix="hex",
+            color="red",
+        )
+        gtkw_mod.add_marker(sess, "FIFO_Full_Reached", first_full_time, slot="A")
+        gtkw_file = tmp_path / "fifo_debug.gtkw"
+        gtkw_res = gtkw_mod.export_gtkw_file(sess, str(gtkw_file), dumpfile=str(vcd_path))
+        assert gtkw_res["gtkw_path"] == str(gtkw_file)
+        assert gtkw_file.is_file()
+
+
+    def test_ast_analysis_tbgen_and_waiver_generation(self, tmp_path: Path):
+        rtl_file = tmp_path / "sync_fifo.sv"
+        rtl_file.write_text(RTL_FIFO_SV)
+
+        sess = Session()
+        proj_mod.create_project(
+            sess,
+            name="fifo_ast",
+            top_module="sync_fifo",
+            work_dir=str(tmp_path / "obj_ast"),
+        )
+        proj_mod.add_sources(sess, [str(rtl_file)])
+        # Override parameter WIDTH=16 to verify elaborated bit-width calculation
+        proj_mod.set_parameter(sess, "WIDTH", "16")
+
+        # 1. AST modules list
+        mods_res = ast_mod.list_ast_modules(sess)
+        assert mods_res["module_count"] >= 1
+        assert mods_res["modules"][0]["orig_name"] == "sync_fifo"
+
+        # 2. AST ports list (verify WIDTH=16 evaluated wr_data/rd_data to [15:0] / 16 bits)
+        ports_res = ast_mod.list_module_ports(sess, module_name="sync_fifo")
+        wr_data_port = next(p for p in ports_res["ports"] if p["name"] == "wr_data")
+        assert wr_data_port["width"] == 16
+        assert wr_data_port["range"] == "[15:0]"
+
+        # 3. AST driver & load tracing for 'count'
+        trace_res = ast_mod.trace_signal_drivers_and_loads(sess, signal_name="count", module_name="sync_fifo")
+        assert trace_res["driver_count"] >= 2
+        assert trace_res["load_count"] >= 2
+        driver_lines = [d["line"] for d in trace_res["drivers"]]
+        assert all(isinstance(ln, int) and ln > 0 for ln in driver_lines)
+
+        # 4. AST zero-hallucination Testbench scaffold generation
+        tb_out = tmp_path / "tb_sync_fifo_auto.sv"
+        tb_res = ast_mod.generate_testbench_scaffold(sess, module_name="sync_fifo", output_path=str(tb_out))
+        assert tb_out.is_file()
+        assert tb_res["clock_port"] == "clk"
+        assert tb_res["reset_port"] == "rst_n"
+        assert "logic [15:0] wr_data" in tb_res["sv_code"]
+
+        # 5. Waiver file generation via verilator --waiver-output
+        warn_sv = tmp_path / "mismatch_name.sv"
+        warn_sv.write_text("module other_name(input logic a, output logic b); assign b = a; endmodule\n")
+        sess_w = Session()
+        proj_mod.create_project(sess_w, name="waive_gen", top_module="other_name", work_dir=str(tmp_path / "obj_w"))
+        proj_mod.add_sources(sess_w, [str(warn_sv)])
+
+        vlt_out = tmp_path / "auto_waiver.vlt"
+        w_res = sim_mod.generate_lint_waiver(sess_w, output_vlt=str(vlt_out), activate_suggestions=True, attach=True)
+        assert vlt_out.is_file()
+        assert w_res["rule_count"] >= 1
+        assert "DECLFILENAME" in w_res["rules"][0]
+
+        # Re-running lint with the attached waiver should now have 0 warnings
+        lint_after = sim_mod.run_lint(sess_w)
+        assert lint_after["warning_count"] == 0
+        assert lint_after["passed"] is True
+
+
+class TestCliSubprocess:
+    def test_cli_json_commands(self, tmp_path: Path):
+        proj_path = tmp_path / "cli_sub.json"
+        cmd_base = [sys.executable, "-m", "cli_anything.verilator", "--json", "-p", str(proj_path)]
+
+        # Version check
+        ver_proc = subprocess.run(cmd_base + ["sim", "version"], capture_output=True, text=True, check=True)
+        ver_data = json.loads(ver_proc.stdout)
+        assert "Verilator" in ver_data["raw"]
+
+        # Create project via CLI
+        new_proc = subprocess.run(
+            cmd_base + ["project", "new", "--name", "cli_proj", "--top", "tb_fifo"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        new_data = json.loads(new_proc.stdout)
+        assert new_data["name"] == "cli_proj"
+        assert proj_path.is_file()

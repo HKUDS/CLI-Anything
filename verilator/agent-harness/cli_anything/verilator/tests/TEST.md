@@ -1,0 +1,67 @@
+# Verilator CLI Harness - Test Documentation
+
+## Test Inventory
+
+| File | Test Classes | Test Count | Focus |
+|------|-------------|------------|-------|
+| `test_core.py` | 4 | 11 | Unit tests for project lifecycle, waivers, filelist, diagnostics parser, VCD waveform queries, coverage parser, GTKWave savefile |
+| `test_full_e2e.py` | 2 | 3 | E2E workflows: real Verilator 5.x FIFO simulation, VCD queries, coverage merge/annotate, `--stats`, elaborated AST (`--json-only`) port/driver/load analysis, TB generation, `.vlt` waiver generation, CLI subprocess |
+| **Total** | **6** | **14** | |
+
+## Unit Tests (`test_core.py`)
+
+All unit tests use synthetic in-memory data (`SAMPLE_VCD`, `SAMPLE_COV_DAT`). No Verilator binary is required.
+
+### TestSessionAndProject (4 tests)
+- Create, save, and reopen a Verilator project JSON
+- Manage RTL sources, `+define+`, `-G` parameters, and 50-step `session undo / redo`
+- Generate standard EDA `.f` filelists (`+incdir+`, `+define+`, waivers, sources)
+- Create and attach `.vlt` waiver rules (`lint_off -rule ...`)
+
+### TestDiagnosticsParser (1 test)
+- Parse `%Warning-<CODE>` and `%Error` lines into structured `{severity, code, file, line, column, message}` objects
+
+### TestWaveformEngine (4 tests)
+- Extract VCD scope hierarchy, timescale, and wildcard-filtered signal metadata (`wave hier`)
+- Query time-windowed signal slices with state reconstruction and hex/bin/dec radix formatting (`wave slice`)
+- Search timestamps satisfying multi-signal boolean conditions (`wave find`)
+- Detect signals in `X` or `Z` state at a specific timestamp (`wave check-x`)
+
+### TestCoverageAndGtkw (2 tests)
+- Parse `SystemC::Coverage-3` (`coverage.dat`) rows, compute hit/missed percentages by type, and list uncovered RTL holes
+- Render a valid GTKWave `.gtkw` savefile with signal groups, color codes, radix flags, and named timestamp markers (`A`-`Z`)
+
+## End-to-End Tests (`test_full_e2e.py`)
+
+E2E tests invoke the real `verilator` and `verilator_coverage` binaries.
+
+### TestRealVerilatorPipeline (2 tests)
+- **`test_full_soc_fifo_verification_flow`**: Compiles and simulates a parameterized SystemVerilog synchronous FIFO (`sync_fifo` + `tb_fifo`), verifies VCD generation, runs headless `wave hier`/`find`/`slice`/`check-x`, summarizes and merges `coverage.dat`, runs `verilator_coverage --annotate`, collects `--stats --stats-vars` metrics, and exports a `.gtkw` debug session.
+- **`test_ast_analysis_tbgen_and_waiver_generation`**: Runs `verilator --json-only` with `-GWIDTH=16`, verifies elaborated port widths (`[15:0]`), traces signal fan-in drivers and fan-out loads (`ast trace`), auto-generates a SystemVerilog testbench scaffold (`ast tbgen`), and validates automatic `.vlt` waiver creation via `verilator --waiver-output`.
+
+### TestCliSubprocess (1 test)
+- Verifies `cli-anything-verilator --json` subprocess execution for `sim version` and `project new`.
+
+## Test Results
+
+```
+============================= test session starts ==============================
+collected 14 items
+
+cli_anything/verilator/tests/test_core.py::TestSessionAndProject::test_create_save_open_project PASSED [  7%]
+cli_anything/verilator/tests/test_core.py::TestSessionAndProject::test_sources_defines_params_and_undo_redo PASSED [ 14%]
+cli_anything/verilator/tests/test_core.py::TestSessionAndProject::test_generate_filelist PASSED [ 21%]
+cli_anything/verilator/tests/test_core.py::TestSessionAndProject::test_waiver_rule_management PASSED [ 28%]
+cli_anything/verilator/tests/test_core.py::TestDiagnosticsParser::test_parse_verilator_warnings_and_errors PASSED [ 35%]
+cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_vcd_hierarchy PASSED [ 42%]
+cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_vcd_slice_and_radix PASSED [ 50%]
+cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_vcd_find_condition PASSED [ 57%]
+cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_vcd_check_x PASSED [ 64%]
+cli_anything/verilator/tests/test_core.py::TestCoverageAndGtkw::test_parse_and_summarize_coverage PASSED [ 71%]
+cli_anything/verilator/tests/test_core.py::TestCoverageAndGtkw::test_gtkw_generation PASSED [ 78%]
+cli_anything/verilator/tests/test_full_e2e.py::TestRealVerilatorPipeline::test_full_soc_fifo_verification_flow PASSED [ 85%]
+cli_anything/verilator/tests/test_full_e2e.py::TestRealVerilatorPipeline::test_ast_analysis_tbgen_and_waiver_generation PASSED [ 92%]
+cli_anything/verilator/tests/test_full_e2e.py::TestCliSubprocess::test_cli_json_commands PASSED [100%]
+
+============================== 14 passed in 7.88s ==============================
+```

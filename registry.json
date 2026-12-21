@@ -1513,6 +1513,25 @@
           "url": "https://github.com/workcr"
         }
       ]
+    },
+    {
+      "name": "verilator",
+      "display_name": "Verilator",
+      "version": "1.0.0",
+      "description": "SystemVerilog simulation & SoC verification — elaborated AST analysis (resolved port widths, driver/load fan-in/fan-out tracing, testbench generation), lint waivers, headless VCD waveform queries, coverage merging/hole analysis, and GTKWave session builder",
+      "requires": "Verilator 5.0+ (verilator, verilator_coverage)",
+      "homepage": "https://www.veripool.org/verilator/",
+      "source_url": null,
+      "install_cmd": "pip install git+https://github.com/HKUDS/CLI-Anything.git#subdirectory=verilator/agent-harness",
+      "entry_point": "cli-anything-verilator",
+      "skill_md": "skills/cli-anything-verilator/SKILL.md",
+      "category": "testing",
+      "contributors": [
+        {
+          "name": "kkkkkkul",
+          "url": "https://github.com/kkkkkkul"
+        }
+      ]
     }
   ]
 }

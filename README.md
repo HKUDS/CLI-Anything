@@ -1385,8 +1385,15 @@ Each application received complete, production-ready CLI interfaces — not demo
 <td align="center">✅ <a href="tigris/agent-harness/">New</a></td>
 </tr>
 <tr>
+<td align="center"><strong>⚡ <a href="verilator/agent-harness/">Verilator</a></strong></td>
+<td>SystemVerilog simulation &amp; SoC verification — elaborated AST analysis, lint waivers, headless VCD waveform queries, coverage holes &amp; GTKWave builder</td>
+<td><code>cli-anything-verilator</code></td>
+<td><code>verilator</code>, <code>verilator_coverage</code>, VCD parser, AST JSON</td>
+<td align="center">✅ 14</td>
+</tr>
+<tr>
 <td align="center" colspan="4"><strong>Total</strong></td>
-<td align="center"><strong>✅ 2,461</strong></td>
+<td align="center"><strong>✅ 2,475</strong></td>
 </tr>
 </table>
 
@@ -1437,8 +1444,9 @@ unrealinsights 50 passed  ✅   (49 unit + 1 e2e, 9 backend-gated e2e skipped)
 cloudanalyzer  14 passed  ✅   (7 unit + 7 e2e)
 3mf            50 passed  ✅   (50 unit)
 joplin        134 passed  ✅   (107 unit + 27 e2e, 1 skipped on Windows)
+verilator      14 passed  ✅   (11 unit + 3 e2e)
 ──────────────────────────────────────────────────────────────────────────────
-TOTAL        2,464 passed  ✅   100% pass rate
+TOTAL        2,478 passed  ✅   100% pass rate
 ```
 
 ---
@@ -1541,8 +1549,9 @@ cli-anything/
 ├── 🎬 openscreen/agent-harness/         # Openscreen CLI — screen recording editor (101 tests)
 ├── ☁️ cloudcompare/agent-harness/       # CloudCompare CLI (88 tests)
 ├── 🔍 exa/agent-harness/               # Exa CLI (40 tests)
-└── ⛅ cloudanalyzer/agent-harness/      # CloudAnalyzer CLI (14 tests)
-└── 🔩 3MF/agent-harness/               # 3MF Mesh Editor CLI (50+ tests)
+├── ⛅ cloudanalyzer/agent-harness/      # CloudAnalyzer CLI (14 tests)
+├── 🔩 3MF/agent-harness/               # 3MF Mesh Editor CLI (50+ tests)
+└── ⚡ verilator/agent-harness/         # Verilator SystemVerilog & SoC DV CLI (14 tests)
 ```
 
 Each `agent-harness/` contains an installable Python package under `cli_anything.<software>/` with Click CLI, core modules, utils (including `repl_skin.py` and backend wrapper), and comprehensive tests.

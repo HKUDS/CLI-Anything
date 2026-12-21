@@ -1,0 +1,408 @@
+"""Pure-Python VCD waveform inspection engine for cli-anything-verilator (nWave-like headless queries)."""
+
+from __future__ import annotations
+
+import fnmatch
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+
+@dataclass
+class VcdSignal:
+    id_code: str
+    name: str
+    full_path: str
+    width: int
+    var_type: str
+    msb: int | None = None
+    lsb: int | None = None
+
+
+@dataclass
+class VcdWaveform:
+    timescale: str = "1ns"
+    signals_by_path: dict[str, VcdSignal] = field(default_factory=dict)
+    id_to_paths: dict[str, list[str]] = field(default_factory=dict)
+    # id_code -> list of (timestamp, raw_bit_string)
+    changes: dict[str, list[tuple[int, str]]] = field(default_factory=dict)
+    timestamps: list[int] = field(default_factory=list)
+    start_time: int = 0
+    end_time: int = 0
+
+
+_VAR_RE = re.compile(
+    r"^\$var\s+(?P<type>\S+)\s+(?P<width>\d+)\s+(?P<id>\S+)\s+(?P<name>\S+)"
+    r"(?:\s+\[(?P<msb>\d+)(?::(?P<lsb>\d+))?\])?\s+\$end$"
+)
+_RANGE_SUFFIX_RE = re.compile(r"^(?P<base>[^\[]+)\[(?P<msb>\d+)(?::(?P<lsb>\d+))?\]$")
+
+
+def parse_vcd(vcd_path: str) -> VcdWaveform:
+    """Parse a standard IEEE 1364 / Verilator VCD file into an in-memory queryable structure."""
+    p = Path(vcd_path).expanduser().resolve()
+    if not p.is_file():
+        raise FileNotFoundError(f"VCD file not found: {p}")
+
+    wf = VcdWaveform()
+    scope_stack: list[str] = []
+    in_header = True
+    current_time = 0
+
+    raw_text = p.read_text(encoding="utf-8", errors="replace")
+    lines = raw_text.splitlines()
+    i = 0
+    n = len(lines)
+
+    while i < n:
+        line = lines[i].strip()
+        i += 1
+        if not line:
+            continue
+
+        if in_header:
+            if line.startswith("$timescale"):
+                tokens = line.split()
+                if len(tokens) >= 2 and tokens[1] != "$end":
+                    wf.timescale = tokens[1]
+                elif i < n:
+                    wf.timescale = lines[i].strip().split()[0]
+                continue
+            if line.startswith("$scope"):
+                # $scope module top $end
+                parts = line.split()
+                if len(parts) >= 3:
+                    scope_stack.append(parts[2])
+                continue
+            if line.startswith("$upscope"):
+                if scope_stack:
+                    scope_stack.pop()
+                continue
+            if line.startswith("$var"):
+                m = _VAR_RE.match(line)
+                if m:
+                    var_type = m.group("type")
+                    width = int(m.group("width"))
+                    id_code = m.group("id")
+                    raw_name = m.group("name")
+                    msb = int(m.group("msb")) if m.group("msb") else None
+                    lsb = int(m.group("lsb")) if m.group("lsb") else None
+
+                    rm = _RANGE_SUFFIX_RE.match(raw_name)
+                    if rm:
+                        raw_name = rm.group("base")
+                        if msb is None:
+                            msb = int(rm.group("msb"))
+                        if lsb is None and rm.group("lsb"):
+                            lsb = int(rm.group("lsb"))
+
+                    full_path = ".".join(scope_stack + [raw_name]) if scope_stack else raw_name
+                    sig = VcdSignal(
+                        id_code=id_code,
+                        name=raw_name,
+                        full_path=full_path,
+                        width=width,
+                        var_type=var_type,
+                        msb=msb,
+                        lsb=lsb,
+                    )
+                    wf.signals_by_path[full_path] = sig
+                    wf.id_to_paths.setdefault(id_code, []).append(full_path)
+                    wf.changes.setdefault(id_code, [])
+                continue
+            if line.startswith("$enddefinitions"):
+                in_header = False
+                continue
+        else:
+            if line.startswith("#"):
+                try:
+                    current_time = int(line[1:].strip())
+                    if not wf.timestamps or wf.timestamps[-1] != current_time:
+                        wf.timestamps.append(current_time)
+                except ValueError:
+                    pass
+                continue
+            if line.startswith("$"):
+                # Ignore $dumpvars, $end, $comment lines in body
+                continue
+
+            # Value change: either scalar [01xXzZ]<id> or vector [bBrR]<val> <id>
+            first = line[0]
+            if first in "01xXzZ":
+                val = first.lower()
+                id_code = line[1:].strip()
+                if id_code in wf.changes:
+                    _record_change(wf.changes[id_code], current_time, val)
+            elif first in "bBrR":
+                parts = line.split()
+                if len(parts) >= 2:
+                    val = parts[0][1:].lower()
+                    id_code = parts[1]
+                    if id_code in wf.changes:
+                        _record_change(wf.changes[id_code], current_time, val)
+
+    if wf.timestamps:
+        wf.start_time = wf.timestamps[0]
+        wf.end_time = wf.timestamps[-1]
+    return wf
+
+
+def _record_change(change_list: list[tuple[int, str]], timestamp: int, val: str) -> None:
+    if change_list and change_list[-1][0] == timestamp:
+        change_list[-1] = (timestamp, val)
+    else:
+        change_list.append((timestamp, val))
+
+
+def format_bits(raw_bits: str, width: int, radix: str = "hex") -> str:
+    """Format a VCD raw bit string into hex, bin, dec, or raw."""
+    if not raw_bits:
+        return "x"
+    norm = raw_bits.lower()
+    if any(c in norm for c in ("x", "z")):
+        # Pad with leading x/z or 0 according to IEEE 1364 rules
+        pad_char = norm[0] if norm[0] in ("x", "z") else "0"
+        padded = norm.rjust(width, pad_char)
+        return f"0b{padded}" if radix != "raw" else padded
+
+    try:
+        int_val = int(norm, 2)
+    except ValueError:
+        return raw_bits
+
+    if radix == "dec":
+        return str(int_val)
+    if radix == "bin":
+        return f"0b{int_val:0{width}b}"
+    if radix == "raw":
+        return f"{int_val:0{width}b}"
+    # Default hex
+    hex_digits = max(1, (width + 3) // 4)
+    return f"0x{int_val:0{hex_digits}x}"
+
+
+def _value_at(changes: list[tuple[int, str]], timestamp: int) -> str:
+    """Binary search the value of a signal at or before `timestamp`."""
+    if not changes:
+        return "x"
+    lo, hi = 0, len(changes) - 1
+    best = "x"
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        t, v = changes[mid]
+        if t <= timestamp:
+            best = v
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return best
+
+
+def resolve_signal(wf: VcdWaveform, query: str) -> VcdSignal:
+    """Resolve a signal by exact path or unique suffix match."""
+    if query in wf.signals_by_path:
+        return wf.signals_by_path[query]
+    suffix_matches = [
+        sig for path, sig in wf.signals_by_path.items()
+        if path.endswith("." + query) or sig.name == query
+    ]
+    if len(suffix_matches) == 1:
+        return suffix_matches[0]
+    if len(suffix_matches) > 1:
+        names = [s.full_path for s in suffix_matches[:8]]
+        raise ValueError(f"Ambiguous signal '{query}'. Matches: {names}")
+    raise KeyError(f"Signal '{query}' not found in VCD.")
+
+
+def list_hierarchy(
+    vcd_path: str,
+    scope_prefix: str | None = None,
+    pattern: str = "*",
+) -> dict[str, Any]:
+    """List scopes and signals matching pattern inside a VCD file."""
+    wf = parse_vcd(vcd_path)
+    signals: list[dict[str, Any]] = []
+    scopes: set[str] = set()
+
+    for path, sig in sorted(wf.signals_by_path.items()):
+        if scope_prefix and not path.startswith(scope_prefix):
+            continue
+        if not fnmatch.fnmatch(path, pattern) and not fnmatch.fnmatch(sig.name, pattern):
+            continue
+        if "." in path:
+            scopes.add(path.rsplit(".", 1)[0])
+        signals.append({
+            "path": sig.full_path,
+            "name": sig.name,
+            "width": sig.width,
+            "type": sig.var_type,
+            "range": f"[{sig.msb}:{sig.lsb}]" if sig.msb is not None and sig.lsb is not None else (
+                f"[{sig.msb}]" if sig.msb is not None else ""
+            ),
+        })
+
+    return {
+        "vcd_file": str(Path(vcd_path).resolve()),
+        "timescale": wf.timescale,
+        "start_time": wf.start_time,
+        "end_time": wf.end_time,
+        "scopes": sorted(scopes),
+        "signal_count": len(signals),
+        "signals": signals,
+    }
+
+
+def query_slice(
+    vcd_path: str,
+    signal_names: list[str],
+    start_time: int | None = None,
+    end_time: int | None = None,
+    radix: str = "hex",
+) -> dict[str, Any]:
+    """Extract signal values and transitions within [start_time, end_time]."""
+    wf = parse_vcd(vcd_path)
+    t_start = wf.start_time if start_time is None else start_time
+    t_end = wf.end_time if end_time is None else end_time
+
+    resolved = [resolve_signal(wf, name) for name in signal_names]
+
+    # Collect all timestamps where any requested signal changes inside [t_start, t_end]
+    event_times: set[int] = {t_start}
+    for sig in resolved:
+        for t, _ in wf.changes.get(sig.id_code, []):
+            if t_start <= t <= t_end:
+                event_times.add(t)
+
+    sorted_times = sorted(event_times)
+    samples: list[dict[str, Any]] = []
+    for t in sorted_times:
+        row_vals: dict[str, str] = {}
+        for sig in resolved:
+            raw = _value_at(wf.changes.get(sig.id_code, []), t)
+            row_vals[sig.full_path] = format_bits(raw, sig.width, radix=radix)
+        samples.append({
+            "time": t,
+            "values": row_vals,
+        })
+
+    return {
+        "vcd_file": str(Path(vcd_path).resolve()),
+        "timescale": wf.timescale,
+        "window": {"start": t_start, "end": t_end},
+        "signals": [s.full_path for s in resolved],
+        "sample_count": len(samples),
+        "samples": samples,
+    }
+
+
+def find_condition(
+    vcd_path: str,
+    conditions: list[str],
+    start_time: int | None = None,
+    end_time: int | None = None,
+    max_matches: int = 50,
+) -> dict[str, Any]:
+    """Search timestamps where all signal==value conditions hold (e.g. 'top.valid==1', 'top.state==0x3')."""
+    wf = parse_vcd(vcd_path)
+    t_start = wf.start_time if start_time is None else start_time
+    t_end = wf.end_time if end_time is None else end_time
+
+    parsed_conds: list[tuple[VcdSignal, str, int | str]] = []
+    for cond in conditions:
+        if "!=" in cond:
+            lhs, rhs = cond.split("!=", 1)
+            op = "!="
+        elif "==" in cond:
+            lhs, rhs = cond.split("==", 1)
+            op = "=="
+        elif "=" in cond:
+            lhs, rhs = cond.split("=", 1)
+            op = "=="
+        else:
+            raise ValueError(f"Invalid condition '{cond}'. Expected 'signal==value' or 'signal!=value'.")
+
+        sig = resolve_signal(wf, lhs.strip())
+        rhs_clean = rhs.strip().lower()
+        if rhs_clean in ("x", "z", "'bx", "'bz"):
+            target: int | str = rhs_clean[-1]
+        else:
+            # Handle Verilog literals like 4'h3, 1'b1, 0x10, or decimal
+            if "'h" in rhs_clean:
+                target = int(rhs_clean.split("'h", 1)[1].replace("_", ""), 16)
+            elif "'b" in rhs_clean:
+                target = int(rhs_clean.split("'b", 1)[1].replace("_", ""), 2)
+            elif "'d" in rhs_clean:
+                target = int(rhs_clean.split("'d", 1)[1].replace("_", ""), 10)
+            else:
+                target = int(rhs_clean.replace("_", ""), 0)
+        parsed_conds.append((sig, op, target))
+
+    matches: list[dict[str, Any]] = []
+    for t in wf.timestamps:
+        if t < t_start or t > t_end:
+            continue
+        all_ok = True
+        snapshot: dict[str, str] = {}
+        for sig, op, target in parsed_conds:
+            raw = _value_at(wf.changes.get(sig.id_code, []), t)
+            snapshot[sig.full_path] = format_bits(raw, sig.width, radix="hex")
+            if isinstance(target, str):
+                is_match = target in raw.lower()
+            else:
+                if any(c in raw.lower() for c in ("x", "z")):
+                    is_match = False
+                else:
+                    try:
+                        int_val = int(raw, 2)
+                        is_match = int_val == target
+                    except ValueError:
+                        is_match = False
+            if op == "!=":
+                is_match = not is_match
+            if not is_match:
+                all_ok = False
+                break
+        if all_ok:
+            matches.append({"time": t, "values": snapshot})
+            if len(matches) >= max_matches:
+                break
+
+    return {
+        "vcd_file": str(Path(vcd_path).resolve()),
+        "timescale": wf.timescale,
+        "conditions": conditions,
+        "match_count": len(matches),
+        "matches": matches,
+    }
+
+
+def check_x_states(
+    vcd_path: str,
+    timestamp: int | None = None,
+    scope_prefix: str | None = None,
+) -> dict[str, Any]:
+    """Scan all signals (or under scope_prefix) for X/Z unknown states at a given timestamp."""
+    wf = parse_vcd(vcd_path)
+    target_time = wf.end_time if timestamp is None else timestamp
+    x_signals: list[dict[str, Any]] = []
+
+    for path, sig in sorted(wf.signals_by_path.items()):
+        if scope_prefix and not path.startswith(scope_prefix):
+            continue
+        raw = _value_at(wf.changes.get(sig.id_code, []), target_time)
+        if any(c in raw.lower() for c in ("x", "z")):
+            x_signals.append({
+                "path": sig.full_path,
+                "width": sig.width,
+                "raw_value": raw,
+                "formatted": format_bits(raw, sig.width, radix="bin"),
+            })
+
+    return {
+        "vcd_file": str(Path(vcd_path).resolve()),
+        "timestamp": target_time,
+        "timescale": wf.timescale,
+        "x_signal_count": len(x_signals),
+        "x_signals": x_signals,
+    }

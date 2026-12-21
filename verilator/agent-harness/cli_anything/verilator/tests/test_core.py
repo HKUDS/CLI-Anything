@@ -1,0 +1,280 @@
+"""Unit tests for cli-anything-verilator core modules (synthetic data, no external binary required)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from cli_anything.verilator.core import coverage as cov_mod
+from cli_anything.verilator.core import gtkw as gtkw_mod
+from cli_anything.verilator.core import project as proj_mod
+from cli_anything.verilator.core import sim as sim_mod
+from cli_anything.verilator.core import wave as wave_mod
+from cli_anything.verilator.core.session import Session
+
+
+SAMPLE_VCD = """\
+$date
+   Mon Dec 21 00:00:00 2026
+$end
+$version
+   Verilator 5.055
+$end
+$timescale 1ns $end
+$scope module TOP $end
+$scope module tb_top $end
+$var wire 1 ! clk $end
+$var wire 1 " rst_n $end
+$var wire 1 # awvalid $end
+$var wire 1 $ awready $end
+$var wire 8 % wdata [7:0] $end
+$var wire 4 & state [3:0] $end
+$upscope $end
+$upscope $end
+$enddefinitions $end
+#0
+0!
+0"
+0#
+0$
+b00000000 %
+bx &
+#5
+1!
+#10
+0!
+1"
+b0001 &
+#15
+1!
+1#
+b10100101 %
+#20
+0!
+1$
+b0010 &
+#25
+1!
+0#
+0$
+b0011 &
+"""
+
+
+SAMPLE_COV_DAT = (
+    "# SystemC::Coverage-3\n"
+    "C '\x01f\x02rtl/axi_fifo.sv\x01l\x0225\x01n\x029\x01type\x02line\x01page\x02v_line/axi_fifo\x01h\x02top.dut' 12\n"
+    "C '\x01f\x02rtl/axi_fifo.sv\x01l\x0232\x01n\x029\x01type\x02line\x01page\x02v_line/axi_fifo\x01h\x02top.dut' 0\n"
+    "C '\x01f\x02rtl/axi_fifo.sv\x01l\x0214\x01n\x025\x01type\x02toggle\x01page\x02v_toggle/axi_fifo\x01h\x02top.dut.full' 4\n"
+    "C '\x01f\x02rtl/axi_fifo.sv\x01l\x0215\x01n\x025\x01type\x02toggle\x01page\x02v_toggle/axi_fifo\x01h\x02top.dut.overflow' 0\n"
+)
+
+
+class TestSessionAndProject:
+    def test_create_save_open_project(self, tmp_path: Path):
+        sess = Session()
+        proj_file = tmp_path / "soc.json"
+        info = proj_mod.create_project(
+            sess,
+            name="axi_subsys",
+            top_module="axi_top",
+            work_dir=str(tmp_path / "obj_dir"),
+            trace_format="vcd",
+            output_path=str(proj_file),
+        )
+        assert info["name"] == "axi_subsys"
+        assert info["top_module"] == "axi_top"
+        assert proj_file.is_file()
+
+        sess2 = Session()
+        loaded = sess2.open_project(str(proj_file))
+        assert loaded["name"] == "axi_subsys"
+        assert loaded["top_module"] == "axi_top"
+
+    def test_sources_defines_params_and_undo_redo(self, tmp_path: Path):
+        sess = Session()
+        proj_mod.create_project(sess, name="undo_test", top_module="top")
+
+        rtl_a = tmp_path / "a.sv"
+        rtl_b = tmp_path / "b.sv"
+        rtl_a.write_text("module a; endmodule\n")
+        rtl_b.write_text("module b; endmodule\n")
+
+        proj_mod.add_sources(sess, [str(rtl_a), str(rtl_b)])
+        assert len(sess.state["sources"]) == 2
+
+        proj_mod.set_define(sess, "SYNTHESIS", "0")
+        proj_mod.set_parameter(sess, "DATA_W", "64")
+        assert sess.state["defines"]["SYNTHESIS"] == "0"
+        assert sess.state["parameters"]["DATA_W"] == "64"
+
+        # Undo parameter
+        u1 = sess.undo()
+        assert u1["undone"] is True
+        assert "DATA_W" not in sess.state["parameters"]
+
+        # Undo define
+        u2 = sess.undo()
+        assert u2["undone"] is True
+        assert "SYNTHESIS" not in sess.state["defines"]
+
+        # Redo define
+        r1 = sess.redo()
+        assert r1["redone"] is True
+        assert sess.state["defines"]["SYNTHESIS"] == "0"
+
+        # Remove source
+        proj_mod.remove_source(sess, "a.sv")
+        assert len(sess.state["sources"]) == 1
+
+    def test_generate_filelist(self, tmp_path: Path):
+        sess = Session()
+        proj_mod.create_project(sess, name="flist_test", top_module="top")
+        proj_mod.add_include_dirs(sess, [str(tmp_path / "inc")])
+        proj_mod.set_define(sess, "ASSERT_ON", "1")
+        proj_mod.add_sources(sess, [str(tmp_path / "top.sv")])
+
+        flist_path = tmp_path / "sim.f"
+        res = proj_mod.generate_filelist(sess, output_path=str(flist_path))
+        assert flist_path.is_file()
+        assert "+incdir+" in res["filelist"]
+        assert "+define+ASSERT_ON=1" in res["filelist"]
+        assert "top.sv" in res["filelist"]
+
+    def test_waiver_rule_management(self, tmp_path: Path):
+        sess = Session()
+        proj_mod.create_project(sess, name="waive_test", top_module="top")
+        vlt_file = tmp_path / "soc_waiver.vlt"
+
+        res = proj_mod.append_waiver_rule(
+            sess,
+            waiver_path=str(vlt_file),
+            rule="UNUSEDSIGNAL",
+            file_glob="*axi_fifo.sv",
+            lines="10-25",
+            match="*unused*",
+            attach=True,
+        )
+        assert vlt_file.is_file()
+        assert res["attached"] is True
+        text = vlt_file.read_text()
+        assert "`verilator_config" in text
+        assert 'lint_off -rule UNUSEDSIGNAL -file "*axi_fifo.sv" -lines 10-25 -match "*unused*"' in text
+        assert str(vlt_file) in sess.state["waivers"]
+
+
+class TestDiagnosticsParser:
+    def test_parse_verilator_warnings_and_errors(self):
+        sample_log = (
+            "%Warning-WIDTH: rtl/alu.sv:42:15: Operator ADD expects 32 bits on the RHS, but RHS's VARREF 'imm' generates 16 bits.\n"
+            "%Error: rtl/alu.sv:88:5: syntax error, unexpected endmodule\n"
+            "%Error: Exiting due to 1 error(s)\n"
+        )
+        diags = sim_mod.parse_verilator_diagnostics(sample_log)
+        assert len(diags) == 3
+        assert diags[0]["severity"] == "warning"
+        assert diags[0]["code"] == "WIDTH"
+        assert diags[0]["file"] == "rtl/alu.sv"
+        assert diags[0]["line"] == 42
+        assert diags[0]["column"] == 15
+        assert diags[1]["severity"] == "error"
+        assert diags[1]["line"] == 88
+
+
+class TestWaveformEngine:
+    def test_vcd_hierarchy(self, tmp_path: Path):
+        vcd = tmp_path / "sample.vcd"
+        vcd.write_text(SAMPLE_VCD)
+
+        hier = wave_mod.list_hierarchy(str(vcd), pattern="*aw*")
+        assert hier["timescale"] == "1ns"
+        assert hier["start_time"] == 0
+        assert hier["end_time"] == 25
+        assert hier["signal_count"] == 2
+        names = [s["name"] for s in hier["signals"]]
+        assert "awvalid" in names
+        assert "awready" in names
+
+    def test_vcd_slice_and_radix(self, tmp_path: Path):
+        vcd = tmp_path / "sample.vcd"
+        vcd.write_text(SAMPLE_VCD)
+
+        res = wave_mod.query_slice(
+            str(vcd),
+            ["awvalid", "awready", "wdata", "state"],
+            start_time=10,
+            end_time=25,
+            radix="hex",
+        )
+        assert res["sample_count"] == 4  # t=10, 15, 20, 25
+        at_20 = next(s for s in res["samples"] if s["time"] == 20)
+        assert at_20["values"]["TOP.tb_top.awvalid"] == "0x1"
+        assert at_20["values"]["TOP.tb_top.awready"] == "0x1"
+        assert at_20["values"]["TOP.tb_top.wdata"] == "0xa5"
+        assert at_20["values"]["TOP.tb_top.state"] == "0x2"
+
+    def test_vcd_find_condition(self, tmp_path: Path):
+        vcd = tmp_path / "sample.vcd"
+        vcd.write_text(SAMPLE_VCD)
+
+        # Find exact AXI handshake timestamp where awvalid==1 AND awready==1
+        matches = wave_mod.find_condition(
+            str(vcd),
+            ["awvalid==1", "awready==1"],
+        )
+        assert matches["match_count"] == 1
+        assert matches["matches"][0]["time"] == 20
+
+    def test_vcd_check_x(self, tmp_path: Path):
+        vcd = tmp_path / "sample.vcd"
+        vcd.write_text(SAMPLE_VCD)
+
+        # At t=0, state[3:0] is 4'bx
+        x_at_0 = wave_mod.check_x_states(str(vcd), timestamp=0)
+        assert x_at_0["x_signal_count"] == 1
+        assert x_at_0["x_signals"][0]["path"] == "TOP.tb_top.state"
+
+        # At t=20, no X states remain
+        x_at_20 = wave_mod.check_x_states(str(vcd), timestamp=20)
+        assert x_at_20["x_signal_count"] == 0
+
+
+class TestCoverageAndGtkw:
+    def test_parse_and_summarize_coverage(self, tmp_path: Path):
+        dat = tmp_path / "coverage.dat"
+        dat.write_text(SAMPLE_COV_DAT)
+
+        summary = cov_mod.summarize_coverage(str(dat))
+        assert summary["total_points"] == 4
+        assert summary["hit_points"] == 2
+        assert summary["missed_points"] == 2
+        assert summary["coverage_pct"] == 50.0
+        assert len(summary["holes"]) == 2
+        hole_lines = [h["line"] for h in summary["holes"]]
+        assert 32 in hole_lines
+        assert 15 in hole_lines
+
+    def test_gtkw_generation(self, tmp_path: Path):
+        sess = Session()
+        proj_mod.create_project(sess, name="gtkw_demo", top_module="tb_top")
+        gtkw_mod.add_signal_group(
+            sess,
+            "AXI_Write_Address",
+            ["TOP.tb_top.clk", "TOP.tb_top.awvalid", "TOP.tb_top.awready"],
+            radix="hex",
+            color="green",
+        )
+        gtkw_mod.add_marker(sess, "Handshake_Cycle", 20, slot="A")
+        gtkw_mod.set_time_window(sess, timestart=5, zoom=-2.5)
+
+        out_gtkw = tmp_path / "debug.gtkw"
+        res = gtkw_mod.export_gtkw_file(sess, str(out_gtkw), dumpfile=str(tmp_path / "sim.vcd"))
+        assert out_gtkw.is_file()
+        assert res["group_count"] == 1
+        assert res["signal_count"] == 3
+        assert res["marker_count"] == 1
+        text = out_gtkw.read_text()
+        assert "[markername] AHandshake_Cycle" in text
+        assert "-AXI_Write_Address" in text
+        assert "TOP.tb_top.awvalid" in text

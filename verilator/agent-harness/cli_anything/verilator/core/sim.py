@@ -1,0 +1,466 @@
+"""Verilator lint, compilation, and simulation execution engine."""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import time
+from pathlib import Path
+from typing import Any
+
+from .session import Session
+
+# Verilator warning/error line pattern:
+# %Warning-WIDTH: /path/to/file.sv:14:21: Operator ASSIGN expects 8 bits...
+# %Error: /path/to/file.sv:22:5: syntax error...
+_DIAG_RE = re.compile(
+    r"^%(?P<severity>Error|Warning)(?:-(?P<code>[A-Z0-9_]+))?:\s*"
+    r"(?:(?P<file>[^:\n]+):(?P<line>\d+):(?:(?P<col>\d+):)?\s*)?"
+    r"(?P<message>.+)$"
+)
+
+# UVM / SystemVerilog assertion / $error / $fatal log patterns
+_SIM_FAIL_RE = re.compile(
+    r"(?:UVM_ERROR|UVM_FATAL|%Error|\$error|\$fatal|ASSERTION FAILED|ERROR:)",
+    re.IGNORECASE,
+)
+_TIME_RE = re.compile(r"(?:\[\s*(\d+)\s*\]|@\s*(\d+)\s*(?:ns|ps|fs|us)?|time[=:\s]+(\d+))", re.IGNORECASE)
+
+
+def find_verilator() -> str:
+    exe = shutil.which("verilator")
+    if not exe:
+        raise RuntimeError("Verilator executable not found in PATH. Install Verilator first.")
+    return exe
+
+
+def find_verilator_coverage() -> str:
+    exe = shutil.which("verilator_coverage")
+    if not exe:
+        raise RuntimeError("verilator_coverage executable not found in PATH.")
+    return exe
+
+
+def get_verilator_version() -> dict[str, str]:
+    exe = find_verilator()
+    proc = subprocess.run([exe, "--version"], capture_output=True, text=True, check=True)
+    raw = proc.stdout.strip()
+    parts = raw.split()
+    return {
+        "executable": exe,
+        "raw": raw,
+        "version": parts[1] if len(parts) > 1 else raw,
+        "date": parts[2] if len(parts) > 2 else "",
+        "rev": parts[-1] if len(parts) > 3 else "",
+    }
+
+
+def parse_verilator_diagnostics(stderr_or_stdout: str) -> list[dict[str, Any]]:
+    """Parse Verilator %Warning / %Error output into structured diagnostic records."""
+    diagnostics: list[dict[str, Any]] = []
+    for line in stderr_or_stdout.splitlines():
+        m = _DIAG_RE.match(line.strip())
+        if m:
+            diagnostics.append({
+                "severity": m.group("severity").lower(),
+                "code": m.group("code") or ("ERROR" if m.group("severity") == "Error" else "WARNING"),
+                "file": m.group("file"),
+                "line": int(m.group("line")) if m.group("line") else None,
+                "column": int(m.group("col")) if m.group("col") else None,
+                "message": m.group("message").strip(),
+            })
+    return diagnostics
+
+
+def _build_common_args(state: dict[str, Any]) -> list[str]:
+    args: list[str] = []
+    for inc in state.get("include_dirs", []):
+        args.append(f"+incdir+{inc}")
+    for k, v in state.get("defines", {}).items():
+        if v is None or v == "":
+            args.append(f"+define+{k}")
+        else:
+            args.append(f"+define+{k}={v}")
+    for k, v in state.get("parameters", {}).items():
+        args.append(f"-G{k}={v}")
+    for wv in state.get("waivers", []):
+        args.append(wv)
+    for src in state.get("sources", []):
+        args.append(src)
+    return args
+
+
+def generate_lint_waiver(
+    session: Session,
+    output_vlt: str,
+    activate_suggestions: bool = True,
+    attach: bool = False,
+) -> dict[str, Any]:
+    """Run `verilator --lint-only -Wall --waiver-output <output_vlt>` and optionally uncomment rules."""
+    state = session.require_open()
+    if not state.get("sources"):
+        raise ValueError("Project has no RTL source files.")
+
+    exe = find_verilator()
+    out_p = Path(output_vlt).expanduser().resolve()
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    work_dir = Path(state.get("work_dir", "obj_dir")).expanduser().resolve()
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    cmd = [
+        exe,
+        "--lint-only",
+        "--sv",
+        "--timing",
+        "-Wall",
+        "-Wno-fatal",
+        "--waiver-output",
+        str(out_p),
+        "--Mdir",
+        str(work_dir),
+    ]
+    if state.get("top_module"):
+        cmd.extend(["--top-module", state["top_module"]])
+    cmd.extend(_build_common_args(state))
+
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    rule_count = 0
+    rules: list[str] = []
+    if out_p.is_file():
+        raw_lines = out_p.read_text(encoding="utf-8").splitlines()
+        processed: list[str] = []
+        for ln in raw_lines:
+            stripped = ln.strip()
+            if stripped.startswith("// lint_off"):
+                rule_line = stripped[3:].strip()
+                rules.append(rule_line)
+                rule_count += 1
+                processed.append(rule_line if activate_suggestions else ln)
+            elif stripped.startswith("lint_off"):
+                rules.append(stripped)
+                rule_count += 1
+                processed.append(ln)
+            else:
+                processed.append(ln)
+        if activate_suggestions:
+            out_p.write_text("\n".join(processed) + "\n", encoding="utf-8")
+
+    if attach and out_p.is_file():
+        session.snapshot(f"attach_waiver({out_p.name})")
+        waivers = state.setdefault("waivers", [])
+        if str(out_p) not in waivers:
+            waivers.append(str(out_p))
+
+    return {
+        "waiver_file": str(out_p) if out_p.is_file() else None,
+        "rule_count": rule_count,
+        "rules": rules,
+        "activated": activate_suggestions,
+        "attached": attach,
+        "returncode": proc.returncode,
+    }
+
+
+def collect_design_stats(session: Session) -> dict[str, Any]:
+    """Run `verilator --lint-only --stats --stats-vars` and parse hardware & AST complexity metrics."""
+    state = session.require_open()
+    if not state.get("sources"):
+        raise ValueError("Project has no RTL source files.")
+
+    exe = find_verilator()
+    work_dir = Path(state.get("work_dir", "obj_dir")).expanduser().resolve()
+    work_dir.mkdir(parents=True, exist_ok=True)
+    top = state.get("top_module") or "top"
+
+    cmd = [
+        exe,
+        "--lint-only",
+        "--stats",
+        "--stats-vars",
+        "--sv",
+        "--timing",
+        "-Wno-fatal",
+        "--Mdir",
+        str(work_dir),
+        "--top-module",
+        top,
+    ]
+    cmd.extend(_build_common_args(state))
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+
+    stats_file = work_dir / f"V{top}__stats.txt"
+    if not stats_file.is_file():
+        candidates = sorted(work_dir.glob("*__stats.txt"))
+        if candidates:
+            stats_file = candidates[0]
+        else:
+            raise RuntimeError(f"Verilator stats file was not generated in {work_dir}: {proc.stderr.strip()}")
+
+    text = stats_file.read_text(encoding="utf-8", errors="replace")
+    node_counts: dict[str, int] = {}
+    vars_by_width: dict[int, int] = {}
+    global_metrics: dict[str, int | float] = {}
+    total_elapsed_sec = 0.0
+    peak_memory_mb = 0.0
+
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("Node count,"):
+            # Example: Node count, ALWAYS    1    1
+            after = s[len("Node count,"):].strip()
+            parts = after.split()
+            if len(parts) >= 2:
+                node_type = parts[0]
+                nums = [int(x) for x in parts[1:] if x.isdigit()]
+                if nums:
+                    node_counts[node_type] = nums[0]
+        elif s.startswith("Vars, width"):
+            # Example: Vars, width     8 wr_data    1    1    1
+            after = s[len("Vars, width"):].strip()
+            parts = after.split()
+            if len(parts) >= 3 and parts[0].isdigit():
+                w = int(parts[0])
+                var_name = parts[1]
+                if not var_name.startswith("__V"):
+                    vars_by_width[w] = vars_by_width.get(w, 0) + 1
+        elif s.startswith("Stage, Elapsed time (sec), TOTAL"):
+            parts = s.split()
+            try:
+                total_elapsed_sec = float(parts[-1])
+            except ValueError:
+                pass
+        elif s.startswith("Stage, Memory peak (MB),"):
+            parts = s.split()
+            try:
+                peak_memory_mb = max(peak_memory_mb, float(parts[-1]))
+            except ValueError:
+                pass
+        elif s.startswith("Input, Verilog"):
+            parts = s.rsplit(None, 1)
+            if len(parts) == 2 and parts[1].isdigit():
+                global_metrics[parts[0].strip()] = int(parts[1])
+
+    total_user_bits = sum(w * cnt for w, cnt in vars_by_width.items())
+    return {
+        "stats_file": str(stats_file),
+        "top_module": top,
+        "total_user_signals": sum(vars_by_width.values()),
+        "total_user_signal_bits": total_user_bits,
+        "signals_by_width": {str(k): v for k, v in sorted(vars_by_width.items())},
+        "node_counts": node_counts,
+        "global_metrics": global_metrics,
+        "verilate_elapsed_sec": total_elapsed_sec,
+        "peak_memory_mb": round(peak_memory_mb, 3),
+    }
+
+
+def run_lint(
+    session: Session,
+    wall: bool = True,
+    extra_flags: list[str] | None = None,
+) -> dict[str, Any]:
+    """Run verilator --lint-only and return structured diagnostics."""
+    state = session.require_open()
+    if not state.get("sources"):
+        raise ValueError("Project has no RTL/testbench source files. Use 'project add-source' first.")
+
+    exe = find_verilator()
+    cmd = [exe, "--lint-only", "--sv", "--timing", "-Wno-fatal"]
+    if wall:
+        cmd.append("-Wall")
+    if state.get("top_module"):
+        cmd.extend(["--top-module", state["top_module"]])
+    if extra_flags:
+        cmd.extend(extra_flags)
+    cmd.extend(_build_common_args(state))
+
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    diags = parse_verilator_diagnostics(combined)
+    errors = [d for d in diags if d["severity"] == "error"]
+    warnings = [d for d in diags if d["severity"] == "warning"]
+
+    return {
+        "passed": proc.returncode == 0 and len(errors) == 0,
+        "returncode": proc.returncode,
+        "error_count": len(errors),
+        "warning_count": len(warnings),
+        "diagnostics": diags,
+        "command": cmd,
+    }
+
+
+def build_simulation(
+    session: Session,
+    jobs: int = 4,
+    extra_flags: list[str] | None = None,
+    clean: bool = False,
+) -> dict[str, Any]:
+    """Compile SystemVerilog design/testbench into an executable binary via verilator --binary."""
+    state = session.require_open()
+    if not state.get("sources"):
+        raise ValueError("Project has no source files to build.")
+
+    exe = find_verilator()
+    work_dir = Path(state.get("work_dir", "obj_dir")).expanduser().resolve()
+    if clean and work_dir.exists():
+        shutil.rmtree(work_dir)
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    top = state["top_module"]
+    cmd = [
+        exe,
+        "--binary",
+        "--sv",
+        "-j",
+        str(jobs),
+        "--Mdir",
+        str(work_dir),
+        "--top-module",
+        top,
+    ]
+    cmd.extend(state.get("verilator_flags", ["--timing", "-Wall", "-Wno-fatal"]))
+
+    # Waveform trace flags
+    trace_cfg = state.get("trace", {})
+    if trace_cfg.get("enabled", True):
+        if trace_cfg.get("format") == "fst":
+            cmd.append("--trace-fst")
+        else:
+            cmd.append("--trace")
+        if trace_cfg.get("depth"):
+            cmd.extend(["--trace-depth", str(trace_cfg["depth"])])
+        cmd.append("--trace-structs")
+
+    # Coverage flags
+    cov_cfg = state.get("coverage", {})
+    if cov_cfg.get("enabled", False):
+        mode = cov_cfg.get("mode", "all")
+        if mode == "all":
+            cmd.append("--coverage")
+        elif mode == "line":
+            cmd.append("--coverage-line")
+        elif mode == "toggle":
+            cmd.append("--coverage-toggle")
+        elif mode == "user":
+            cmd.append("--coverage-user")
+
+    if extra_flags:
+        cmd.extend(extra_flags)
+    cmd.extend(_build_common_args(state))
+
+    t0 = time.monotonic()
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    elapsed = round(time.monotonic() - t0, 3)
+
+    combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    diags = parse_verilator_diagnostics(combined)
+    binary_path = work_dir / f"V{top}"
+
+    result = {
+        "success": proc.returncode == 0 and binary_path.is_file(),
+        "returncode": proc.returncode,
+        "binary": str(binary_path) if binary_path.is_file() else None,
+        "work_dir": str(work_dir),
+        "elapsed_sec": elapsed,
+        "diagnostics": diags,
+        "command": cmd,
+        "stderr": proc.stderr.strip() if proc.returncode != 0 else "",
+    }
+    session.snapshot(f"build({top})")
+    state["last_build"] = {
+        "success": result["success"],
+        "binary": result["binary"],
+        "elapsed_sec": elapsed,
+    }
+    return result
+
+
+def run_simulation(
+    session: Session,
+    plusargs: list[str] | None = None,
+    seed: int | None = None,
+    timeout_sec: int = 120,
+    cwd: str | None = None,
+) -> dict[str, Any]:
+    """Run the compiled Verilator simulation binary and extract pass/fail, assertions, and artifacts."""
+    state = session.require_open()
+    work_dir = Path(state.get("work_dir", "obj_dir")).expanduser().resolve()
+    top = state["top_module"]
+    binary_path = work_dir / f"V{top}"
+
+    if not binary_path.is_file():
+        raise FileNotFoundError(
+            f"Compiled simulation binary not found at {binary_path}. Run 'sim build' first."
+        )
+
+    cmd = [str(binary_path)]
+    if seed is not None:
+        cmd.append(f"+verilator+seed+{seed}")
+    if plusargs:
+        for arg in plusargs:
+            cmd.append(arg if arg.startswith("+") else f"+{arg}")
+
+    run_dir = Path(cwd).expanduser().resolve() if cwd else Path.cwd()
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    t0 = time.monotonic()
+    proc = subprocess.run(
+        cmd,
+        cwd=str(run_dir),
+        capture_output=True,
+        text=True,
+        timeout=timeout_sec,
+    )
+    elapsed = round(time.monotonic() - t0, 3)
+
+    combined_output = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+    lines = combined_output.splitlines()
+
+    failure_lines: list[dict[str, Any]] = []
+    for idx, line in enumerate(lines, start=1):
+        if _SIM_FAIL_RE.search(line):
+            tm = _TIME_RE.search(line)
+            sim_time = next((g for g in tm.groups() if g is not None), None) if tm else None
+            failure_lines.append({
+                "line_no": idx,
+                "sim_time": int(sim_time) if sim_time else None,
+                "text": line.strip(),
+            })
+
+    trace_file = run_dir / state.get("trace", {}).get("file", "sim.vcd")
+    if not trace_file.is_file():
+        alt_trace = Path(state.get("trace", {}).get("file", "sim.vcd")).expanduser().resolve()
+        if alt_trace.is_file():
+            trace_file = alt_trace
+
+    cov_file = run_dir / state.get("coverage", {}).get("dat_file", "coverage.dat")
+    if not cov_file.is_file():
+        alt_cov = Path(state.get("coverage", {}).get("dat_file", "coverage.dat")).expanduser().resolve()
+        if alt_cov.is_file():
+            cov_file = alt_cov
+
+    passed = proc.returncode == 0 and len(failure_lines) == 0
+    result = {
+        "passed": passed,
+        "returncode": proc.returncode,
+        "elapsed_sec": elapsed,
+        "failure_count": len(failure_lines),
+        "failures": failure_lines,
+        "trace_file": str(trace_file) if trace_file.is_file() else None,
+        "coverage_file": str(cov_file) if cov_file.is_file() else None,
+        "stdout_lines": lines,
+        "command": cmd,
+    }
+    session.snapshot(f"sim_run(passed={passed})")
+    state["last_sim"] = {
+        "passed": passed,
+        "returncode": proc.returncode,
+        "elapsed_sec": elapsed,
+        "failure_count": len(failure_lines),
+        "trace_file": result["trace_file"],
+        "coverage_file": result["coverage_file"],
+    }
+    return result

@@ -1,0 +1,496 @@
+"""Elaborated AST analyzer and Testbench generator powered by `verilator --json-only`."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+from .session import Session
+from .sim import _build_common_args, find_verilator
+
+
+def _parse_loc(loc_str: str, files_map: dict[str, dict[str, str]]) -> dict[str, Any]:
+    """Decode Verilator AST location string like 'e,22:36,22:38' using .tree.meta.json files table."""
+    if not loc_str or "," not in loc_str:
+        return {"file": None, "line": None, "column": None}
+    parts = loc_str.split(",")
+    file_id = parts[0]
+    start_pos = parts[1] if len(parts) > 1 else "0:0"
+    line_s, col_s = (start_pos.split(":") + ["0"])[:2]
+    finfo = files_map.get(file_id, {})
+    return {
+        "file": finfo.get("realpath") or finfo.get("filename") or file_id,
+        "line": int(line_s) if line_s.isdigit() else None,
+        "column": int(col_s) if col_s.isdigit() else None,
+    }
+
+
+def _build_type_map(tree: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Build a lookup map from dtype address '(O)' to resolved width, range, and keyword."""
+    type_map: dict[str, dict[str, Any]] = {}
+    for misc in tree.get("miscsp", []):
+        if misc.get("type") == "TYPETABLE":
+            for t in misc.get("typesp", []):
+                addr = t.get("addr")
+                if not addr:
+                    continue
+                rng = t.get("range", "")
+                width = 1
+                if ":" in rng:
+                    msb_s, lsb_s = rng.split(":", 1)
+                    try:
+                        width = abs(int(msb_s) - int(lsb_s)) + 1
+                    except ValueError:
+                        width = 1
+                elif t.get("keyword") in ("int", "integer"):
+                    width = 32
+                type_map[addr] = {
+                    "type_kind": t.get("type"),
+                    "name": t.get("name") or t.get("keyword") or "logic",
+                    "range": f"[{rng}]" if rng else "",
+                    "width": width,
+                    "signed": bool(t.get("signed", False)),
+                }
+    return type_map
+
+
+def generate_ast_json(session: Session) -> tuple[dict[str, Any], dict[str, Any], Path]:
+    """Invoke `verilator --json-only` for the current project and return (tree_dict, meta_dict, tree_path)."""
+    state = session.require_open()
+    if not state.get("sources"):
+        raise ValueError("Project has no RTL source files. Use 'project add-source' first.")
+
+    exe = find_verilator()
+    work_dir = Path(state.get("work_dir", "obj_dir")).expanduser().resolve()
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    top = state.get("top_module") or "top"
+    tree_path = work_dir / f"V{top}.tree.json"
+    meta_path = work_dir / f"V{top}.tree.meta.json"
+
+    cmd = [
+        exe,
+        "--json-only",
+        "--sv",
+        "-Wno-fatal",
+        "--Mdir",
+        str(work_dir),
+        "--top-module",
+        top,
+    ]
+    for wv in state.get("waivers", []):
+        cmd.append(wv)
+    cmd.extend(_build_common_args(state))
+
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0 or not tree_path.is_file():
+        raise RuntimeError(
+            f"verilator --json-only failed (exit {proc.returncode}):\n{proc.stderr.strip()}"
+        )
+
+    tree = json.loads(tree_path.read_text(encoding="utf-8"))
+    meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {"files": {}}
+    return tree, meta, tree_path
+
+
+def _find_module_node(tree: dict[str, Any], module_name: str | None) -> dict[str, Any]:
+    modules = [
+        m for m in tree.get("modulesp", [])
+        if m.get("type") == "MODULE"
+    ]
+    if not modules:
+        raise ValueError("No MODULE nodes found in Verilator AST.")
+    if not module_name:
+        return modules[0]
+    for m in modules:
+        if m.get("name") == module_name or m.get("origName") == module_name or m.get("verilogName") == module_name:
+            return m
+    available = [m.get("origName") or m.get("name") for m in modules]
+    raise KeyError(f"Module '{module_name}' not found in AST. Available: {available}")
+
+
+def list_ast_modules(session: Session) -> dict[str, Any]:
+    """List all elaborated modules, instance cells, parameters, and hierarchy levels."""
+    tree, meta, tree_path = generate_ast_json(session)
+    files_map = meta.get("files", {})
+    modules_out: list[dict[str, Any]] = []
+
+    for m in tree.get("modulesp", []):
+        if m.get("type") != "MODULE":
+            continue
+        loc = _parse_loc(m.get("loc", ""), files_map)
+        cells: list[dict[str, str]] = []
+        params: list[dict[str, Any]] = []
+        port_count = 0
+        signal_count = 0
+
+        for stmt in m.get("stmtsp", []):
+            stype = stmt.get("type")
+            if stype == "CELL":
+                cells.append({
+                    "instance": stmt.get("origName") or stmt.get("name", ""),
+                    "module": stmt.get("modName", ""),
+                })
+            elif stype == "VAR":
+                if stmt.get("isParam") or stmt.get("varType") in ("GPARAM", "LPARAM"):
+                    val_nodes = stmt.get("valuep", [])
+                    const_val = val_nodes[0].get("name") if val_nodes else None
+                    params.append({
+                        "name": stmt.get("origName") or stmt.get("name"),
+                        "value": const_val,
+                    })
+                elif stmt.get("isPrimaryIO") or stmt.get("varType") == "PORT" or stmt.get("direction", "NONE") != "NONE":
+                    port_count += 1
+                else:
+                    signal_count += 1
+
+        modules_out.append({
+            "name": m.get("name"),
+            "orig_name": m.get("origName") or m.get("name"),
+            "level": m.get("level"),
+            "file": loc["file"],
+            "line": loc["line"],
+            "port_count": port_count,
+            "internal_signal_count": signal_count,
+            "parameters": params,
+            "instances": cells,
+        })
+
+    return {
+        "tree_json": str(tree_path),
+        "module_count": len(modules_out),
+        "modules": modules_out,
+    }
+
+
+def list_module_ports(session: Session, module_name: str | None = None) -> dict[str, Any]:
+    """Extract all ports and evaluated parameter widths for a target module."""
+    tree, meta, _ = generate_ast_json(session)
+    files_map = meta.get("files", {})
+    type_map = _build_type_map(tree)
+    mod = _find_module_node(tree, module_name)
+
+    ports: list[dict[str, Any]] = []
+    parameters: list[dict[str, Any]] = []
+    internal_signals: list[dict[str, Any]] = []
+
+    for stmt in mod.get("stmtsp", []):
+        if stmt.get("type") != "VAR":
+            continue
+        tinfo = type_map.get(stmt.get("dtypep", ""), {
+            "name": stmt.get("dtypeName", "logic"),
+            "range": "",
+            "width": 1,
+            "signed": False,
+        })
+        loc = _parse_loc(stmt.get("loc", ""), files_map)
+        var_name = stmt.get("origName") or stmt.get("name")
+        direction = stmt.get("direction", "NONE")
+
+        if stmt.get("isParam") or stmt.get("varType") in ("GPARAM", "LPARAM"):
+            val_nodes = stmt.get("valuep", [])
+            const_val = val_nodes[0].get("name") if val_nodes else None
+            parameters.append({
+                "name": var_name,
+                "dtype": tinfo["name"],
+                "width": tinfo["width"],
+                "value": const_val,
+                "line": loc["line"],
+            })
+        elif direction != "NONE" or stmt.get("varType") == "PORT":
+            ports.append({
+                "name": var_name,
+                "direction": direction,
+                "dtype": tinfo["name"],
+                "range": tinfo["range"],
+                "width": tinfo["width"],
+                "signed": tinfo["signed"],
+                "line": loc["line"],
+            })
+        else:
+            internal_signals.append({
+                "name": var_name,
+                "dtype": tinfo["name"],
+                "range": tinfo["range"],
+                "width": tinfo["width"],
+                "line": loc["line"],
+            })
+
+    return {
+        "module": mod.get("origName") or mod.get("name"),
+        "elaborated_name": mod.get("name"),
+        "parameters": parameters,
+        "port_count": len(ports),
+        "ports": ports,
+        "internal_signal_count": len(internal_signals),
+        "internal_signals": internal_signals,
+    }
+
+
+def _collect_varrefs(node: Any, access_filter: str | None = None) -> list[dict[str, Any]]:
+    """Recursively collect VARREF nodes inside an AST subtree."""
+    found: list[dict[str, Any]] = []
+    if isinstance(node, dict):
+        if node.get("type") == "VARREF":
+            acc = node.get("access", "RD")
+            if access_filter is None or acc == access_filter:
+                found.append(node)
+        for v in node.values():
+            if isinstance(v, (dict, list)):
+                found.extend(_collect_varrefs(v, access_filter=access_filter))
+    elif isinstance(node, list):
+        for item in node:
+            found.extend(_collect_varrefs(item, access_filter=access_filter))
+    return found
+
+
+def trace_signal_drivers_and_loads(
+    session: Session,
+    signal_name: str,
+    module_name: str | None = None,
+) -> dict[str, Any]:
+    """Trace all AST driver statements (WR) and load references (RD) for a signal (nTrace active driver/load equivalent)."""
+    tree, meta, _ = generate_ast_json(session)
+    files_map = meta.get("files", {})
+    type_map = _build_type_map(tree)
+
+    target_modules = (
+        [_find_module_node(tree, module_name)]
+        if module_name
+        else [m for m in tree.get("modulesp", []) if m.get("type") == "MODULE"]
+    )
+
+    drivers: list[dict[str, Any]] = []
+    loads: list[dict[str, Any]] = []
+    signal_meta: dict[str, Any] | None = None
+
+    def _walk_stmts(
+        stmts: list[dict[str, Any]],
+        mod_label: str,
+        proc_kind: str,
+        cond_stack: list[str],
+    ) -> None:
+        for st in stmts:
+            stype = st.get("type", "")
+            if stype == "ALWAYS":
+                kw = st.get("keyword", "always")
+                _walk_stmts(st.get("stmtsp", []), mod_label, kw, cond_stack)
+            elif stype in ("INITIAL", "INITIALSTATIC", "FINAL"):
+                _walk_stmts(st.get("stmtsp", []), mod_label, stype.lower(), cond_stack)
+            elif stype == "BEGIN":
+                _walk_stmts(st.get("stmtsp", []), mod_label, proc_kind, cond_stack)
+            elif stype == "IF":
+                cond_vars = sorted({r.get("name", "") for r in _collect_varrefs(st.get("condp", []))})
+                cond_desc = f"if({','.join(cond_vars)})" if cond_vars else "if(...)"
+                # Check if signal is read in IF condition itself
+                for r in _collect_varrefs(st.get("condp", []), access_filter="RD"):
+                    if r.get("name") == signal_name:
+                        loc = _parse_loc(st.get("loc", ""), files_map)
+                        loads.append({
+                            "module": mod_label,
+                            "kind": "branch_condition",
+                            "process": proc_kind,
+                            "target": cond_desc,
+                            "file": loc["file"],
+                            "line": loc["line"],
+                        })
+                _walk_stmts(st.get("thensp", []), mod_label, proc_kind, cond_stack + [cond_desc])
+                if st.get("elsesp"):
+                    _walk_stmts(st.get("elsesp", []), mod_label, proc_kind, cond_stack + [f"!{cond_desc}"])
+            elif stype == "CASE":
+                for r in _collect_varrefs(st.get("exprp", []), access_filter="RD"):
+                    if r.get("name") == signal_name:
+                        loc = _parse_loc(st.get("loc", ""), files_map)
+                        loads.append({
+                            "module": mod_label,
+                            "kind": "case_select",
+                            "process": proc_kind,
+                            "target": "case(...)",
+                            "file": loc["file"],
+                            "line": loc["line"],
+                        })
+                for item in st.get("itemsp", []):
+                    _walk_stmts(item.get("stmtsp", []), mod_label, proc_kind, cond_stack + ["case_item"])
+            elif stype in ("ASSIGN", "ASSIGNDLY", "ASSIGNW"):
+                lhs_refs = _collect_varrefs(st.get("lhsp", []), access_filter="WR") or _collect_varrefs(st.get("lhsp", []))
+                rhs_refs = _collect_varrefs(st.get("rhsp", []), access_filter="RD") or _collect_varrefs(st.get("rhsp", []))
+                lhs_names = sorted({r.get("name", "") for r in lhs_refs})
+                rhs_names = sorted({r.get("name", "") for r in rhs_refs})
+                loc = _parse_loc(st.get("loc", ""), files_map)
+
+                if signal_name in lhs_names:
+                    drivers.append({
+                        "module": mod_label,
+                        "assign_type": stype,
+                        "process": proc_kind,
+                        "rhs_signals": rhs_names,
+                        "guard_conditions": list(cond_stack),
+                        "file": loc["file"],
+                        "line": loc["line"],
+                        "column": loc["column"],
+                    })
+                if signal_name in rhs_names:
+                    loads.append({
+                        "module": mod_label,
+                        "kind": "assign_rhs",
+                        "process": proc_kind,
+                        "drives_lhs": lhs_names,
+                        "guard_conditions": list(cond_stack),
+                        "file": loc["file"],
+                        "line": loc["line"],
+                    })
+            elif stype == "CELL":
+                inst_name = st.get("origName") or st.get("name", "")
+                sub_mod = st.get("modName", "")
+                for pin in st.get("pinsp", []):
+                    pin_name = pin.get("name", "")
+                    loc = _parse_loc(pin.get("loc", ""), files_map)
+                    for ref in _collect_varrefs(pin.get("exprp", [])):
+                        if ref.get("name") == signal_name:
+                            if ref.get("access") == "WR":
+                                drivers.append({
+                                    "module": mod_label,
+                                    "assign_type": "CELL_PIN_OUT",
+                                    "process": f"instance {inst_name} ({sub_mod}).{pin_name}",
+                                    "rhs_signals": [f"{inst_name}.{pin_name}"],
+                                    "guard_conditions": [],
+                                    "file": loc["file"],
+                                    "line": loc["line"],
+                                    "column": loc["column"],
+                                })
+                            else:
+                                loads.append({
+                                    "module": mod_label,
+                                    "kind": "cell_pin_in",
+                                    "process": f"instance {inst_name} ({sub_mod})",
+                                    "target": f"{inst_name}.{pin_name}",
+                                    "file": loc["file"],
+                                    "line": loc["line"],
+                                })
+
+    for mod in target_modules:
+        mod_label = mod.get("origName") or mod.get("name", "")
+        for stmt in mod.get("stmtsp", []):
+            if stmt.get("type") == "VAR" and (stmt.get("origName") == signal_name or stmt.get("name") == signal_name):
+                tinfo = type_map.get(stmt.get("dtypep", ""), {"name": "logic", "range": "", "width": 1})
+                loc = _parse_loc(stmt.get("loc", ""), files_map)
+                signal_meta = {
+                    "name": signal_name,
+                    "module": mod_label,
+                    "direction": stmt.get("direction", "NONE"),
+                    "dtype": tinfo["name"],
+                    "range": tinfo["range"],
+                    "width": tinfo["width"],
+                    "decl_file": loc["file"],
+                    "decl_line": loc["line"],
+                }
+        _walk_stmts(mod.get("stmtsp", []), mod_label, "module_top", [])
+
+    if signal_meta is None and not drivers and not loads:
+        raise KeyError(f"Signal '{signal_name}' not found in AST.")
+
+    return {
+        "signal": signal_meta or {"name": signal_name},
+        "driver_count": len(drivers),
+        "drivers": drivers,
+        "load_count": len(loads),
+        "loads": loads,
+    }
+
+
+def generate_testbench_scaffold(
+    session: Session,
+    module_name: str | None = None,
+    output_path: str | None = None,
+    vcd_name: str = "sim.vcd",
+) -> dict[str, Any]:
+    """Generate a ready-to-compile SystemVerilog testbench scaffold from the elaborated AST port table."""
+    port_info = list_module_ports(session, module_name=module_name)
+    dut_name = port_info["module"]
+    tb_name = f"tb_{dut_name}"
+    ports = port_info["ports"]
+
+    # Detect clock and reset ports heuristically
+    clk_port = next((p["name"] for p in ports if p["direction"] == "INPUT" and "clk" in p["name"].lower()), None)
+    rst_port = next((p["name"] for p in ports if p["direction"] == "INPUT" and ("rst" in p["name"].lower() or "reset" in p["name"].lower())), None)
+    rst_active_low = bool(rst_port and ("n" in rst_port.lower()))
+
+    lines: list[str] = [
+        "`timescale 1ns/1ps",
+        f"// Auto-generated by cli-anything-verilator from elaborated AST of '{dut_name}'",
+        f"module {tb_name};",
+        "",
+        "    // ── Port Declarations (widths resolved by Verilator elaboration) ──",
+    ]
+
+    for p in ports:
+        rng = f" {p['range']}" if p["range"] else ""
+        pname = p["name"]
+        if pname == clk_port:
+            lines.append(f"    logic{rng} {pname} = 0;")
+        elif pname == rst_port:
+            init_v = "0" if rst_active_low else "1"
+            lines.append(f"    logic{rng} {pname} = {init_v};")
+        elif p["direction"] == "INPUT":
+            lines.append(f"    logic{rng} {pname} = '0;")
+        else:
+            lines.append(f"    logic{rng} {pname};")
+
+    if clk_port:
+        lines.extend([
+            "",
+            "    // ── Clock Generation (100 MHz / 10ns period) ──",
+            f"    always #5 {clk_port} = ~{clk_port};",
+        ])
+
+    lines.extend([
+        "",
+        "    // ── DUT Instantiation ──",
+        f"    {dut_name} dut (",
+    ])
+    for idx, p in enumerate(ports):
+        comma = "," if idx < len(ports) - 1 else ""
+        lines.append(f"        .{p['name']} ({p['name']}){comma}")
+    lines.append("    );")
+
+    lines.extend([
+        "",
+        "    // ── Stimulus & Waveform Dump ──",
+        "    initial begin",
+        f'        $dumpfile("{vcd_name}");',
+        f"        $dumpvars(0, {tb_name});",
+    ])
+    if rst_port:
+        release_v = "1" if rst_active_low else "0"
+        lines.append(f"        #20 {rst_port} = {release_v};")
+    if clk_port:
+        lines.append(f"        repeat (10) @(posedge {clk_port});")
+    else:
+        lines.append("        #100;")
+    lines.extend([
+        f'        $display("TB_SCAFFOLD_DONE: {tb_name} finished at t=%0t", $time);',
+        "        $finish;",
+        "    end",
+        "endmodule",
+        "",
+    ])
+
+    sv_code = "\n".join(lines)
+    written_path = None
+    if output_path:
+        out_p = Path(output_path).expanduser().resolve()
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(sv_code, encoding="utf-8")
+        written_path = str(out_p)
+
+    return {
+        "dut_module": dut_name,
+        "tb_module": tb_name,
+        "clock_port": clk_port,
+        "reset_port": rst_port,
+        "port_count": len(ports),
+        "output_path": written_path,
+        "sv_code": sv_code,
+    }
