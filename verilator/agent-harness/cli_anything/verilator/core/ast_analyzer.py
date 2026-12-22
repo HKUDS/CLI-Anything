@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -408,6 +409,42 @@ def trace_signal_drivers_and_loads(
                 for item in st.get("itemsp", []):
                     item_cond = _format_ast_expr(item.get("condsp", [])) or "default"
                     _walk_stmts(item.get("stmtsp", []), mod_label, proc_kind, cond_stack + [f"case({case_expr})=={item_cond}"])
+            elif stype in ("WHILE", "LOOP", "REPEAT"):
+                if st.get("precondsp"):
+                    _walk_stmts(st.get("precondsp", []), mod_label, proc_kind, cond_stack)
+                loop_cond_nodes = st.get("condp", []) or st.get("countp", [])
+                loop_cond_str = _format_ast_expr(loop_cond_nodes) if loop_cond_nodes else ""
+                loop_desc = f"{stype.lower()}({loop_cond_str})" if loop_cond_str else stype.lower()
+                for r in _collect_varrefs(loop_cond_nodes, access_filter="RD"):
+                    if r.get("name") == signal_name:
+                        loc = _parse_loc(st.get("loc", ""), files_map)
+                        loads.append({
+                            "module": mod_label,
+                            "kind": "loop_condition",
+                            "process": proc_kind,
+                            "target": loop_desc,
+                            "file": loc["file"],
+                            "line": loc["line"],
+                        })
+                new_stack = cond_stack + ([loop_desc] if loop_cond_str else [])
+                _walk_stmts(st.get("stmtsp", []), mod_label, proc_kind, new_stack)
+                if st.get("bodyp"):
+                    _walk_stmts(st.get("bodyp", []), mod_label, proc_kind, new_stack)
+                if st.get("incsp"):
+                    _walk_stmts(st.get("incsp", []), mod_label, proc_kind, new_stack)
+            elif stype == "LOOPTEST":
+                test_expr = _format_ast_expr(st.get("condp", [])) or "..."
+                for r in _collect_varrefs(st.get("condp", []), access_filter="RD"):
+                    if r.get("name") == signal_name:
+                        loc = _parse_loc(st.get("loc", ""), files_map)
+                        loads.append({
+                            "module": mod_label,
+                            "kind": "loop_condition",
+                            "process": proc_kind,
+                            "target": f"loop_while({test_expr})",
+                            "file": loc["file"],
+                            "line": loc["line"],
+                        })
             elif stype in ("ASSIGN", "ASSIGNDLY", "ASSIGNW"):
                 lhs_wr_refs = _collect_varrefs(st.get("lhsp", []), access_filter="WR") or _collect_varrefs(st.get("lhsp", []))
                 lhs_rd_refs = _collect_varrefs(st.get("lhsp", []), access_filter="RD")
@@ -476,6 +513,11 @@ def trace_signal_drivers_and_loads(
                                     "file": loc["file"],
                                     "line": loc["line"],
                                 })
+            else:
+                for child_key in ("stmtsp", "bodyp", "thensp", "elsesp", "itemsp"):
+                    child_val = st.get(child_key)
+                    if isinstance(child_val, list) and child_val:
+                        _walk_stmts(child_val, mod_label, proc_kind, cond_stack)
 
     for mod in target_modules:
         mod_label = mod.get("origName") or mod.get("name", "")
@@ -522,9 +564,15 @@ def generate_testbench_scaffold(
     ports = port_info["ports"]
 
     # Detect clock and reset ports heuristically
-    clk_port = next((p["name"] for p in ports if p["direction"] == "INPUT" and "clk" in p["name"].lower()), None)
+    clk_port = next((p["name"] for p in ports if p["direction"] == "INPUT" and ("clk" in p["name"].lower() or "clock" in p["name"].lower())), None)
     rst_port = next((p["name"] for p in ports if p["direction"] == "INPUT" and ("rst" in p["name"].lower() or "reset" in p["name"].lower())), None)
-    rst_active_low = bool(rst_port and ("n" in rst_port.lower()))
+    rst_active_low = bool(
+        rst_port
+        and re.search(
+            r"(?:^n_?(?:rst|reset)|(?:rst|reset)_?n(?:$|_)|_n$)",
+            rst_port.lower(),
+        )
+    )
 
     lines: list[str] = [
         "`timescale 1ns/1ps",

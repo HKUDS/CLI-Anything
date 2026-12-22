@@ -177,6 +177,14 @@ class TestSessionAndProject:
         assert 'lint_off -rule UNUSEDSIGNAL -file "*axi_fifo.sv" -lines 10-25 -match "*unused*"' in text
         assert str(vlt_file) in sess.state["waivers"]
 
+        # Append a second rule, then undo it and verify on-disk file reverts
+        proj_mod.append_waiver_rule(sess, waiver_path=str(vlt_file), rule="WIDTH", attach=True)
+        assert "lint_off -rule WIDTH" in vlt_file.read_text()
+        sess.undo()
+        assert "lint_off -rule WIDTH" not in vlt_file.read_text()
+        sess.redo()
+        assert "lint_off -rule WIDTH" in vlt_file.read_text()
+
 
 class TestDiagnosticsParser:
     def test_parse_verilator_warnings_and_errors(self):
@@ -284,6 +292,12 @@ class TestWaveformEngine:
         # At t=20, no X states remain
         x_at_20 = wave_mod.check_x_states(str(vcd), timestamp=20)
         assert x_at_20["x_signal_count"] == 0
+
+        # Non-VCD binary / garbage file must raise ValueError instead of returning empty waveform
+        bad_fst = tmp_path / "sim.fst"
+        bad_fst.write_bytes(b"\x00\x01FST_BINARY_PAYLOAD")
+        with pytest.raises(ValueError, match="not a valid ASCII VCD"):
+            wave_mod.check_x_states(str(bad_fst))
 
     def test_uvm_zero_summary_not_flagged_as_failure(self, tmp_path: Path):
         fake_bin_dir = tmp_path / "obj_dir"

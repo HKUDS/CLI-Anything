@@ -203,17 +203,21 @@ def append_waiver_rule(
         entry_parts.append(f'-match "{match}"')
     rule_line = " ".join(entry_parts)
 
+    waiver_contents = state.setdefault("_waiver_contents", {})
     if p.is_file():
         existing = p.read_text(encoding="utf-8")
+        waiver_contents.setdefault(str(p), existing)
         if "`verilator_config" not in existing:
             content = "`verilator_config\n" + existing.rstrip() + "\n" + rule_line + "\n"
         else:
             content = existing.rstrip() + "\n" + rule_line + "\n"
     else:
+        waiver_contents.setdefault(str(p), None)
         content = f"// Verilator waiver configuration\n`verilator_config\n\n{rule_line}\n"
 
     session.snapshot(f"append_waiver_rule({rule.upper()})")
     p.write_text(content, encoding="utf-8")
+    state.setdefault("_waiver_contents", {})[str(p)] = content
 
     waivers = state.setdefault("waivers", [])
     if attach and str(p) not in waivers:

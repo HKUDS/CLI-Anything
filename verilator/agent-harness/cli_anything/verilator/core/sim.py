@@ -110,6 +110,8 @@ def generate_lint_waiver(
     exe = find_verilator()
     out_p = Path(output_vlt).expanduser().resolve()
     out_p.parent.mkdir(parents=True, exist_ok=True)
+    if out_p.is_file():
+        out_p.unlink()
     work_dir = Path(state.get("work_dir", "obj_dir")).expanduser().resolve()
     work_dir.mkdir(parents=True, exist_ok=True)
 
@@ -130,6 +132,10 @@ def generate_lint_waiver(
     cmd.extend(_build_common_args(state))
 
     proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0 or not out_p.is_file():
+        raise RuntimeError(
+            f"Verilator waiver generation failed (exit {proc.returncode}): {proc.stderr.strip()}"
+        )
     rule_count = 0
     rules: list[str] = []
     if out_p.is_file():

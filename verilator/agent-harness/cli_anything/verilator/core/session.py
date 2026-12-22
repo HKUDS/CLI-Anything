@@ -141,12 +141,30 @@ class Session:
         self.modified = False
         return str(p)
 
+    @staticmethod
+    def _sync_waiver_contents(prev_map: dict[str, str | None], next_map: dict[str, str | None]) -> None:
+        all_paths = set(prev_map.keys()) | set(next_map.keys())
+        for fpath in all_paths:
+            if fpath in next_map:
+                target_content = next_map[fpath]
+                p = Path(fpath)
+                if target_content is None:
+                    if p.is_file():
+                        p.unlink()
+                else:
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_text(target_content, encoding="utf-8")
+
     def undo(self) -> dict[str, Any]:
         state = self.require_open()
         if not self._undo_stack:
             return {"undone": False, "reason": "Nothing to undo", "undo_depth": 0}
         action, prev_state = self._undo_stack.pop()
         self._redo_stack.append((action, copy.deepcopy(state)))
+        self._sync_waiver_contents(
+            state.get("_waiver_contents", {}),
+            prev_state.get("_waiver_contents", {}),
+        )
         self.state = prev_state
         self.modified = True
         return {
@@ -162,6 +180,10 @@ class Session:
             return {"redone": False, "reason": "Nothing to redo", "redo_depth": 0}
         action, next_state = self._redo_stack.pop()
         self._undo_stack.append((action, copy.deepcopy(state)))
+        self._sync_waiver_contents(
+            state.get("_waiver_contents", {}),
+            next_state.get("_waiver_contents", {}),
+        )
         self.state = next_state
         self.modified = True
         return {

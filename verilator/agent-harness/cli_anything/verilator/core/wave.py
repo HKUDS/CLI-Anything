@@ -48,6 +48,7 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
     wf = VcdWaveform()
     scope_stack: list[str] = []
     in_header = True
+    saw_vcd_header = False
     current_time = 0
 
     with p.open("r", encoding="utf-8", errors="replace") as fh:
@@ -58,6 +59,7 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
 
             if in_header:
                 if line.startswith("$timescale"):
+                    saw_vcd_header = True
                     ts_tokens = [t for t in line.split()[1:] if t != "$end"]
                     while "$end" not in line:
                         nxt_line = next(fh, "")
@@ -69,6 +71,7 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
                         wf.timescale = "".join(ts_tokens)
                     continue
                 if line.startswith("$scope"):
+                    saw_vcd_header = True
                     # $scope module top $end
                     parts = line.split()
                     if len(parts) >= 3:
@@ -79,6 +82,7 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
                         scope_stack.pop()
                     continue
                 if line.startswith("$var"):
+                    saw_vcd_header = True
                     m = _VAR_RE.match(line)
                     if m:
                         var_type = m.group("type")
@@ -94,6 +98,9 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
                                 raw_name = rm.group("base")
                                 msb = int(rm.group("msb"))
                                 lsb = int(rm.group("lsb"))
+                        elif lsb is None and not raw_name.endswith(f"[{msb}]"):
+                            # Preserve single-bit or array element index in signal name (e.g. `$var wire 1 ! data [0] $end`)
+                            raw_name = f"{raw_name}[{msb}]"
 
                         full_path = ".".join(scope_stack + [raw_name]) if scope_stack else raw_name
                         sig = VcdSignal(
@@ -110,6 +117,7 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
                         wf.changes.setdefault(id_code, [])
                     continue
                 if line.startswith("$enddefinitions"):
+                    saw_vcd_header = True
                     in_header = False
                     continue
             else:
@@ -152,6 +160,12 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
                             if not wf.timestamps:
                                 wf.timestamps.append(current_time)
                             _record_change(wf.changes[id_code], current_time, val)
+
+    if not saw_vcd_header:
+        raise ValueError(
+            f"File '{p}' is not a valid ASCII VCD waveform (no VCD header definitions found). "
+            "If using FST format, switch to VCD via 'project trace-config --format vcd'."
+        )
 
     if wf.timestamps:
         wf.start_time = wf.timestamps[0]
