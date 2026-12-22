@@ -31,12 +31,21 @@ def _decode_systemc_cov_row(line: str) -> dict[str, Any] | None:
             k, v = item.split("\x02", 1)
             fields[k] = v
 
+    page_val = fields.get("page", "")
+    cov_type = fields.get(" type") or fields.get("type")
+    if not cov_type and page_val:
+        prefix = page_val.split("/", 1)[0]
+        if prefix.startswith("v_"):
+            prefix = prefix[2:]
+        if prefix:
+            cov_type = prefix
+
     return {
         "file": fields.get("f", ""),
         "line": int(fields["l"]) if fields.get("l", "").isdigit() else None,
         "column": int(fields["n"]) if fields.get("n", "").isdigit() else None,
-        "type": fields.get(" type", fields.get("type", "unknown")),
-        "page": fields.get("page", ""),
+        "type": cov_type or "unknown",
+        "page": page_val,
         "comment": fields.get("comment", ""),
         "hier": fields.get("h", ""),
         "count": count,

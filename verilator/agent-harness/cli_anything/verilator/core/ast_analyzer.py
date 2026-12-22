@@ -275,6 +275,20 @@ def trace_signal_drivers_and_loads(
             stype = st.get("type", "")
             if stype == "ALWAYS":
                 kw = st.get("keyword", "always")
+                for sentree in st.get("sentreep", []):
+                    for senitem in sentree.get("sensesp", []):
+                        edge_type = senitem.get("edgeType", "ANY")
+                        for r in _collect_varrefs(senitem.get("sensp", []), access_filter="RD"):
+                            if r.get("name") == signal_name:
+                                loc = _parse_loc(r.get("loc") or senitem.get("loc", ""), files_map)
+                                loads.append({
+                                    "module": mod_label,
+                                    "kind": "sensitivity",
+                                    "process": kw,
+                                    "target": f"@({edge_type.lower()} {signal_name})",
+                                    "file": loc["file"],
+                                    "line": loc["line"],
+                                })
                 _walk_stmts(st.get("stmtsp", []), mod_label, kw, cond_stack)
             elif stype in ("INITIAL", "INITIALSTATIC", "FINAL"):
                 _walk_stmts(st.get("stmtsp", []), mod_label, stype.lower(), cond_stack)

@@ -132,10 +132,17 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
                     id_code = line[1:].strip()
                     if id_code in wf.changes:
                         _record_change(wf.changes[id_code], current_time, val)
-                elif first in "bBrR":
+                elif first in "bB":
                     parts = line.split()
                     if len(parts) >= 2:
                         val = parts[0][1:].lower()
+                        id_code = parts[1]
+                        if id_code in wf.changes:
+                            _record_change(wf.changes[id_code], current_time, val)
+                elif first in "rR":
+                    parts = line.split()
+                    if len(parts) >= 2:
+                        val = "r" + parts[0][1:]
                         id_code = parts[1]
                         if id_code in wf.changes:
                             _record_change(wf.changes[id_code], current_time, val)
@@ -157,6 +164,8 @@ def format_bits(raw_bits: str, width: int, radix: str = "hex") -> str:
     """Format a VCD raw bit string into hex, bin, dec, or raw."""
     if not raw_bits:
         return "x"
+    if raw_bits.startswith(("r", "R")):
+        return raw_bits[1:]
     norm = raw_bits.lower()
     if any(c in norm for c in ("x", "z")):
         # Pad with leading x/z or 0 according to IEEE 1364 rules
@@ -394,7 +403,7 @@ def check_x_states(
         if scope_prefix and not path.startswith(scope_prefix):
             continue
         raw = _value_at(wf.changes.get(sig.id_code, []), target_time)
-        if any(c in raw.lower() for c in ("x", "z")):
+        if not raw.startswith(("r", "R")) and any(c in raw.lower() for c in ("x", "z")):
             x_signals.append({
                 "path": sig.full_path,
                 "width": sig.width,

@@ -260,6 +260,10 @@ class TestRealVerilatorPipeline:
         wr_ptr_trace = ast_mod.trace_signal_drivers_and_loads(sess, signal_name="wr_ptr", module_name="sync_fifo")
         assert any(ld["kind"] == "assign_lhs_index" for ld in wr_ptr_trace["loads"])
 
+        clk_trace = ast_mod.trace_signal_drivers_and_loads(sess, signal_name="clk", module_name="sync_fifo")
+        assert clk_trace["load_count"] >= 1
+        assert any(ld["kind"] == "sensitivity" for ld in clk_trace["loads"])
+
         # 4. AST zero-hallucination Testbench scaffold generation (including parameter overrides)
         tb_out = tmp_path / "tb_sync_fifo_auto.sv"
         tb_res = ast_mod.generate_testbench_scaffold(sess, module_name="sync_fifo", output_path=str(tb_out))

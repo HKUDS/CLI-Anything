@@ -33,6 +33,7 @@ $var wire 4 & state [3:0] $end
 $var wire 8 ' mem[0] [7:0] $end
 $var wire 8 ( mem[1] [7:0] $end
 $var wire 8 ) frac [3:-4] $end
+$var real 64 * v_ana $end
 $upscope $end
 $upscope $end
 $enddefinitions $end
@@ -46,6 +47,7 @@ bx &
 bxxxxxxxx '
 b00010010 (
 b01011010 )
+r10 *
 #5
 1!
 #10
@@ -72,9 +74,9 @@ b0011 &
 SAMPLE_COV_DAT = (
     "# SystemC::Coverage-3\n"
     "C '\x01f\x02rtl/axi_fifo.sv\x01l\x0225\x01n\x029\x01type\x02line\x01page\x02v_line/axi_fifo\x01h\x02top.dut' 12\n"
-    "C '\x01f\x02rtl/axi_fifo.sv\x01l\x0232\x01n\x029\x01type\x02line\x01page\x02v_line/axi_fifo\x01h\x02top.dut' 0\n"
+    "C '\x01f\x02rtl/axi_fifo.sv\x01l\x0232\x01n\x029\x01page\x02v_line/axi_fifo\x01h\x02top.dut' 0\n"
     "C '\x01f\x02rtl/axi_fifo.sv\x01l\x0214\x01n\x025\x01type\x02toggle\x01page\x02v_toggle/axi_fifo\x01h\x02top.dut.full' 4\n"
-    "C '\x01f\x02rtl/axi_fifo.sv\x01l\x0215\x01n\x025\x01type\x02toggle\x01page\x02v_toggle/axi_fifo\x01h\x02top.dut.overflow' 0\n"
+    "C '\x01f\x02rtl/axi_fifo.sv\x01l\x0215\x01n\x025\x01page\x02v_toggle/axi_fifo\x01h\x02top.dut.overflow' 0\n"
 )
 
 
@@ -226,6 +228,10 @@ class TestWaveformEngine:
         assert at_20["values"]["TOP.tb_top.wdata"] == "0xa5"
         assert at_20["values"]["TOP.tb_top.state"] == "0x2"
 
+        # Real-valued VCD signals (r10) must not be parsed as base-2 integers
+        real_res = wave_mod.query_slice(str(vcd), ["v_ana"], start_time=0, end_time=10, radix="dec")
+        assert real_res["samples"][0]["values"]["TOP.tb_top.v_ana"] == "10"
+
     def test_vcd_find_condition(self, tmp_path: Path):
         vcd = tmp_path / "sample.vcd"
         vcd.write_text(SAMPLE_VCD)
@@ -318,6 +324,8 @@ class TestCoverageAndGtkw:
         assert summary["hit_points"] == 2
         assert summary["missed_points"] == 2
         assert summary["coverage_pct"] == 50.0
+        assert summary["by_type"]["line"]["total"] == 2
+        assert summary["by_type"]["toggle"]["total"] == 2
         assert len(summary["holes"]) == 2
         hole_lines = [h["line"] for h in summary["holes"]]
         assert 32 in hole_lines
