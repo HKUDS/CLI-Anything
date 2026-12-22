@@ -259,6 +259,12 @@ class TestWaveformEngine:
         assert frac_hier["signal_count"] == 1
         assert frac_hier["signals"][0]["range"] == "[3:-4]"
 
+        # Real-valued condition search works for == and !=
+        real_match = wave_mod.find_condition(str(vcd), ["v_ana==10"])
+        assert real_match["match_count"] >= 1
+        real_neq = wave_mod.find_condition(str(vcd), ["v_ana!=10"])
+        assert real_neq["match_count"] == 0
+
     def test_vcd_check_x(self, tmp_path: Path):
         vcd = tmp_path / "sample.vcd"
         vcd.write_text(SAMPLE_VCD)

@@ -429,9 +429,11 @@ def generate_testbench_scaffold(
     session: Session,
     module_name: str | None = None,
     output_path: str | None = None,
-    vcd_name: str = "sim.vcd",
+    vcd_name: str | None = None,
 ) -> dict[str, Any]:
     """Generate a ready-to-compile SystemVerilog testbench scaffold from the elaborated AST port table."""
+    state = session.require_open()
+    resolved_vcd = vcd_name or state.get("trace", {}).get("file") or "sim.vcd"
     port_info = list_module_ports(session, module_name=module_name)
     dut_name = port_info["module"]
     tb_name = f"tb_{dut_name}"
@@ -470,7 +472,6 @@ def generate_testbench_scaffold(
             f"    always #5 {clk_port} = ~{clk_port};",
         ])
 
-    state = session.require_open()
     proj_params = state.get("parameters", {})
     gparam_names = {
         p["name"]
@@ -502,7 +503,7 @@ def generate_testbench_scaffold(
         "",
         "    // ── Stimulus & Waveform Dump ──",
         "    initial begin",
-        f'        $dumpfile("{vcd_name}");',
+        f'        $dumpfile("{resolved_vcd}");',
         f"        $dumpvars(0, {tb_name});",
     ])
     if rst_port:

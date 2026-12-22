@@ -382,9 +382,9 @@ def ast_trace(signal_name: str, module_name: str | None) -> None:
 @ast.command("tbgen")
 @click.option("--module", "-m", "module_name", default=None, help="DUT module name (defaults to top module)")
 @click.option("--output", "-o", "output_path", default=None, help="Write generated SystemVerilog testbench to file")
-@click.option("--vcd", "vcd_name", default="sim.vcd", help="Waveform dumpfile name inside generated TB")
+@click.option("--vcd", "vcd_name", default=None, help="Waveform dumpfile name inside generated TB (defaults to project trace file)")
 @handle_errors
-def ast_tbgen(module_name: str | None, output_path: str | None, vcd_name: str) -> None:
+def ast_tbgen(module_name: str | None, output_path: str | None, vcd_name: str | None) -> None:
     """Generate a zero-hallucination SystemVerilog testbench scaffold from elaborated AST ports."""
     res = ast_mod.generate_testbench_scaffold(
         get_session(),

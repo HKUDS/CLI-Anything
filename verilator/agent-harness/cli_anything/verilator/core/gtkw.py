@@ -108,7 +108,8 @@ def export_gtkw_file(
     """Render a valid GTKWave .gtkw savefile with signal groups, colors, radixes, and named markers."""
     state = session.require_open()
     gtkw_cfg = state.get("gtkw", {})
-    vcd_file = dumpfile or gtkw_cfg.get("dumpfile") or state.get("trace", {}).get("file", "sim.vcd")
+    last_sim_trace = (state.get("last_sim") or {}).get("trace_file")
+    vcd_file = dumpfile or last_sim_trace or gtkw_cfg.get("dumpfile") or state.get("trace", {}).get("file", "sim.vcd")
     vcd_abs = str(Path(vcd_file).expanduser().resolve())
 
     lines: list[str] = [

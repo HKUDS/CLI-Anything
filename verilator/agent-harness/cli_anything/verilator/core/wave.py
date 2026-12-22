@@ -131,6 +131,8 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
                     val = first.lower()
                     id_code = line[1:].strip()
                     if id_code in wf.changes:
+                        if not wf.timestamps:
+                            wf.timestamps.append(current_time)
                         _record_change(wf.changes[id_code], current_time, val)
                 elif first in "bB":
                     parts = line.split()
@@ -138,6 +140,8 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
                         val = parts[0][1:].lower()
                         id_code = parts[1]
                         if id_code in wf.changes:
+                            if not wf.timestamps:
+                                wf.timestamps.append(current_time)
                             _record_change(wf.changes[id_code], current_time, val)
                 elif first in "rR":
                     parts = line.split()
@@ -145,6 +149,8 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
                         val = "r" + parts[0][1:]
                         id_code = parts[1]
                         if id_code in wf.changes:
+                            if not wf.timestamps:
+                                wf.timestamps.append(current_time)
                             _record_change(wf.changes[id_code], current_time, val)
 
     if wf.timestamps:
@@ -315,7 +321,7 @@ def find_condition(
     t_start = wf.start_time if start_time is None else start_time
     t_end = wf.end_time if end_time is None else end_time
 
-    parsed_conds: list[tuple[VcdSignal, str, int | str]] = []
+    parsed_conds: list[tuple[VcdSignal, str, int | float | str]] = []
     for cond in conditions:
         if "!=" in cond:
             lhs, rhs = cond.split("!=", 1)
@@ -332,7 +338,9 @@ def find_condition(
         sig = resolve_signal(wf, lhs.strip())
         rhs_clean = rhs.strip().lower()
         if rhs_clean in ("x", "z", "'bx", "'bz"):
-            target: int | str = rhs_clean[-1]
+            target: int | float | str = rhs_clean[-1]
+        elif sig.var_type == "real":
+            target = float(rhs_clean.replace("_", ""))
         else:
             # Handle Verilog literals like 4'h3, 1'b1, 0x10, or decimal
             if "'h" in rhs_clean:
@@ -342,7 +350,10 @@ def find_condition(
             elif "'d" in rhs_clean:
                 target = int(rhs_clean.split("'d", 1)[1].replace("_", ""), 10)
             else:
-                target = int(rhs_clean.replace("_", ""), 0)
+                try:
+                    target = int(rhs_clean.replace("_", ""), 0)
+                except ValueError:
+                    target = float(rhs_clean.replace("_", ""))
         parsed_conds.append((sig, op, target))
 
     candidate_times: list[int] = []
@@ -360,7 +371,12 @@ def find_condition(
             raw = _value_at(wf.changes.get(sig.id_code, []), t)
             snapshot[sig.full_path] = format_bits(raw, sig.width, radix="hex")
             if isinstance(target, str):
-                is_match = target in raw.lower()
+                is_match = (not raw.startswith(("r", "R"))) and (target in raw.lower())
+            elif raw.startswith(("r", "R")):
+                try:
+                    is_match = float(raw[1:]) == float(target)
+                except ValueError:
+                    is_match = False
             else:
                 if any(c in raw.lower() for c in ("x", "z")):
                     is_match = False
