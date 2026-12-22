@@ -1524,7 +1524,7 @@
       "source_url": "https://github.com/toolardocom/toolardo-agent",
       "install_cmd": "pip install git+https://github.com/toolardocom/toolardo-agent.git@0d688512b5ebec8cb62657c953c713f383cf1df7",
       "entry_point": "toolardo",
-      "skill_md": "https://raw.githubusercontent.com/toolardocom/toolardo-agent/0d688512b5ebec8cb62657c953c713f383cf1df7/skills/toolardo/SKILL.md",
+      "skill_md": "https://raw.githubusercontent.com/toolardocom/toolardo-agent/2968214ce071927d8c034d78b0a7f5d866b8ec24/skills/toolardo/SKILL.md",
       "category": "automation",
       "contributors": [
         {
