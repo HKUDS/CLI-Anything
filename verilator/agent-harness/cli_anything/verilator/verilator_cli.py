@@ -313,6 +313,8 @@ def sim_lint(wall: bool, extra_flags: tuple[str, ...]) -> None:
     res = sim_mod.run_lint(get_session(), wall=wall, extra_flags=list(extra_flags))
     status = "PASSED" if res["passed"] else "FAILED"
     emit(res, f"Lint {status} ({res['error_count']} errors, {res['warning_count']} warnings)")
+    if not res["passed"]:
+        sys.exit(1)
 
 
 @sim.command("gen-waiver")
@@ -424,6 +426,8 @@ def sim_run(plusargs: tuple[str, ...], seed: int | None, timeout: int, cwd: str 
     )
     status = "PASSED" if res["passed"] else "FAILED"
     emit(res, f"Simulation {status} in {res['elapsed_sec']}s (failures: {res['failure_count']})")
+    if not res["passed"]:
+        sys.exit(1)
 
 
 # ── Waveform (nWave-like Headless Query) Command Group ────────────────

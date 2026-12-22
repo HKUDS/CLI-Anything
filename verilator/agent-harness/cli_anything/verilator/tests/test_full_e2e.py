@@ -250,12 +250,15 @@ class TestRealVerilatorPipeline:
         assert wr_data_port["width"] == 16
         assert wr_data_port["range"] == "[15:0]"
 
-        # 3. AST driver & load tracing for 'count'
+        # 3. AST driver & load tracing for 'count' and LHS array index 'wr_ptr' (mem[wr_ptr] <= wr_data)
         trace_res = ast_mod.trace_signal_drivers_and_loads(sess, signal_name="count", module_name="sync_fifo")
         assert trace_res["driver_count"] >= 2
         assert trace_res["load_count"] >= 2
         driver_lines = [d["line"] for d in trace_res["drivers"]]
         assert all(isinstance(ln, int) and ln > 0 for ln in driver_lines)
+
+        wr_ptr_trace = ast_mod.trace_signal_drivers_and_loads(sess, signal_name="wr_ptr", module_name="sync_fifo")
+        assert any(ld["kind"] == "assign_lhs_index" for ld in wr_ptr_trace["loads"])
 
         # 4. AST zero-hallucination Testbench scaffold generation (including parameter overrides)
         tb_out = tmp_path / "tb_sync_fifo_auto.sv"

@@ -417,17 +417,13 @@ def run_simulation(
     run_dir = Path(cwd).expanduser().resolve() if cwd else Path.cwd()
     run_dir.mkdir(parents=True, exist_ok=True)
 
-    trace_cfg_file = state.get("trace", {}).get("file", "sim.vcd")
-    trace_candidates = [
-        (run_dir / trace_cfg_file).resolve(),
-        Path(trace_cfg_file).expanduser().resolve(),
-    ]
-    cov_cfg_file = state.get("coverage", {}).get("dat_file", "coverage.dat")
-    cov_candidates = [
-        (run_dir / cov_cfg_file).resolve(),
-        Path(cov_cfg_file).expanduser().resolve(),
-    ]
-    for stale_cand in set(trace_candidates + cov_candidates):
+    trace_cfg_p = Path(state.get("trace", {}).get("file", "sim.vcd")).expanduser()
+    trace_target = trace_cfg_p.resolve() if trace_cfg_p.is_absolute() else (run_dir / trace_cfg_p).resolve()
+
+    cov_cfg_p = Path(state.get("coverage", {}).get("dat_file", "coverage.dat")).expanduser()
+    cov_target = cov_cfg_p.resolve() if cov_cfg_p.is_absolute() else (run_dir / cov_cfg_p).resolve()
+
+    for stale_cand in {trace_target, cov_target}:
         if stale_cand.is_file():
             try:
                 stale_cand.unlink()
@@ -460,14 +456,8 @@ def run_simulation(
                 "text": line.strip(),
             })
 
-    def _select_fresh_artifact(candidates: list[Path]) -> Path | None:
-        for cand in candidates:
-            if cand.is_file():
-                return cand
-        return None
-
-    fresh_trace = _select_fresh_artifact(trace_candidates)
-    fresh_cov = _select_fresh_artifact(cov_candidates)
+    fresh_trace = trace_target if trace_target.is_file() else None
+    fresh_cov = cov_target if cov_target.is_file() else None
 
     passed = proc.returncode == 0 and len(failure_lines) == 0
     result = {

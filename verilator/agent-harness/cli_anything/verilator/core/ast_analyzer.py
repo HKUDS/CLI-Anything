@@ -313,9 +313,11 @@ def trace_signal_drivers_and_loads(
                 for item in st.get("itemsp", []):
                     _walk_stmts(item.get("stmtsp", []), mod_label, proc_kind, cond_stack + ["case_item"])
             elif stype in ("ASSIGN", "ASSIGNDLY", "ASSIGNW"):
-                lhs_refs = _collect_varrefs(st.get("lhsp", []), access_filter="WR") or _collect_varrefs(st.get("lhsp", []))
+                lhs_wr_refs = _collect_varrefs(st.get("lhsp", []), access_filter="WR") or _collect_varrefs(st.get("lhsp", []))
+                lhs_rd_refs = _collect_varrefs(st.get("lhsp", []), access_filter="RD")
                 rhs_refs = _collect_varrefs(st.get("rhsp", []), access_filter="RD") or _collect_varrefs(st.get("rhsp", []))
-                lhs_names = sorted({r.get("name", "") for r in lhs_refs})
+                lhs_names = sorted({r.get("name", "") for r in lhs_wr_refs})
+                lhs_rd_names = sorted({r.get("name", "") for r in lhs_rd_refs})
                 rhs_names = sorted({r.get("name", "") for r in rhs_refs})
                 loc = _parse_loc(st.get("loc", ""), files_map)
 
@@ -334,6 +336,16 @@ def trace_signal_drivers_and_loads(
                     loads.append({
                         "module": mod_label,
                         "kind": "assign_rhs",
+                        "process": proc_kind,
+                        "drives_lhs": lhs_names,
+                        "guard_conditions": list(cond_stack),
+                        "file": loc["file"],
+                        "line": loc["line"],
+                    })
+                if signal_name in lhs_rd_names:
+                    loads.append({
+                        "module": mod_label,
+                        "kind": "assign_lhs_index",
                         "process": proc_kind,
                         "drives_lhs": lhs_names,
                         "guard_conditions": list(cond_stack),
