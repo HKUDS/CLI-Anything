@@ -408,10 +408,18 @@ def build_simulation(
         "command": cmd,
         "stderr": proc.stderr.strip() if proc.returncode != 0 else "",
     }
+    bin_mtime_ns = None
+    if build_ok:
+        try:
+            bin_mtime_ns = binary_path.stat().st_mtime_ns
+        except OSError:
+            bin_mtime_ns = None
+
     session.snapshot(f"build({top})")
     state["last_build"] = {
         "success": result["success"],
         "binary": result["binary"],
+        "binary_mtime_ns": bin_mtime_ns,
         "elapsed_sec": elapsed,
     }
     return result
@@ -440,6 +448,16 @@ def run_simulation(
         raise FileNotFoundError(
             f"Compiled simulation binary not found at {binary_path}. Run 'sim build' first."
         )
+
+    if isinstance(last_build, dict) and last_build.get("binary_mtime_ns") is not None:
+        try:
+            cur_mtime_ns = binary_path.stat().st_mtime_ns
+        except OSError:
+            cur_mtime_ns = None
+        if cur_mtime_ns != last_build["binary_mtime_ns"]:
+            raise RuntimeError(
+                f"Simulation binary '{binary_path}' does not match the active project state (overwritten by another build). Run 'sim build' first."
+            )
 
     cmd = [str(binary_path)]
     if seed is not None:
@@ -476,13 +494,34 @@ def run_simulation(
                 pass
 
     t0 = time.monotonic()
-    proc = subprocess.run(
-        cmd,
-        cwd=str(run_dir),
-        capture_output=True,
-        text=True,
-        timeout=timeout_sec,
-    )
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(run_dir),
+            capture_output=True,
+            text=True,
+            timeout=timeout_sec,
+        )
+    except subprocess.TimeoutExpired as exc:
+        elapsed = round(time.monotonic() - t0, 3)
+        for partial_cand in stale_targets:
+            if partial_cand.is_file():
+                try:
+                    partial_cand.unlink()
+                except OSError:
+                    pass
+        session.snapshot(f"sim_run(timeout={timeout_sec}s)")
+        state["last_sim"] = {
+            "passed": False,
+            "returncode": -1,
+            "elapsed_sec": elapsed,
+            "failure_count": 1,
+            "trace_file": None,
+            "coverage_file": None,
+        }
+        raise RuntimeError(
+            f"Simulation timed out after {timeout_sec}s: {' '.join(cmd)}"
+        ) from exc
     elapsed = round(time.monotonic() - t0, 3)
 
     combined_output = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()

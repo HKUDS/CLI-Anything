@@ -43,6 +43,8 @@ def add_sources(session: Session, files: list[str]) -> dict[str, Any]:
         if norm not in state["sources"]:
             state["sources"].append(norm)
             added.append(norm)
+    if added:
+        state["last_build"] = None
     return {
         "added": added,
         "total_sources": len(state["sources"]),
@@ -59,6 +61,7 @@ def remove_source(session: Session, target: str) -> dict[str, Any]:
     session.snapshot(f"remove_source({target})")
     for m in matched:
         state["sources"].remove(m)
+    state["last_build"] = None
     return {
         "removed": matched,
         "total_sources": len(state["sources"]),
@@ -75,6 +78,8 @@ def add_include_dirs(session: Session, dirs: list[str]) -> dict[str, Any]:
         if norm not in state["include_dirs"]:
             state["include_dirs"].append(norm)
             added.append(norm)
+    if added:
+        state["last_build"] = None
     return {
         "added": added,
         "include_dirs": list(state["include_dirs"]),
@@ -85,6 +90,7 @@ def set_define(session: Session, key: str, value: str = "1") -> dict[str, Any]:
     state = session.require_open()
     session.snapshot(f"set_define({key}={value})")
     state["defines"][key] = value
+    state["last_build"] = None
     return {"defines": dict(state["defines"])}
 
 
@@ -92,6 +98,7 @@ def set_parameter(session: Session, key: str, value: str) -> dict[str, Any]:
     state = session.require_open()
     session.snapshot(f"set_parameter({key}={value})")
     state["parameters"][key] = value
+    state["last_build"] = None
     return {"parameters": dict(state["parameters"])}
 
 
@@ -99,6 +106,7 @@ def set_top_module(session: Session, top_module: str) -> dict[str, Any]:
     state = session.require_open()
     session.snapshot(f"set_top_module({top_module})")
     state["top_module"] = top_module
+    state["last_build"] = None
     return {"top_module": state["top_module"]}
 
 

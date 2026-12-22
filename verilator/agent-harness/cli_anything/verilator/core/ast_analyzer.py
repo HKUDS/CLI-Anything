@@ -637,13 +637,15 @@ def generate_testbench_scaffold(
         ])
 
     proj_params = state.get("parameters", {})
+    top_mod_name = state.get("top_module") or "top"
+    is_top_dut = (module_name is None) or (dut_name == top_mod_name)
     param_overrides: list[tuple[str, str]] = []
     seen_params: set[str] = set()
     for p in port_info.get("parameters", []):
         if p.get("var_type") == "LPARAM":
             continue
         pname = p["name"]
-        if pname in proj_params:
+        if is_top_dut and pname in proj_params:
             param_overrides.append((pname, str(proj_params[pname])))
             seen_params.add(pname)
         elif p.get("value") is not None:
@@ -659,7 +661,7 @@ def generate_testbench_scaffold(
             param_overrides.append((pname, val_str))
             seen_params.add(pname)
 
-    if not port_info.get("parameters"):
+    if is_top_dut and not port_info.get("parameters"):
         for k, v in proj_params.items():
             if k not in seen_params:
                 param_overrides.append((k, str(v)))
