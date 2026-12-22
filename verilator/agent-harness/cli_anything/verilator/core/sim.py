@@ -440,8 +440,9 @@ def run_simulation(
 
     cov_cfg_p = Path(state.get("coverage", {}).get("dat_file", "coverage.dat")).expanduser()
     cov_target = cov_cfg_p.resolve() if cov_cfg_p.is_absolute() else (run_dir / cov_cfg_p).resolve()
+    default_cov = (run_dir / "coverage.dat").resolve()
 
-    for stale_cand in {trace_target, cov_target}:
+    for stale_cand in {trace_target, cov_target, default_cov}:
         if stale_cand.is_file():
             try:
                 stale_cand.unlink()
@@ -473,6 +474,10 @@ def run_simulation(
                 "sim_time": int(sim_time) if sim_time else None,
                 "text": line.strip(),
             })
+
+    if not cov_target.is_file() and default_cov.is_file():
+        cov_target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(default_cov), str(cov_target))
 
     fresh_trace = trace_target if trace_target.is_file() else None
     fresh_cov = cov_target if cov_target.is_file() else None

@@ -228,6 +228,86 @@ def list_module_ports(session: Session, module_name: str | None = None) -> dict[
     }
 
 
+_UNARY_OPS: dict[str, str] = {
+    "NOT": "!",
+    "LOGNOT": "!",
+    "REDAND": "&",
+    "REDOR": "|",
+    "REDXOR": "^",
+    "NEGATE": "-",
+}
+
+_BINARY_OPS: dict[str, str] = {
+    "EQ": "==",
+    "NEQ": "!=",
+    "EQCASE": "===",
+    "NEQCASE": "!==",
+    "LT": "<",
+    "LTE": "<=",
+    "GT": ">",
+    "GTE": ">=",
+    "LTS": "<",
+    "LTES": "<=",
+    "GTS": ">",
+    "GTES": ">=",
+    "AND": "&",
+    "OR": "|",
+    "XOR": "^",
+    "LOGAND": "&&",
+    "LOGOR": "||",
+    "ADD": "+",
+    "SUB": "-",
+    "MUL": "*",
+    "SHIFTL": "<<",
+    "SHIFTR": ">>",
+    "SHIFTRS": ">>>",
+}
+
+
+def _format_ast_expr(node: Any) -> str:
+    """Format an AST expression subtree into a human-readable SystemVerilog predicate string."""
+    if isinstance(node, list):
+        parts = [_format_ast_expr(x) for x in node]
+        parts = [p for p in parts if p]
+        return ", ".join(parts)
+    if not isinstance(node, dict):
+        return ""
+    ntype = node.get("type", "")
+    if ntype in ("VARREF", "CONST"):
+        return str(node.get("origName") or node.get("name") or "")
+    if ntype in _UNARY_OPS:
+        inner = _format_ast_expr(node.get("lhsp", []))
+        return f"{_UNARY_OPS[ntype]}({inner})" if inner else _UNARY_OPS[ntype]
+    if ntype in _BINARY_OPS:
+        lhs = _format_ast_expr(node.get("lhsp", []))
+        rhs = _format_ast_expr(node.get("rhsp", []))
+        return f"({lhs} {_BINARY_OPS[ntype]} {rhs})"
+    if ntype == "SEL":
+        base = _format_ast_expr(node.get("fromp", []))
+        lsb = _format_ast_expr(node.get("lsbp", []))
+        return f"{base}[{lsb}]" if lsb else base
+    if ntype == "CONCAT":
+        lhs = _format_ast_expr(node.get("lhsp", []))
+        rhs = _format_ast_expr(node.get("rhsp", []))
+        return f"{{{lhs}, {rhs}}}"
+    if ntype == "COND":
+        c = _format_ast_expr(node.get("condp", []))
+        t = _format_ast_expr(node.get("thenp", []))
+        e = _format_ast_expr(node.get("elsep", []))
+        return f"({c} ? {t} : {e})"
+    # Fallback: join any formatted child expressions or VARREF names
+    sub_parts: list[str] = []
+    for k in ("lhsp", "rhsp", "fromp", "exprp", "condp"):
+        if k in node:
+            s = _format_ast_expr(node[k])
+            if s:
+                sub_parts.append(s)
+    if sub_parts:
+        return f"{ntype.lower()}({', '.join(sub_parts)})"
+    refs = sorted({r.get("name", "") for r in _collect_varrefs(node) if r.get("name")})
+    return ",".join(refs) if refs else "..."
+
+
 def _collect_varrefs(node: Any, access_filter: str | None = None) -> list[dict[str, Any]]:
     """Recursively collect VARREF nodes inside an AST subtree."""
     found: list[dict[str, Any]] = []
@@ -295,8 +375,8 @@ def trace_signal_drivers_and_loads(
             elif stype == "BEGIN":
                 _walk_stmts(st.get("stmtsp", []), mod_label, proc_kind, cond_stack)
             elif stype == "IF":
-                cond_vars = sorted({r.get("name", "") for r in _collect_varrefs(st.get("condp", []))})
-                cond_desc = f"if({','.join(cond_vars)})" if cond_vars else "if(...)"
+                expr_str = _format_ast_expr(st.get("condp", [])) or "..."
+                cond_desc = f"if({expr_str})"
                 # Check if signal is read in IF condition itself
                 for r in _collect_varrefs(st.get("condp", []), access_filter="RD"):
                     if r.get("name") == signal_name:
@@ -311,8 +391,9 @@ def trace_signal_drivers_and_loads(
                         })
                 _walk_stmts(st.get("thensp", []), mod_label, proc_kind, cond_stack + [cond_desc])
                 if st.get("elsesp"):
-                    _walk_stmts(st.get("elsesp", []), mod_label, proc_kind, cond_stack + [f"!{cond_desc}"])
+                    _walk_stmts(st.get("elsesp", []), mod_label, proc_kind, cond_stack + [f"else !({expr_str})"])
             elif stype == "CASE":
+                case_expr = _format_ast_expr(st.get("exprp", [])) or "..."
                 for r in _collect_varrefs(st.get("exprp", []), access_filter="RD"):
                     if r.get("name") == signal_name:
                         loc = _parse_loc(st.get("loc", ""), files_map)
@@ -320,12 +401,13 @@ def trace_signal_drivers_and_loads(
                             "module": mod_label,
                             "kind": "case_select",
                             "process": proc_kind,
-                            "target": "case(...)",
+                            "target": f"case({case_expr})",
                             "file": loc["file"],
                             "line": loc["line"],
                         })
                 for item in st.get("itemsp", []):
-                    _walk_stmts(item.get("stmtsp", []), mod_label, proc_kind, cond_stack + ["case_item"])
+                    item_cond = _format_ast_expr(item.get("condsp", [])) or "default"
+                    _walk_stmts(item.get("stmtsp", []), mod_label, proc_kind, cond_stack + [f"case({case_expr})=={item_cond}"])
             elif stype in ("ASSIGN", "ASSIGNDLY", "ASSIGNW"):
                 lhs_wr_refs = _collect_varrefs(st.get("lhsp", []), access_filter="WR") or _collect_varrefs(st.get("lhsp", []))
                 lhs_rd_refs = _collect_varrefs(st.get("lhsp", []), access_filter="RD")
