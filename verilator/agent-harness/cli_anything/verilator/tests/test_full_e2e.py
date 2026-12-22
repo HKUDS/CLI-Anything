@@ -271,7 +271,7 @@ class TestRealVerilatorPipeline:
         assert tb_res["clock_port"] == "clk"
         assert tb_res["reset_port"] == "rst_n"
         assert "logic [15:0] wr_data" in tb_res["sv_code"]
-        assert "sync_fifo #(.WIDTH(16)) dut (" in tb_res["sv_code"]
+        assert "sync_fifo #(.DEPTH(4), .WIDTH(16)) dut (" in tb_res["sv_code"]
 
         # Verify that collect_design_stats rejects failed invocations instead of returning stale stats
         bad_sv = tmp_path / "broken.sv"

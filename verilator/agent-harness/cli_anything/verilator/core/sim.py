@@ -130,7 +130,13 @@ def generate_lint_waiver(
     ]
     if state.get("top_module"):
         cmd.extend(["--top-module", state["top_module"]])
-    cmd.extend(_build_common_args(state))
+    for arg in _build_common_args(state):
+        try:
+            if Path(arg).expanduser().resolve() == out_p:
+                continue
+        except OSError:
+            pass
+        cmd.append(arg)
 
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0 or not tmp_p.is_file():

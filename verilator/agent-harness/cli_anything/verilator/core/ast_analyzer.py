@@ -286,7 +286,28 @@ def _format_ast_expr(node: Any) -> str:
     if ntype == "SEL":
         base = _format_ast_expr(node.get("fromp", []))
         lsb = _format_ast_expr(node.get("lsbp", []))
-        return f"{base}[{lsb}]" if lsb else base
+        width_str = _format_ast_expr(node.get("widthp", []))
+        width_const = node.get("widthConst")
+        if width_const is None and width_str:
+            w_clean = width_str.strip().lower()
+            try:
+                if "'h" in w_clean:
+                    width_const = int(w_clean.split("'h", 1)[1].replace("_", ""), 16)
+                elif "'d" in w_clean:
+                    width_const = int(w_clean.split("'d", 1)[1].replace("_", ""), 10)
+                elif "'b" in w_clean:
+                    width_const = int(w_clean.split("'b", 1)[1].replace("_", ""), 2)
+                else:
+                    width_const = int(w_clean.replace("_", ""), 0)
+            except ValueError:
+                width_const = None
+        if lsb:
+            if isinstance(width_const, int) and width_const > 1:
+                return f"{base}[{lsb}+:{width_const}]"
+            if width_str and width_const != 1:
+                return f"{base}[{lsb}+:{width_str}]"
+            return f"{base}[{lsb}]"
+        return base
     if ntype == "CONCAT":
         lhs = _format_ast_expr(node.get("lhsp", []))
         rhs = _format_ast_expr(node.get("rhsp", []))
@@ -603,16 +624,39 @@ def generate_testbench_scaffold(
         ])
 
     proj_params = state.get("parameters", {})
-    gparam_names = {
-        p["name"]
-        for p in port_info.get("parameters", [])
-        if p.get("var_type") != "LPARAM"
-    }
-    param_overrides = [
-        (k, v)
-        for k, v in proj_params.items()
-        if not gparam_names or k in gparam_names
-    ]
+    param_overrides: list[tuple[str, str]] = []
+    seen_params: set[str] = set()
+    for p in port_info.get("parameters", []):
+        if p.get("var_type") == "LPARAM":
+            continue
+        pname = p["name"]
+        if pname in proj_params:
+            param_overrides.append((pname, str(proj_params[pname])))
+            seen_params.add(pname)
+        elif p.get("value") is not None:
+            raw_v = str(p["value"])
+            v_clean = raw_v.lower()
+            try:
+                if "'sh" in v_clean:
+                    val_str = str(int(v_clean.split("'sh", 1)[1].replace("_", ""), 16))
+                elif "'h" in v_clean:
+                    val_str = str(int(v_clean.split("'h", 1)[1].replace("_", ""), 16))
+                elif "'sd" in v_clean:
+                    val_str = str(int(v_clean.split("'sd", 1)[1].replace("_", ""), 10))
+                elif "'d" in v_clean:
+                    val_str = str(int(v_clean.split("'d", 1)[1].replace("_", ""), 10))
+                else:
+                    val_str = raw_v
+            except ValueError:
+                val_str = raw_v
+            param_overrides.append((pname, val_str))
+            seen_params.add(pname)
+
+    if not port_info.get("parameters"):
+        for k, v in proj_params.items():
+            if k not in seen_params:
+                param_overrides.append((k, str(v)))
+
     param_clause = (
         " #(" + ", ".join(f".{k}({v})" for k, v in param_overrides) + ")"
         if param_overrides
