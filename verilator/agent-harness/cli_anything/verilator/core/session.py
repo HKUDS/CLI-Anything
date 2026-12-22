@@ -145,15 +145,18 @@ class Session:
     def _sync_waiver_contents(prev_map: dict[str, str | None], next_map: dict[str, str | None]) -> None:
         all_paths = set(prev_map.keys()) | set(next_map.keys())
         for fpath in all_paths:
-            if fpath in next_map:
-                target_content = next_map[fpath]
-                p = Path(fpath)
-                if target_content is None:
-                    if p.is_file():
-                        p.unlink()
-                else:
-                    p.parent.mkdir(parents=True, exist_ok=True)
-                    p.write_text(target_content, encoding="utf-8")
+            if fpath not in next_map:
+                continue
+            if fpath in prev_map and prev_map[fpath] == next_map[fpath]:
+                continue
+            target_content = next_map[fpath]
+            p = Path(fpath)
+            if target_content is None:
+                if p.is_file():
+                    p.unlink()
+            else:
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(target_content, encoding="utf-8")
 
     def undo(self) -> dict[str, Any]:
         state = self.require_open()

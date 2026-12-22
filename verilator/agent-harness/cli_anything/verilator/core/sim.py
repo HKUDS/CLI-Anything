@@ -110,10 +110,11 @@ def generate_lint_waiver(
     exe = find_verilator()
     out_p = Path(output_vlt).expanduser().resolve()
     out_p.parent.mkdir(parents=True, exist_ok=True)
-    if out_p.is_file():
-        out_p.unlink()
     work_dir = Path(state.get("work_dir", "obj_dir")).expanduser().resolve()
     work_dir.mkdir(parents=True, exist_ok=True)
+    tmp_p = work_dir / f".tmp_waiver_{os.getpid()}_{out_p.name}"
+    if tmp_p.is_file():
+        tmp_p.unlink()
 
     cmd = [
         exe,
@@ -123,7 +124,7 @@ def generate_lint_waiver(
         "-Wall",
         "-Wno-fatal",
         "--waiver-output",
-        str(out_p),
+        str(tmp_p),
         "--Mdir",
         str(work_dir),
     ]
@@ -132,10 +133,13 @@ def generate_lint_waiver(
     cmd.extend(_build_common_args(state))
 
     proc = subprocess.run(cmd, capture_output=True, text=True)
-    if proc.returncode != 0 or not out_p.is_file():
+    if proc.returncode != 0 or not tmp_p.is_file():
+        if tmp_p.is_file():
+            tmp_p.unlink()
         raise RuntimeError(
             f"Verilator waiver generation failed (exit {proc.returncode}): {proc.stderr.strip()}"
         )
+    shutil.move(str(tmp_p), str(out_p))
     rule_count = 0
     rules: list[str] = []
     if out_p.is_file():
