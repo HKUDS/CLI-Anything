@@ -23,11 +23,11 @@ _DIAG_RE = re.compile(
 
 # UVM / SystemVerilog assertion / $error / $fatal log patterns
 _UVM_SUMMARY_ZERO_RE = re.compile(
-    r"^\s*UVM_(?:ERROR|FATAL)\s*:\s*0\s*$",
+    r"^\s*(?:Number\s+of\s+.*\b)?UVM_(?:ERROR|FATAL)\b.*:\s*0\s*$",
     re.IGNORECASE,
 )
 _SIM_FAIL_RE = re.compile(
-    r"(?:UVM_ERROR(?!\s*:\s*0\b)|UVM_FATAL(?!\s*:\s*0\b)|%Error|\$error|\$fatal|ASSERTION FAILED|(?<!UVM_)\bERROR:)",
+    r"(?:UVM_ERROR(?!\b.*:\s*0\s*$)|UVM_FATAL(?!\b.*:\s*0\s*$)|%Error|\$error|\$fatal|ASSERTION FAILED|(?<!UVM_)\bERROR:)",
     re.IGNORECASE,
 )
 _TIME_RE = re.compile(r"(?:\[\s*(\d+)\s*\]|@\s*(\d+)\s*(?:ns|ps|fs|us)?|time[=:\s]+(\d+))", re.IGNORECASE)
@@ -451,6 +451,9 @@ def run_simulation(
     run_dir = Path(cwd).expanduser().resolve() if cwd else Path.cwd()
     run_dir.mkdir(parents=True, exist_ok=True)
 
+    trace_enabled = bool(state.get("trace", {}).get("enabled", True))
+    cov_enabled = bool(state.get("coverage", {}).get("enabled", False))
+
     trace_cfg_p = Path(state.get("trace", {}).get("file", "sim.vcd")).expanduser()
     trace_target = trace_cfg_p.resolve() if trace_cfg_p.is_absolute() else (run_dir / trace_cfg_p).resolve()
 
@@ -458,7 +461,14 @@ def run_simulation(
     cov_target = cov_cfg_p.resolve() if cov_cfg_p.is_absolute() else (run_dir / cov_cfg_p).resolve()
     default_cov = (run_dir / "coverage.dat").resolve()
 
-    for stale_cand in {trace_target, cov_target, default_cov}:
+    stale_targets: set[Path] = set()
+    if trace_enabled:
+        stale_targets.add(trace_target)
+    if cov_enabled:
+        stale_targets.add(cov_target)
+        stale_targets.add(default_cov)
+
+    for stale_cand in stale_targets:
         if stale_cand.is_file():
             try:
                 stale_cand.unlink()
@@ -491,12 +501,12 @@ def run_simulation(
                 "text": line.strip(),
             })
 
-    if not cov_target.is_file() and default_cov.is_file():
+    if cov_enabled and not cov_target.is_file() and default_cov.is_file():
         cov_target.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(default_cov), str(cov_target))
 
-    fresh_trace = trace_target if trace_target.is_file() else None
-    fresh_cov = cov_target if cov_target.is_file() else None
+    fresh_trace = trace_target if (trace_enabled and trace_target.is_file()) else None
+    fresh_cov = cov_target if (cov_enabled and cov_target.is_file()) else None
 
     passed = proc.returncode == 0 and len(failure_lines) == 0
     result = {

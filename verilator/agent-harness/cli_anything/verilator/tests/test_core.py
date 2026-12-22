@@ -311,6 +311,8 @@ class TestWaveformEngine:
             "echo 'UVM_WARNING :    0'\n"
             "echo 'UVM_ERROR :    0'\n"
             "echo 'UVM_FATAL :    0'\n"
+            "echo 'Number of demoted UVM_ERROR reports  :    0'\n"
+            "echo 'Number of caught UVM_FATAL reports   :    0'\n"
         )
         fake_bin.chmod(0o755)
 
@@ -350,6 +352,17 @@ class TestCoverageAndGtkw:
         hole_lines = [h["line"] for h in summary["holes"]]
         assert 32 in hole_lines
         assert 15 in hole_lines
+
+        # Malformed or non-Coverage-3 files must raise ValueError instead of reporting 100%
+        bad_dat = tmp_path / "bad.dat"
+        bad_dat.write_text("Compilation failed: syntax error\n")
+        with pytest.raises(ValueError, match="missing '# SystemC::Coverage-3' header"):
+            cov_mod.summarize_coverage(str(bad_dat))
+
+        trunc_dat = tmp_path / "trunc.dat"
+        trunc_dat.write_text("# SystemC::Coverage-3\nC 'truncated_line_without_count\n")
+        with pytest.raises(ValueError, match="Malformed SystemC::Coverage-3 record"):
+            cov_mod.summarize_coverage(str(trunc_dat))
 
     def test_gtkw_generation(self, tmp_path: Path):
         sess = Session()

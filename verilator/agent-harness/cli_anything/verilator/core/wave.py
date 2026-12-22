@@ -48,6 +48,7 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
     wf = VcdWaveform()
     scope_stack: list[str] = []
     in_header = True
+    in_comment = False
     saw_vcd_header = False
     current_time = 0
 
@@ -55,6 +56,16 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
         for raw_line in fh:
             line = raw_line.strip()
             if not line:
+                continue
+
+            if in_comment:
+                if "$end" in line:
+                    in_comment = False
+                continue
+
+            if line.startswith("$comment"):
+                if "$end" not in line:
+                    in_comment = True
                 continue
 
             if in_header:
@@ -130,7 +141,7 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
                         pass
                     continue
                 if line.startswith("$"):
-                    # Ignore $dumpvars, $end, $comment lines in body
+                    # Ignore $dumpvars, $end, $dumpon, $dumpoff lines in body
                     continue
 
                 # Value change: either scalar [01xXzZ]<id> or vector [bBrR]<val> <id>

@@ -58,11 +58,27 @@ def parse_coverage_dat(dat_path: str) -> list[dict[str, Any]]:
     if not p.is_file():
         raise FileNotFoundError(f"Coverage data file not found: {p}")
 
+    saw_header = False
     points: list[dict[str, Any]] = []
-    for raw_line in p.read_text(encoding="utf-8", errors="replace").splitlines():
-        row = _decode_systemc_cov_row(raw_line.strip())
-        if row is not None:
-            points.append(row)
+    for line_no, raw_line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+        s = raw_line.strip()
+        if not s:
+            continue
+        if s.startswith("#"):
+            if "SystemC::Coverage-3" in s:
+                saw_header = True
+            continue
+        if not saw_header:
+            raise ValueError(
+                f"Invalid coverage file '{p}': missing '# SystemC::Coverage-3' header before line {line_no}."
+            )
+        row = _decode_systemc_cov_row(s)
+        if row is None:
+            raise ValueError(f"Malformed SystemC::Coverage-3 record at '{p}:{line_no}': {s[:80]}")
+        points.append(row)
+
+    if not saw_header:
+        raise ValueError(f"Invalid coverage file '{p}': missing '# SystemC::Coverage-3' header.")
     return points
 
 

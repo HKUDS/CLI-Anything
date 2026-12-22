@@ -636,18 +636,12 @@ def generate_testbench_scaffold(
         elif p.get("value") is not None:
             raw_v = str(p["value"])
             v_clean = raw_v.lower()
-            try:
-                if "'sh" in v_clean:
+            if p.get("dtype") in ("int", "integer") and v_clean.startswith("32'sh"):
+                try:
                     val_str = str(int(v_clean.split("'sh", 1)[1].replace("_", ""), 16))
-                elif "'h" in v_clean:
-                    val_str = str(int(v_clean.split("'h", 1)[1].replace("_", ""), 16))
-                elif "'sd" in v_clean:
-                    val_str = str(int(v_clean.split("'sd", 1)[1].replace("_", ""), 10))
-                elif "'d" in v_clean:
-                    val_str = str(int(v_clean.split("'d", 1)[1].replace("_", ""), 10))
-                else:
+                except ValueError:
                     val_str = raw_v
-            except ValueError:
+            else:
                 val_str = raw_v
             param_overrides.append((pname, val_str))
             seen_params.add(pname)
