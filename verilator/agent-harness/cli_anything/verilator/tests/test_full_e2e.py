@@ -257,13 +257,26 @@ class TestRealVerilatorPipeline:
         driver_lines = [d["line"] for d in trace_res["drivers"]]
         assert all(isinstance(ln, int) and ln > 0 for ln in driver_lines)
 
-        # 4. AST zero-hallucination Testbench scaffold generation
+        # 4. AST zero-hallucination Testbench scaffold generation (including parameter overrides)
         tb_out = tmp_path / "tb_sync_fifo_auto.sv"
         tb_res = ast_mod.generate_testbench_scaffold(sess, module_name="sync_fifo", output_path=str(tb_out))
         assert tb_out.is_file()
         assert tb_res["clock_port"] == "clk"
         assert tb_res["reset_port"] == "rst_n"
         assert "logic [15:0] wr_data" in tb_res["sv_code"]
+        assert "sync_fifo #(.WIDTH(16)) dut (" in tb_res["sv_code"]
+
+        # Verify that collect_design_stats rejects failed invocations instead of returning stale stats
+        bad_sv = tmp_path / "broken.sv"
+        bad_sv.write_text("module sync_fifo; syntax_error_here endmodule\n")
+        sess_bad = Session()
+        proj_mod.create_project(sess_bad, name="bad_stats", top_module="sync_fifo", work_dir=str(tmp_path / "obj_dir"))
+        proj_mod.add_sources(sess_bad, [str(bad_sv)])
+        try:
+            sim_mod.collect_design_stats(sess_bad)
+            assert False, "Expected RuntimeError on broken RTL stats invocation"
+        except RuntimeError as exc:
+            assert "failed" in str(exc).lower()
 
         # 5. Waiver file generation via verilator --waiver-output
         warn_sv = tmp_path / "mismatch_name.sv"

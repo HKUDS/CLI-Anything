@@ -30,6 +30,8 @@ $var wire 1 # awvalid $end
 $var wire 1 $ awready $end
 $var wire 8 % wdata [7:0] $end
 $var wire 4 & state [3:0] $end
+$var wire 8 ' mem[0] [7:0] $end
+$var wire 8 ( mem[1] [7:0] $end
 $upscope $end
 $upscope $end
 $enddefinitions $end
@@ -40,6 +42,8 @@ $enddefinitions $end
 0$
 b00000000 %
 bx &
+bxxxxxxxx '
+b00010010 (
 #5
 1!
 #10
@@ -54,6 +58,7 @@ b10100101 %
 0!
 1$
 b0010 &
+b00110100 '
 #25
 1!
 0#
@@ -230,14 +235,42 @@ class TestWaveformEngine:
         vcd = tmp_path / "sample.vcd"
         vcd.write_text(SAMPLE_VCD)
 
-        # At t=0, state[3:0] is 4'bx
+        # At t=0, both state[3:0] and unpacked array element mem[0] are X, while mem[1] is known
         x_at_0 = wave_mod.check_x_states(str(vcd), timestamp=0)
-        assert x_at_0["x_signal_count"] == 1
-        assert x_at_0["x_signals"][0]["path"] == "TOP.tb_top.state"
+        assert x_at_0["x_signal_count"] == 2
+        x_paths = [s["path"] for s in x_at_0["x_signals"]]
+        assert "TOP.tb_top.state" in x_paths
+        assert "TOP.tb_top.mem[0]" in x_paths
+
+        # Both mem[0] and mem[1] remain individually queryable without overwriting each other
+        mem_slice = wave_mod.query_slice(str(vcd), ["mem[0]", "mem[1]"], start_time=20, end_time=20, radix="hex")
+        assert mem_slice["samples"][0]["values"]["TOP.tb_top.mem[0]"] == "0x34"
+        assert mem_slice["samples"][0]["values"]["TOP.tb_top.mem[1]"] == "0x12"
 
         # At t=20, no X states remain
         x_at_20 = wave_mod.check_x_states(str(vcd), timestamp=20)
         assert x_at_20["x_signal_count"] == 0
+
+    def test_uvm_zero_summary_not_flagged_as_failure(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb_uvm"
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            "echo 'UVM_INFO @ 0: reporter [RNTST] Running test...'\n"
+            "echo '--- UVM Report Summary ---'\n"
+            "echo 'UVM_INFO :    5'\n"
+            "echo 'UVM_WARNING :    0'\n"
+            "echo 'UVM_ERROR :    0'\n"
+            "echo 'UVM_FATAL :    0'\n"
+        )
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="uvm_test", top_module="tb_uvm", work_dir=str(fake_bin_dir))
+        res = sim_mod.run_simulation(sess, cwd=str(tmp_path))
+        assert res["passed"] is True
+        assert res["failure_count"] == 0
 
 
 class TestCoverageAndGtkw:

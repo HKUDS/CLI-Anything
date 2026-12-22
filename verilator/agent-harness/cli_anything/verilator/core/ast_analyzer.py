@@ -80,8 +80,6 @@ def generate_ast_json(session: Session) -> tuple[dict[str, Any], dict[str, Any],
         "--top-module",
         top,
     ]
-    for wv in state.get("waivers", []):
-        cmd.append(wv)
     cmd.extend(_build_common_args(state))
 
     proc = subprocess.run(cmd, capture_output=True, text=True)
@@ -194,6 +192,7 @@ def list_module_ports(session: Session, module_name: str | None = None) -> dict[
             const_val = val_nodes[0].get("name") if val_nodes else None
             parameters.append({
                 "name": var_name,
+                "var_type": stmt.get("varType", "GPARAM"),
                 "dtype": tinfo["name"],
                 "width": tinfo["width"],
                 "value": const_val,
@@ -445,10 +444,28 @@ def generate_testbench_scaffold(
             f"    always #5 {clk_port} = ~{clk_port};",
         ])
 
+    state = session.require_open()
+    proj_params = state.get("parameters", {})
+    gparam_names = {
+        p["name"]
+        for p in port_info.get("parameters", [])
+        if p.get("var_type") != "LPARAM"
+    }
+    param_overrides = [
+        (k, v)
+        for k, v in proj_params.items()
+        if not gparam_names or k in gparam_names
+    ]
+    param_clause = (
+        " #(" + ", ".join(f".{k}({v})" for k, v in param_overrides) + ")"
+        if param_overrides
+        else ""
+    )
+
     lines.extend([
         "",
         "    // ── DUT Instantiation ──",
-        f"    {dut_name} dut (",
+        f"    {dut_name}{param_clause} dut (",
     ])
     for idx, p in enumerate(ports):
         comma = "," if idx < len(ports) - 1 else ""

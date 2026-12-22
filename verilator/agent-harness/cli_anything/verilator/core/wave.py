@@ -50,97 +50,93 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
     in_header = True
     current_time = 0
 
-    raw_text = p.read_text(encoding="utf-8", errors="replace")
-    lines = raw_text.splitlines()
-    i = 0
-    n = len(lines)
-
-    while i < n:
-        line = lines[i].strip()
-        i += 1
-        if not line:
-            continue
-
-        if in_header:
-            if line.startswith("$timescale"):
-                tokens = line.split()
-                if len(tokens) >= 2 and tokens[1] != "$end":
-                    wf.timescale = tokens[1]
-                elif i < n:
-                    wf.timescale = lines[i].strip().split()[0]
+    with p.open("r", encoding="utf-8", errors="replace") as fh:
+        for raw_line in fh:
+            line = raw_line.strip()
+            if not line:
                 continue
-            if line.startswith("$scope"):
-                # $scope module top $end
-                parts = line.split()
-                if len(parts) >= 3:
-                    scope_stack.append(parts[2])
-                continue
-            if line.startswith("$upscope"):
-                if scope_stack:
-                    scope_stack.pop()
-                continue
-            if line.startswith("$var"):
-                m = _VAR_RE.match(line)
-                if m:
-                    var_type = m.group("type")
-                    width = int(m.group("width"))
-                    id_code = m.group("id")
-                    raw_name = m.group("name")
-                    msb = int(m.group("msb")) if m.group("msb") else None
-                    lsb = int(m.group("lsb")) if m.group("lsb") else None
 
-                    rm = _RANGE_SUFFIX_RE.match(raw_name)
-                    if rm:
-                        raw_name = rm.group("base")
+            if in_header:
+                if line.startswith("$timescale"):
+                    tokens = line.split()
+                    if len(tokens) >= 2 and tokens[1] != "$end":
+                        wf.timescale = tokens[1]
+                    else:
+                        nxt = next(fh, "").strip().split()
+                        if nxt:
+                            wf.timescale = nxt[0]
+                    continue
+                if line.startswith("$scope"):
+                    # $scope module top $end
+                    parts = line.split()
+                    if len(parts) >= 3:
+                        scope_stack.append(parts[2])
+                    continue
+                if line.startswith("$upscope"):
+                    if scope_stack:
+                        scope_stack.pop()
+                    continue
+                if line.startswith("$var"):
+                    m = _VAR_RE.match(line)
+                    if m:
+                        var_type = m.group("type")
+                        width = int(m.group("width"))
+                        id_code = m.group("id")
+                        raw_name = m.group("name")
+                        msb = int(m.group("msb")) if m.group("msb") else None
+                        lsb = int(m.group("lsb")) if m.group("lsb") else None
+
                         if msb is None:
-                            msb = int(rm.group("msb"))
-                        if lsb is None and rm.group("lsb"):
-                            lsb = int(rm.group("lsb"))
+                            rm = _RANGE_SUFFIX_RE.match(raw_name)
+                            if rm and rm.group("lsb") is not None:
+                                raw_name = rm.group("base")
+                                msb = int(rm.group("msb"))
+                                lsb = int(rm.group("lsb"))
 
-                    full_path = ".".join(scope_stack + [raw_name]) if scope_stack else raw_name
-                    sig = VcdSignal(
-                        id_code=id_code,
-                        name=raw_name,
-                        full_path=full_path,
-                        width=width,
-                        var_type=var_type,
-                        msb=msb,
-                        lsb=lsb,
-                    )
-                    wf.signals_by_path[full_path] = sig
-                    wf.id_to_paths.setdefault(id_code, []).append(full_path)
-                    wf.changes.setdefault(id_code, [])
-                continue
-            if line.startswith("$enddefinitions"):
-                in_header = False
-                continue
-        else:
-            if line.startswith("#"):
-                try:
-                    current_time = int(line[1:].strip())
-                    if not wf.timestamps or wf.timestamps[-1] != current_time:
-                        wf.timestamps.append(current_time)
-                except ValueError:
-                    pass
-                continue
-            if line.startswith("$"):
-                # Ignore $dumpvars, $end, $comment lines in body
-                continue
+                        full_path = ".".join(scope_stack + [raw_name]) if scope_stack else raw_name
+                        sig = VcdSignal(
+                            id_code=id_code,
+                            name=raw_name,
+                            full_path=full_path,
+                            width=width,
+                            var_type=var_type,
+                            msb=msb,
+                            lsb=lsb,
+                        )
+                        wf.signals_by_path[full_path] = sig
+                        wf.id_to_paths.setdefault(id_code, []).append(full_path)
+                        wf.changes.setdefault(id_code, [])
+                    continue
+                if line.startswith("$enddefinitions"):
+                    in_header = False
+                    continue
+            else:
+                if line.startswith("#"):
+                    try:
+                        current_time = int(line[1:].strip())
+                        if not wf.timestamps or wf.timestamps[-1] != current_time:
+                            wf.timestamps.append(current_time)
+                    except ValueError:
+                        pass
+                    continue
+                if line.startswith("$"):
+                    # Ignore $dumpvars, $end, $comment lines in body
+                    continue
 
-            # Value change: either scalar [01xXzZ]<id> or vector [bBrR]<val> <id>
-            first = line[0]
-            if first in "01xXzZ":
-                val = first.lower()
-                id_code = line[1:].strip()
-                if id_code in wf.changes:
-                    _record_change(wf.changes[id_code], current_time, val)
-            elif first in "bBrR":
-                parts = line.split()
-                if len(parts) >= 2:
-                    val = parts[0][1:].lower()
-                    id_code = parts[1]
+                # Value change: either scalar [01xXzZ]<id> or vector [bBrR]<val> <id>
+                first = line[0]
+                if first in "01xXzZ":
+                    val = first.lower()
+                    id_code = line[1:].strip()
                     if id_code in wf.changes:
                         _record_change(wf.changes[id_code], current_time, val)
+                elif first in "bBrR":
+                    parts = line.split()
+                    if len(parts) >= 2:
+                        val = parts[0][1:].lower()
+                        id_code = parts[1]
+                        if id_code in wf.changes:
+                            _record_change(wf.changes[id_code], current_time, val)
 
     if wf.timestamps:
         wf.start_time = wf.timestamps[0]

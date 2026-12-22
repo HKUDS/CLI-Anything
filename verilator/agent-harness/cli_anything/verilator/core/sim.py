@@ -22,8 +22,12 @@ _DIAG_RE = re.compile(
 )
 
 # UVM / SystemVerilog assertion / $error / $fatal log patterns
+_UVM_SUMMARY_ZERO_RE = re.compile(
+    r"^\s*UVM_(?:ERROR|FATAL)\s*:\s*0\s*$",
+    re.IGNORECASE,
+)
 _SIM_FAIL_RE = re.compile(
-    r"(?:UVM_ERROR|UVM_FATAL|%Error|\$error|\$fatal|ASSERTION FAILED|ERROR:)",
+    r"(?:UVM_ERROR(?!\s*:\s*0\b)|UVM_FATAL(?!\s*:\s*0\b)|%Error|\$error|\$fatal|ASSERTION FAILED|(?<!UVM_)\bERROR:)",
     re.IGNORECASE,
 )
 _TIME_RE = re.compile(r"(?:\[\s*(\d+)\s*\]|@\s*(\d+)\s*(?:ns|ps|fs|us)?|time[=:\s]+(\d+))", re.IGNORECASE)
@@ -188,9 +192,16 @@ def collect_design_stats(session: Session) -> dict[str, Any]:
         top,
     ]
     cmd.extend(_build_common_args(state))
-    proc = subprocess.run(cmd, capture_output=True, text=True)
-
     stats_file = work_dir / f"V{top}__stats.txt"
+    if stats_file.is_file():
+        stats_file.unlink()
+
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"Verilator stats collection failed (exit {proc.returncode}): {proc.stderr.strip()}"
+        )
+
     if not stats_file.is_file():
         candidates = sorted(work_dir.glob("*__stats.txt"))
         if candidates:
@@ -421,6 +432,8 @@ def run_simulation(
 
     failure_lines: list[dict[str, Any]] = []
     for idx, line in enumerate(lines, start=1):
+        if _UVM_SUMMARY_ZERO_RE.match(line):
+            continue
         if _SIM_FAIL_RE.search(line):
             tm = _TIME_RE.search(line)
             sim_time = next((g for g in tm.groups() if g is not None), None) if tm else None
