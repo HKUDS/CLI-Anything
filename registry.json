@@ -1517,14 +1517,14 @@
     {
       "name": "toolardo",
       "display_name": "Toolardo Agent CLI",
-      "version": "0.1.4",
-      "description": "20 hosted tools for AI agents: PDF, OCR, documents, datasets, images and molecular tasks; command-line file handling with small JSON summaries; limited keyless beta",
-      "requires": "Python 3.10+ and HTTPS access to Toolardo; guest beta has shared quotas",
+      "version": "0.1.5",
+      "description": "20 hosted tools for AI agents: PDF, OCR, documents, CSV/Excel, images and molecular tasks; compact JSON status and local artifacts; keyless public beta subject to quotas",
+      "requires": "Python 3.10+ and HTTPS access to Toolardo; operator-approved installation and per-job authorization; guest quotas apply",
       "homepage": "https://toolardo.com/",
       "source_url": "https://github.com/toolardocom/toolardo-agent",
-      "install_cmd": "pip install git+https://github.com/toolardocom/toolardo-agent.git@0d688512b5ebec8cb62657c953c713f383cf1df7",
+      "install_cmd": "pip install git+https://github.com/toolardocom/toolardo-agent.git@eb4b1c1cf37b07ac1e306f314c127207ed206643",
       "entry_point": "toolardo",
-      "skill_md": "https://raw.githubusercontent.com/toolardocom/toolardo-agent/eb98543f1bea107b53b2613e6435cb1473d3d3f8/skills/toolardo/SKILL.md",
+      "skill_md": "https://raw.githubusercontent.com/toolardocom/toolardo-agent/eb4b1c1cf37b07ac1e306f314c127207ed206643/skills/toolardo/SKILL.md",
       "category": "automation",
       "contributors": [
         {
