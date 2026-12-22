@@ -32,6 +32,7 @@ $var wire 8 % wdata [7:0] $end
 $var wire 4 & state [3:0] $end
 $var wire 8 ' mem[0] [7:0] $end
 $var wire 8 ( mem[1] [7:0] $end
+$var wire 8 ) frac [3:-4] $end
 $upscope $end
 $upscope $end
 $enddefinitions $end
@@ -44,6 +45,7 @@ b00000000 %
 bx &
 bxxxxxxxx '
 b00010010 (
+b01011010 )
 #5
 1!
 #10
@@ -96,6 +98,11 @@ class TestSessionAndProject:
         loaded = sess2.open_project(str(proj_file))
         assert loaded["name"] == "axi_subsys"
         assert loaded["top_module"] == "axi_top"
+        assert sess2.project_path == str(proj_file)
+
+        # Creating a new unsaved project must detach the previous project_path
+        proj_mod.create_project(sess2, name="unsaved_proj", top_module="other_top")
+        assert sess2.project_path is None
 
     def test_sources_defines_params_and_undo_redo(self, tmp_path: Path):
         sess = Session()
@@ -231,6 +238,21 @@ class TestWaveformEngine:
         assert matches["match_count"] == 1
         assert matches["matches"][0]["time"] == 20
 
+        # Window starting between recorded timestamps (t=16..19) evaluates held state at t_start=16
+        window_matches = wave_mod.find_condition(
+            str(vcd),
+            ["awvalid==1"],
+            start_time=16,
+            end_time=19,
+        )
+        assert window_matches["match_count"] == 1
+        assert window_matches["matches"][0]["time"] == 16
+
+        # Negative packed range bounds (frac [3:-4]) are parsed and queryable
+        frac_hier = wave_mod.list_hierarchy(str(vcd), pattern="*frac*")
+        assert frac_hier["signal_count"] == 1
+        assert frac_hier["signals"][0]["range"] == "[3:-4]"
+
     def test_vcd_check_x(self, tmp_path: Path):
         vcd = tmp_path / "sample.vcd"
         vcd.write_text(SAMPLE_VCD)
@@ -266,11 +288,19 @@ class TestWaveformEngine:
         )
         fake_bin.chmod(0o755)
 
+        # Pre-existing stale sim.vcd and coverage.dat in tmp_path must not be reported if the run doesn't touch them
+        stale_vcd = tmp_path / "sim.vcd"
+        stale_cov = tmp_path / "coverage.dat"
+        stale_vcd.write_text("$enddefinitions $end\n")
+        stale_cov.write_text("# SystemC::Coverage-3\n")
+
         sess = Session()
         proj_mod.create_project(sess, name="uvm_test", top_module="tb_uvm", work_dir=str(fake_bin_dir))
         res = sim_mod.run_simulation(sess, cwd=str(tmp_path))
         assert res["passed"] is True
         assert res["failure_count"] == 0
+        assert res["trace_file"] is None
+        assert res["coverage_file"] is None
 
 
 class TestCoverageAndGtkw:

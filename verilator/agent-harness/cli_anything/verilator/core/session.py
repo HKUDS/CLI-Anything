@@ -101,6 +101,7 @@ class Session:
         self.state["trace"]["format"] = trace_format
         self.state["trace"]["file"] = f"sim.{trace_format}"
         self.state["gtkw"]["dumpfile"] = f"sim.{trace_format}"
+        self.project_path = None
         self.modified = True
         self._undo_stack.clear()
         self._redo_stack.clear()

@@ -34,9 +34,9 @@ class VcdWaveform:
 
 _VAR_RE = re.compile(
     r"^\$var\s+(?P<type>\S+)\s+(?P<width>\d+)\s+(?P<id>\S+)\s+(?P<name>\S+)"
-    r"(?:\s+\[(?P<msb>\d+)(?::(?P<lsb>\d+))?\])?\s+\$end$"
+    r"(?:\s+\[(?P<msb>-?\d+)(?::(?P<lsb>-?\d+))?\])?\s+\$end$"
 )
-_RANGE_SUFFIX_RE = re.compile(r"^(?P<base>[^\[]+)\[(?P<msb>\d+)(?::(?P<lsb>\d+))?\]$")
+_RANGE_SUFFIX_RE = re.compile(r"^(?P<base>[^\[]+)\[(?P<msb>-?\d+)(?::(?P<lsb>-?\d+))?\]$")
 
 
 def parse_vcd(vcd_path: str) -> VcdWaveform:
@@ -334,10 +334,15 @@ def find_condition(
                 target = int(rhs_clean.replace("_", ""), 0)
         parsed_conds.append((sig, op, target))
 
-    matches: list[dict[str, Any]] = []
+    candidate_times: list[int] = []
+    if t_start <= t_end:
+        candidate_times.append(t_start)
     for t in wf.timestamps:
-        if t < t_start or t > t_end:
-            continue
+        if t_start < t <= t_end:
+            candidate_times.append(t)
+
+    matches: list[dict[str, Any]] = []
+    for t in candidate_times:
         all_ok = True
         snapshot: dict[str, str] = {}
         for sig, op, target in parsed_conds:

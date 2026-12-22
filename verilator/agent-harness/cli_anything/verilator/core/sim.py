@@ -417,6 +417,23 @@ def run_simulation(
     run_dir = Path(cwd).expanduser().resolve() if cwd else Path.cwd()
     run_dir.mkdir(parents=True, exist_ok=True)
 
+    trace_cfg_file = state.get("trace", {}).get("file", "sim.vcd")
+    trace_candidates = [
+        (run_dir / trace_cfg_file).resolve(),
+        Path(trace_cfg_file).expanduser().resolve(),
+    ]
+    cov_cfg_file = state.get("coverage", {}).get("dat_file", "coverage.dat")
+    cov_candidates = [
+        (run_dir / cov_cfg_file).resolve(),
+        Path(cov_cfg_file).expanduser().resolve(),
+    ]
+    for stale_cand in set(trace_candidates + cov_candidates):
+        if stale_cand.is_file():
+            try:
+                stale_cand.unlink()
+            except OSError:
+                pass
+
     t0 = time.monotonic()
     proc = subprocess.run(
         cmd,
@@ -443,17 +460,14 @@ def run_simulation(
                 "text": line.strip(),
             })
 
-    trace_file = run_dir / state.get("trace", {}).get("file", "sim.vcd")
-    if not trace_file.is_file():
-        alt_trace = Path(state.get("trace", {}).get("file", "sim.vcd")).expanduser().resolve()
-        if alt_trace.is_file():
-            trace_file = alt_trace
+    def _select_fresh_artifact(candidates: list[Path]) -> Path | None:
+        for cand in candidates:
+            if cand.is_file():
+                return cand
+        return None
 
-    cov_file = run_dir / state.get("coverage", {}).get("dat_file", "coverage.dat")
-    if not cov_file.is_file():
-        alt_cov = Path(state.get("coverage", {}).get("dat_file", "coverage.dat")).expanduser().resolve()
-        if alt_cov.is_file():
-            cov_file = alt_cov
+    fresh_trace = _select_fresh_artifact(trace_candidates)
+    fresh_cov = _select_fresh_artifact(cov_candidates)
 
     passed = proc.returncode == 0 and len(failure_lines) == 0
     result = {
@@ -462,8 +476,8 @@ def run_simulation(
         "elapsed_sec": elapsed,
         "failure_count": len(failure_lines),
         "failures": failure_lines,
-        "trace_file": str(trace_file) if trace_file.is_file() else None,
-        "coverage_file": str(cov_file) if cov_file.is_file() else None,
+        "trace_file": str(fresh_trace) if fresh_trace else None,
+        "coverage_file": str(fresh_cov) if fresh_cov else None,
         "stdout_lines": lines,
         "command": cmd,
     }
