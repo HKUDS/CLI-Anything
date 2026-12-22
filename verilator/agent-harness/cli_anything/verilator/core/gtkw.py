@@ -12,7 +12,7 @@ _RADIX_FLAGS = {
     "hex": 0x22,       # TR_HEX | TR_RJUSTIFY
     "bin": 0x28,       # TR_BIN | TR_RJUSTIFY
     "dec": 0x24,       # TR_DEC | TR_RJUSTIFY
-    "signed": 0x30,    # TR_SIGNED | TR_RJUSTIFY
+    "signed": 0x420,   # TR_SIGNED | TR_RJUSTIFY
     "ascii": 0x820,    # TR_ASCII | TR_RJUSTIFY
 }
 

@@ -548,6 +548,9 @@ def cov_annotate(dat_file: str | None, output_dir: str, min_count: int) -> None:
     """Run real verilator_coverage --annotate to generate line-annotated RTL files."""
     dat = _resolve_cov_path(dat_file)
     res = cov_mod.annotate_coverage(dat, output_dir=output_dir, min_count=min_count)
+    if not res["success"]:
+        emit(res)
+        sys.exit(1)
     emit(res, f"Annotated {len(res['annotated_files'])} file(s) into {res['output_dir']}")
 
 

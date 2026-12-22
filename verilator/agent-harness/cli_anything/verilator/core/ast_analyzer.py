@@ -229,7 +229,7 @@ def list_module_ports(session: Session, module_name: str | None = None) -> dict[
 
 
 _UNARY_OPS: dict[str, str] = {
-    "NOT": "!",
+    "NOT": "~",
     "LOGNOT": "!",
     "REDAND": "&",
     "REDOR": "|",
