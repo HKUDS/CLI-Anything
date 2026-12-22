@@ -21,7 +21,7 @@ $end
 $version
    Verilator 5.055
 $end
-$timescale 1ns $end
+$timescale 1 ns $end
 $scope module TOP $end
 $scope module tb_top $end
 $var wire 1 ! clk $end
@@ -301,6 +301,11 @@ class TestWaveformEngine:
         assert res["failure_count"] == 0
         assert res["trace_file"] is None
         assert res["coverage_file"] is None
+
+        # A recorded failed build must block subsequent run_simulation calls even if old binary exists
+        sess.state["last_build"] = {"success": False, "binary": None, "elapsed_sec": 0.1}
+        with pytest.raises(RuntimeError, match="build failed"):
+            sim_mod.run_simulation(sess, cwd=str(tmp_path))
 
 
 class TestCoverageAndGtkw:

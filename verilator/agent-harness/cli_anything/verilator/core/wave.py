@@ -58,13 +58,15 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
 
             if in_header:
                 if line.startswith("$timescale"):
-                    tokens = line.split()
-                    if len(tokens) >= 2 and tokens[1] != "$end":
-                        wf.timescale = tokens[1]
-                    else:
-                        nxt = next(fh, "").strip().split()
-                        if nxt:
-                            wf.timescale = nxt[0]
+                    ts_tokens = [t for t in line.split()[1:] if t != "$end"]
+                    while "$end" not in line:
+                        nxt_line = next(fh, "")
+                        if not nxt_line:
+                            break
+                        line = nxt_line.strip()
+                        ts_tokens.extend(t for t in line.split() if t != "$end")
+                    if ts_tokens:
+                        wf.timescale = "".join(ts_tokens)
                     continue
                 if line.startswith("$scope"):
                     # $scope module top $end

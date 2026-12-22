@@ -321,6 +321,13 @@ def build_simulation(
     work_dir.mkdir(parents=True, exist_ok=True)
 
     top = state["top_module"]
+    binary_path = work_dir / f"V{top}"
+    if binary_path.is_file():
+        try:
+            binary_path.unlink()
+        except OSError:
+            pass
+
     cmd = [
         exe,
         "--binary",
@@ -368,12 +375,17 @@ def build_simulation(
 
     combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
     diags = parse_verilator_diagnostics(combined)
-    binary_path = work_dir / f"V{top}"
+    build_ok = proc.returncode == 0 and binary_path.is_file()
+    if not build_ok and binary_path.is_file():
+        try:
+            binary_path.unlink()
+        except OSError:
+            pass
 
     result = {
-        "success": proc.returncode == 0 and binary_path.is_file(),
+        "success": build_ok,
         "returncode": proc.returncode,
-        "binary": str(binary_path) if binary_path.is_file() else None,
+        "binary": str(binary_path) if build_ok else None,
         "work_dir": str(work_dir),
         "elapsed_sec": elapsed,
         "diagnostics": diags,
@@ -398,6 +410,12 @@ def run_simulation(
 ) -> dict[str, Any]:
     """Run the compiled Verilator simulation binary and extract pass/fail, assertions, and artifacts."""
     state = session.require_open()
+    last_build = state.get("last_build")
+    if isinstance(last_build, dict) and last_build.get("success") is False:
+        raise RuntimeError(
+            "Last simulation build failed. Fix compilation errors and run 'sim build' before running."
+        )
+
     work_dir = Path(state.get("work_dir", "obj_dir")).expanduser().resolve()
     top = state["top_module"]
     binary_path = work_dir / f"V{top}"
