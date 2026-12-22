@@ -23,11 +23,11 @@ _DIAG_RE = re.compile(
 
 # UVM / SystemVerilog assertion / $error / $fatal log patterns
 _UVM_SUMMARY_ZERO_RE = re.compile(
-    r"^\s*(?:Number\s+of\s+.*\b)?UVM_(?:ERROR|FATAL)\b.*:\s*0\s*$",
+    r"^\s*(?:Number\s+of\s+(?:demoted|caught)\s+)?UVM_(?:ERROR|FATAL)(?:\s+reports)?\s*:\s*0\s*$",
     re.IGNORECASE,
 )
 _SIM_FAIL_RE = re.compile(
-    r"(?:UVM_ERROR(?!\b.*:\s*0\s*$)|UVM_FATAL(?!\b.*:\s*0\s*$)|%Error|\$error|\$fatal|ASSERTION FAILED|(?<!UVM_)\bERROR:)",
+    r"(?:UVM_ERROR(?!\s*(?:reports\s*)?:\s*0\s*$)|UVM_FATAL(?!\s*(?:reports\s*)?:\s*0\s*$)|%Error|\$error|\$fatal|ASSERTION FAILED|(?<!UVM_)\bERROR:)",
     re.IGNORECASE,
 )
 _TIME_RE = re.compile(r"(?:\[\s*(\d+)\s*\]|@\s*(\d+)\s*(?:ns|ps|fs|us)?|time[=:\s]+(\d+))", re.IGNORECASE)

@@ -584,13 +584,26 @@ def generate_testbench_scaffold(
     tb_name = f"tb_{dut_name}"
     ports = port_info["ports"]
 
-    # Detect clock and reset ports heuristically
-    clk_port = next((p["name"] for p in ports if p["direction"] == "INPUT" and ("clk" in p["name"].lower() or "clock" in p["name"].lower())), None)
-    rst_port = next((p["name"] for p in ports if p["direction"] == "INPUT" and ("rst" in p["name"].lower() or "reset" in p["name"].lower())), None)
+    # Detect clock and reset ports heuristically (prefer exact/primary names over clk_en / rst_done)
+    in_one_bit = [p["name"] for p in ports if p["direction"] == "INPUT" and p.get("width", 1) == 1]
+    in_all = [p["name"] for p in ports if p["direction"] == "INPUT"]
+    clk_candidates = in_one_bit or in_all
+    clk_port = (
+        next((n for n in clk_candidates if n.lower() in ("clk", "clock", "i_clk", "clk_i", "aclk", "pclk", "hclk", "s_axi_aclk")), None)
+        or next((n for n in clk_candidates if re.search(r"(?:^|_)(?:a|p|h|sys|core)?(?:clk|clock)(?:_i)?$", n.lower())), None)
+        or next((n for n in clk_candidates if ("clk" in n.lower() or "clock" in n.lower()) and not re.search(r"(?:en|enable|gate|div|sel|mux|ok|good|valid)", n.lower())), None)
+        or next((n for n in in_all if "clk" in n.lower() or "clock" in n.lower()), None)
+    )
+    rst_candidates = [n for n in (in_one_bit or in_all) if n != clk_port]
+    rst_port = (
+        next((n for n in rst_candidates if n.lower() in ("rst", "rst_n", "reset", "reset_n", "rstn", "resetn", "aresetn", "presetn", "hresetn", "i_rst", "i_rst_n", "rst_i", "rst_ni")), None)
+        or next((n for n in rst_candidates if re.search(r"(?:^|_)(?:a|p|h|sys|core)?(?:rst|reset)_?n?(?:_i|i)?$", n.lower())), None)
+        or next((n for n in in_all if n != clk_port and ("rst" in n.lower() or "reset" in n.lower())), None)
+    )
     rst_active_low = bool(
         rst_port
         and re.search(
-            r"(?:^n_?(?:rst|reset)|(?:rst|reset)_?n(?:$|_)|_n$)",
+            r"(?:^n_?(?:rst|reset)|(?:rst|reset)_?n(?:$|_|i$)|_ni?$)",
             rst_port.lower(),
         )
     )
