@@ -1516,15 +1516,15 @@
     },
     {
       "name": "toolardo",
-      "display_name": "Toolardo Agent Gateway",
-      "version": "0.1.3",
-      "description": "20 hosted file, data, image, PDF, spreadsheet, SQLite and molecular tools via an agent-friendly CLI; limited keyless beta",
+      "display_name": "Toolardo Agent CLI",
+      "version": "0.1.4",
+      "description": "20 hosted tools for AI agents: PDF, OCR, documents, datasets, images and molecular tasks; command-line file handling with small JSON summaries; limited keyless beta",
       "requires": "Python 3.10+ and HTTPS access to Toolardo; guest beta has shared quotas",
       "homepage": "https://toolardo.com/",
       "source_url": "https://github.com/toolardocom/toolardo-agent",
-      "install_cmd": "pip install git+https://github.com/toolardocom/toolardo-agent.git@4f7d33b2d0e065498f7ca07651db8b9ad90587bf",
+      "install_cmd": "pip install git+https://github.com/toolardocom/toolardo-agent.git@0d688512b5ebec8cb62657c953c713f383cf1df7",
       "entry_point": "toolardo",
-      "skill_md": "https://raw.githubusercontent.com/toolardocom/toolardo-agent/4f7d33b2d0e065498f7ca07651db8b9ad90587bf/skills/toolardo/SKILL.md",
+      "skill_md": "https://raw.githubusercontent.com/toolardocom/toolardo-agent/0d688512b5ebec8cb62657c953c713f383cf1df7/skills/toolardo/SKILL.md",
       "category": "automation",
       "contributors": [
         {
