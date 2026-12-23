@@ -11,7 +11,7 @@ Agent-native CLI for the Godot game engine. Manage projects, scenes, exports, an
 ## Installation
 
 ```bash
-pip install git+https://github.com/HKUDS/CLI-Anything.git#subdirectory=godot/agent-harness
+pip install "git+https://github.com/HKUDS/CLI-Anything.git@34f519533bc175d2fe287ab8316b0dd99bb9cc43#subdirectory=godot/agent-harness"
 ```
 
 ## Requirements

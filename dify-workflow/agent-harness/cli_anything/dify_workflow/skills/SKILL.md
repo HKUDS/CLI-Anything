@@ -10,13 +10,13 @@ description: Wrapper for the Dify workflow DSL CLI. Create, inspect, validate, e
 Install the upstream Dify workflow CLI first:
 
 ```bash
-python -m pip install "dify-ai-workflow-tools @ git+https://github.com/Akabane71/dify-workflow-cli.git@main"
+python -m pip install "dify-ai-workflow-tools @ git+https://github.com/Akabane71/dify-workflow-cli.git@fa8a23607d8f89c0ea1d2034b0becc54c124ddd7"
 ```
 
 Then install the CLI-Anything harness:
 
 ```bash
-pip install git+https://github.com/HKUDS/CLI-Anything.git#subdirectory=dify-workflow/agent-harness
+pip install "git+https://github.com/HKUDS/CLI-Anything.git@34f519533bc175d2fe287ab8316b0dd99bb9cc43#subdirectory=dify-workflow/agent-harness"
 ```
 
 ## Usage

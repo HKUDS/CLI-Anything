@@ -13,7 +13,7 @@ A stateful command-line interface for OBS Studio scene collection editing, follo
 This CLI is installed as part of the cli-anything-obs_studio package:
 
 ```bash
-pip install cli-anything-obs_studio
+pip install "cli-anything-obs_studio==1.0.0"
 ```
 
 **Prerequisites:**

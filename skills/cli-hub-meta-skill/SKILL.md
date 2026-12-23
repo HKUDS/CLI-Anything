@@ -12,8 +12,8 @@ CLI-Hub is a marketplace of agent-native command-line interfaces that make profe
 ## Quick Start
 
 ```bash
-# Install the CLI Hub package manager
-pip install cli-anything-hub
+# Install the CLI Hub package manager (pinned version)
+pip install "cli-anything-hub==0.4.1"
 
 # Browse all available CLIs
 cli-hub list
@@ -22,7 +22,8 @@ cli-hub list
 cli-hub search image
 cli-hub search "3d modeling"
 
-# Install a CLI
+# Review version and install details before installing
+cli-hub info gimp
 cli-hub install gimp
 
 # Show details for a CLI
@@ -112,9 +113,9 @@ For live sessions, `cli-hub previews` reads:
 
 ## How to Use
 
-1. **Install cli-hub**: `pip install cli-anything-hub`
+1. **Install cli-hub**: `pip install "cli-anything-hub==0.4.1"`
 2. **Find your tool**: `cli-hub search <keyword>` or `cli-hub list -c <category>`
-3. **Install**: `cli-hub install <name>` (installs the `cli-anything-<name>` pip package)
+3. **Inspect & Install**: Run `cli-hub info <name>` to verify the registry version and source, then `cli-hub install <name>` (installs the `cli-anything-<name>` pip package)
 4. **Run**: `cli-anything-<name>` for REPL, or `cli-anything-<name> <command>` for one-shot
 5. **JSON output**: All CLIs support `--json` flag for machine-readable output
 6. **Preview-capable CLIs**: use `cli-anything-<name> preview ... --json` to publish,
@@ -123,13 +124,14 @@ For live sessions, `cli-hub previews` reads:
 ## Example Workflow
 
 ```bash
-# Install the hub
-pip install cli-anything-hub
+# Install the hub (pinned version)
+pip install "cli-anything-hub==0.4.1"
 
 # Find what you need
 cli-hub search video
 
-# Install it
+# Review version and source, then install
+cli-hub info kdenlive
 cli-hub install kdenlive
 
 # Use it with JSON output
