@@ -32,8 +32,11 @@ _UVM_CATCHER_RE = re.compile(
     r"^\s*Number\s+of\s+(?:demoted|caught)\s+UVM_(?:INFO|WARNING|ERROR|FATAL)\s+reports\s*:\s*\d+\s*$",
     re.IGNORECASE,
 )
+# UVM severity is matched at the record header (line start), never inside arbitrary
+# report message text (e.g. UVM_INFO mentioning UVM_ERROR). Zero-count summary rows
+# are exempted by _UVM_SUMMARY_ZERO_RE before this pattern is applied.
 _SIM_FAIL_RE = re.compile(
-    r"(?:UVM_ERROR(?!\s*(?:reports\s*)?:\s*0\s*$)|UVM_FATAL(?!\s*(?:reports\s*)?:\s*0\s*$)|%Error|\$error|\$fatal|ASSERTION FAILED|(?<!UVM_)\bERROR:)",
+    r"(?:^\s*UVM_(?:ERROR|FATAL)\b|%Error|\$error|\$fatal|ASSERTION FAILED|(?<!UVM_)\bERROR:)",
     re.IGNORECASE,
 )
 _TIME_RE = re.compile(r"(?:\[\s*(\d+)\s*\]|@\s*(\d+)\s*(?:ns|ps|fs|us)?|time[=:\s]+(\d+))", re.IGNORECASE)

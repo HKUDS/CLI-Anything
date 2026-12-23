@@ -363,7 +363,7 @@ class TestWaveformEngine:
             "$upscope $end\n"
             "$enddefinitions $end\n"
             '$dumpvars 0! 0" b0000 % $end\n'
-            '#10 x! 1" #20 b1010 % 0!\n'
+            '#10 x! 1" $comment 0! $end #20 b1010 % 0!\n'
         )
         hier = wave_mod.list_hierarchy(str(compact_vcd))
         assert hier["start_time"] == 0
@@ -457,6 +457,26 @@ class TestWaveformEngine:
         res2 = sim_mod.run_simulation(sess, cwd=str(tmp_path))
         assert res2["passed"] is False
         assert res2["failure_count"] == 1
+
+    def test_uvm_info_mentioning_error_not_failure(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb_info"
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            "echo 'UVM_INFO @ 0: reporter [CFG] Action for UVM_ERROR is UVM_NO_ACTION'\n"
+            "echo 'UVM_INFO @ 0: reporter [CFG] Action for UVM_FATAL is UVM_NO_ACTION'\n"
+            "echo '--- UVM Report Summary ---'\n"
+            "echo 'UVM_ERROR :    0'\n"
+            "echo 'UVM_FATAL :    0'\n"
+        )
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="uvm_info", top_module="tb_info", work_dir=str(fake_bin_dir))
+        res = sim_mod.run_simulation(sess, cwd=str(tmp_path))
+        assert res["passed"] is True
+        assert res["failure_count"] == 0
 
     def test_run_rejects_stale_build_after_input_change(self, tmp_path: Path):
         fake_bin_dir = tmp_path / "obj_dir"
@@ -807,22 +827,29 @@ class TestWaveformEngine:
             "$scope module top $end\n"
             "$var wire 4 % bus [3:0] $end\n"
             "$var wire 1 ! a $end\n"
+            "$var wire 4 !! bus2 [3:0] $end\n"
             "$upscope $end\n"
             "$enddefinitions $end\n"
             "#0\n"
             "b0000\n"
             "%\n"
             "0!\n"
+            "b0000\n"
+            "!!\n"
             "#10\n"
             "b1010\n"
             "% 1!\n"
+            "b0101\n"
+            "!!\n"
         )
-        at_0 = wave_mod.query_slice(str(wrapped), ["bus", "a"], start_time=0, end_time=0)
+        at_0 = wave_mod.query_slice(str(wrapped), ["bus", "a", "bus2"], start_time=0, end_time=0)
         assert at_0["samples"][0]["values"]["top.bus"] == "0x0"
         assert at_0["samples"][0]["values"]["top.a"] == "0x0"
-        at_10 = wave_mod.query_slice(str(wrapped), ["bus", "a"], start_time=10, end_time=10)
+        assert at_0["samples"][0]["values"]["top.bus2"] == "0x0"
+        at_10 = wave_mod.query_slice(str(wrapped), ["bus", "a", "bus2"], start_time=10, end_time=10)
         assert at_10["samples"][0]["values"]["top.bus"] == "0xa"
         assert at_10["samples"][0]["values"]["top.a"] == "0x1"
+        assert at_10["samples"][0]["values"]["top.bus2"] == "0x5"
 
     def test_resolver_refuses_when_latest_run_has_no_artifact(self, tmp_path: Path, monkeypatch):
         from cli_anything.verilator import verilator_cli

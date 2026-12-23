@@ -135,9 +135,9 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
             else:
                 if pending_vector is not None:
                     # Continuation of a vector/real record wrapped across lines:
-                    # the id code is a single printable character.
+                    # consume any declared identifier token (codes may be multi-char).
                     first_tok = line.split()
-                    if first_tok and len(first_tok[0]) == 1 and first_tok[0] in wf.changes:
+                    if first_tok and first_tok[0] in wf.changes:
                         id_code = first_tok[0]
                         if not wf.timestamps:
                             wf.timestamps.append(current_time)
@@ -155,9 +155,7 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
                     rest = line.split(None, 1)
                     if len(rest) < 2:
                         continue
-                    line = rest[1].split("$end", 1)[0].strip()
-                    if not line:
-                        continue
+                    line = rest[1]
 
                 # Value changes (scalar [01xXzZ]<id>, vector b<val> <id>, real r<val> <id>)
                 # and timestamps may share lines freely (`x! 1"`, `#0 0! #10 1!`);
@@ -166,6 +164,17 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
                 ti = 0
                 while ti < len(tokens):
                     tok = tokens[ti]
+                    if tok == "$comment":
+                        # Inline comment block: ignore tokens through $end; if the
+                        # block wraps, hand over to the line-level comment state.
+                        ti += 1
+                        while ti < len(tokens) and tokens[ti] != "$end":
+                            ti += 1
+                        if ti < len(tokens):
+                            ti += 1
+                        else:
+                            in_comment = True
+                        continue
                     if tok.startswith("#"):
                         try:
                             current_time = int(tok[1:])

@@ -4,9 +4,9 @@
 
 | File | Test Classes | Test Count | Focus |
 |------|-------------|------------|-------|
-| `test_core.py` | 6 | 28 | Unit tests for project lifecycle, waivers, filelist, diagnostics parser, VCD waveform queries, simulation execution integrity, AST pin tracing, CLI JSON error handling, coverage parser, GTKWave savefile |
+| `test_core.py` | 6 | 29 | Unit tests for project lifecycle, waivers, filelist, diagnostics parser, VCD waveform queries, simulation execution integrity, AST pin tracing, CLI JSON error handling, coverage parser, GTKWave savefile |
 | `test_full_e2e.py` | 2 | 5 | E2E workflows: real Verilator 5.x FIFO simulation, VCD queries, coverage merge/annotate, `--stats`, elaborated AST (`--json-only`) port/driver/load analysis, TB generation (incl. packed/unpacked arrays, native integral and real ports), `.vlt` waiver generation, CLI subprocess |
-| **Total** | **8** | **33** | |
+| **Total** | **8** | **34** | |
 
 ## Unit Tests (`test_core.py`)
 
@@ -22,15 +22,16 @@ All unit tests use synthetic in-memory data (`SAMPLE_VCD`, `SAMPLE_COV_DAT`). No
 ### TestDiagnosticsParser (1 test)
 - Parse `%Warning-<CODE>` and `%Error` lines into structured `{severity, code, file, line, column, message}` objects
 
-### TestWaveformEngine (18 tests)
+### TestWaveformEngine (19 tests)
 - Extract VCD scope hierarchy, timescale, and wildcard-filtered signal metadata (`wave hier`)
 - Query time-windowed signal slices with state reconstruction and hex/bin/dec radix formatting (`wave slice`)
 - Search timestamps satisfying multi-signal boolean conditions (`wave find`)
 - Detect signals in `X` or `Z` state at a specific timestamp (`wave check-x`)
 - Clean UVM runs with zero-count report summaries are not flagged as failures; recorded failed builds block `sim run`
-- Parse compact VCD bodies with multiple value-change records per line (`x! 1"`), multiple timestamps on one line (`#0 0! #10 1!`), values inside one-line `$dumpvars ... $end` blocks, and vector records wrapped across lines (`b1010` newline id) without dropping updates or corrupting transition times
+- Parse compact VCD bodies with multiple value-change records per line (`x! 1"`), multiple timestamps on one line (`#0 0! #10 1!`), values inside one-line `$dumpvars ... $end` blocks, inline `$comment ... $end` blocks, and vector records wrapped across lines with single- or multi-character id codes — without dropping updates, phantom transitions, or corrupting transition times
 - Execute the recorded successful-build binary after reopening a project from another working directory; reject overwritten binaries via mtime check
 - Nonzero UVM report-catcher statistics (demoted/caught reports) are not failures; genuine severity records are still detected
+- UVM severity matches at record headers only — UVM_INFO messages mentioning UVM_ERROR/UVM_FATAL do not fail passing runs
 - Compile-input changes mark the recorded build stale and block `sim run` until rebuild; undo restores runnability
 - Collector compile options (coverage enable/mode, trace enable/format/depth) invalidate the build; artifact filename changes do not
 - Undo invalidates restored `last_sim` artifact references whose files were replaced by later runs; automatic VCD/coverage path resolution and GTKWave export refuse invalidated artifacts instead of falling back to the replaced files (explicit overrides still work)
@@ -70,41 +71,42 @@ E2E tests invoke the real `verilator` and `verilator_coverage` binaries.
 ============================= test session starts ==============================
 platform linux -- Python 3.13.12, pytest-9.0.3, pluggy-1.5.0
 rootdir: verilator/agent-harness
-collected 33 items
+collected 34 items
 
-cli_anything/verilator/tests/test_core.py::TestSessionAndProject::test_create_save_open_project PASSED [  3%]
-cli_anything/verilator/tests/test_core.py::TestSessionAndProject::test_sources_defines_params_and_undo_redo PASSED [  6%]
-cli_anything/verilator/tests/test_core.py::TestSessionAndProject::test_set_top_rescopes_parameter_overrides PASSED [  9%]
-cli_anything/verilator/tests/test_core.py::TestSessionAndProject::test_generate_filelist PASSED [ 12%]
-cli_anything/verilator/tests/test_core.py::TestSessionAndProject::test_waiver_rule_management PASSED [ 15%]
-cli_anything/verilator/tests/test_core.py::TestDiagnosticsParser::test_parse_verilator_warnings_and_errors PASSED [ 18%]
-cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_vcd_hierarchy PASSED [ 21%]
-cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_vcd_slice_and_radix PASSED [ 24%]
-cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_vcd_find_condition PASSED [ 27%]
-cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_vcd_check_x PASSED [ 30%]
-cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_uvm_zero_summary_not_flagged_as_failure PASSED [ 33%]
-cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_vcd_compact_multirecord_lines PASSED [ 36%]
-cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_run_uses_recorded_build_binary_across_cwd PASSED [ 39%]
-cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_uvm_nonzero_catcher_stats_not_failures PASSED [ 42%]
-cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_run_rejects_stale_build_after_input_change PASSED [ 45%]
-cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_collector_config_invalidates_build PASSED [ 48%]
-cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_undo_invalidates_replaced_sim_artifacts PASSED [ 51%]
-cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_trace_rename_relocates_default_output PASSED [ 54%]
-cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_run_rejects_uncleanable_stale_artifacts PASSED [ 57%]
-cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_open_project_invalidates_replaced_artifacts PASSED [ 60%]
-cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_live_session_resolver_revalidates_artifacts PASSED [ 63%]
-cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_trace_rename_relocates_custom_output PASSED [ 66%]
-cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_vcd_wrapped_vector_records PASSED [ 69%]
-cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_resolver_refuses_when_latest_run_has_no_artifact PASSED [ 72%]
-cli_anything/verilator/tests/test_core.py::TestAstTracing::test_cell_pin_rw_counts_as_driver_and_load PASSED [ 75%]
-cli_anything/verilator/tests/test_core.py::TestCliJsonOutput::test_json_autosave_failure_emits_structured_error PASSED [ 78%]
-cli_anything/verilator/tests/test_core.py::TestCoverageAndGtkw::test_parse_and_summarize_coverage PASSED [ 81%]
-cli_anything/verilator/tests/test_core.py::TestCoverageAndGtkw::test_gtkw_generation PASSED [ 84%]
-cli_anything/verilator/tests/test_full_e2e.py::TestRealVerilatorPipeline::test_full_soc_fifo_verification_flow PASSED [ 87%]
-cli_anything/verilator/tests/test_full_e2e.py::TestRealVerilatorPipeline::test_ast_analysis_tbgen_and_waiver_generation PASSED [ 90%]
-cli_anything/verilator/tests/test_full_e2e.py::TestRealVerilatorPipeline::test_ast_tbgen_unpacked_array_ports PASSED [ 93%]
-cli_anything/verilator/tests/test_full_e2e.py::TestCliSubprocess::test_cli_json_commands PASSED [ 96%]
+cli_anything/verilator/tests/test_core.py::TestSessionAndProject::test_create_save_open_project PASSED [  2%]
+cli_anything/verilator/tests/test_core.py::TestSessionAndProject::test_sources_defines_params_and_undo_redo PASSED [  5%]
+cli_anything/verilator/tests/test_core.py::TestSessionAndProject::test_set_top_rescopes_parameter_overrides PASSED [  8%]
+cli_anything/verilator/tests/test_core.py::TestSessionAndProject::test_generate_filelist PASSED [ 11%]
+cli_anything/verilator/tests/test_core.py::TestSessionAndProject::test_waiver_rule_management PASSED [ 14%]
+cli_anything/verilator/tests/test_core.py::TestDiagnosticsParser::test_parse_verilator_warnings_and_errors PASSED [ 17%]
+cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_vcd_hierarchy PASSED [ 20%]
+cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_vcd_slice_and_radix PASSED [ 23%]
+cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_vcd_find_condition PASSED [ 26%]
+cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_vcd_check_x PASSED [ 29%]
+cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_uvm_zero_summary_not_flagged_as_failure PASSED [ 32%]
+cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_vcd_compact_multirecord_lines PASSED [ 35%]
+cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_run_uses_recorded_build_binary_across_cwd PASSED [ 38%]
+cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_uvm_nonzero_catcher_stats_not_failures PASSED [ 41%]
+cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_uvm_info_mentioning_error_not_failure PASSED [ 44%]
+cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_run_rejects_stale_build_after_input_change PASSED [ 47%]
+cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_collector_config_invalidates_build PASSED [ 50%]
+cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_undo_invalidates_replaced_sim_artifacts PASSED [ 52%]
+cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_trace_rename_relocates_default_output PASSED [ 55%]
+cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_run_rejects_uncleanable_stale_artifacts PASSED [ 58%]
+cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_open_project_invalidates_replaced_artifacts PASSED [ 61%]
+cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_live_session_resolver_revalidates_artifacts PASSED [ 64%]
+cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_trace_rename_relocates_custom_output PASSED [ 67%]
+cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_vcd_wrapped_vector_records PASSED [ 70%]
+cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_resolver_refuses_when_latest_run_has_no_artifact PASSED [ 73%]
+cli_anything/verilator/tests/test_core.py::TestAstTracing::test_cell_pin_rw_counts_as_driver_and_load PASSED [ 76%]
+cli_anything/verilator/tests/test_core.py::TestCliJsonOutput::test_json_autosave_failure_emits_structured_error PASSED [ 79%]
+cli_anything/verilator/tests/test_core.py::TestCoverageAndGtkw::test_parse_and_summarize_coverage PASSED [ 82%]
+cli_anything/verilator/tests/test_core.py::TestCoverageAndGtkw::test_gtkw_generation PASSED [ 85%]
+cli_anything/verilator/tests/test_full_e2e.py::TestRealVerilatorPipeline::test_full_soc_fifo_verification_flow PASSED [ 88%]
+cli_anything/verilator/tests/test_full_e2e.py::TestRealVerilatorPipeline::test_ast_analysis_tbgen_and_waiver_generation PASSED [ 91%]
+cli_anything/verilator/tests/test_full_e2e.py::TestRealVerilatorPipeline::test_ast_tbgen_unpacked_array_ports PASSED [ 94%]
+cli_anything/verilator/tests/test_full_e2e.py::TestCliSubprocess::test_cli_json_commands PASSED [ 97%]
 cli_anything/verilator/tests/test_full_e2e.py::TestCliSubprocess::test_cli_json_project_load_error PASSED [100%]
 
-============================== 33 passed in 4.42s ==============================
+============================== 34 passed in 4.70s ==============================
 ```
