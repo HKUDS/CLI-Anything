@@ -317,13 +317,16 @@ class TestRealVerilatorPipeline:
             "    input time time_i,\n"
             "    output byte byte_o,\n"
             "    input logic [1:0][7:0] packed_lanes,\n"
-            "    output logic [2:0][3:0] packed_dout\n"
+            "    output logic [2:0][3:0] packed_dout,\n"
+            "    input real vin,\n"
+            "    output real vout\n"
             ");\n"
             "    assign dout[0] = lanes[0];\n"
             "    assign dout[1] = lanes[1];\n"
             "    assign data_o = data_i;\n"
             "    assign byte_o = data_i[7:0];\n"
             "    assign packed_dout = packed_lanes[11:0];\n"
+            "    assign vout = vin;\n"
             "endmodule\n"
         )
         sess = Session()
@@ -355,6 +358,9 @@ class TestRealVerilatorPipeline:
         assert packed["range"] == "[1:0][7:0]"
         assert "logic [1:0][7:0] packed_lanes = '0;" in tb["sv_code"]
         assert "logic [2:0][3:0] packed_dout;" in tb["sv_code"]
+        # Real-valued ports keep their dtype instead of collapsing to one-bit logic
+        assert "real vin = 0.0;" in tb["sv_code"]
+        assert "real vout;" in tb["sv_code"]
 
         # The generated scaffold must actually compile against the array-ported DUT
         tb_file = tmp_path / "tb_array_dut.sv"

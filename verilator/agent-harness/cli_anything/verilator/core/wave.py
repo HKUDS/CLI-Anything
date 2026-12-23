@@ -132,18 +132,6 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
                     in_header = False
                     continue
             else:
-                if line.startswith("#"):
-                    parts = line[1:].split(None, 1)
-                    try:
-                        current_time = int(parts[0])
-                        if not wf.timestamps or wf.timestamps[-1] != current_time:
-                            wf.timestamps.append(current_time)
-                    except ValueError:
-                        pass
-                    if len(parts) < 2:
-                        continue
-                    # Timestamp may share the line with value changes (e.g. `#10 1!`)
-                    line = parts[1]
                 if line.startswith("$"):
                     # Dump directives may share the line with value records
                     # (e.g. `$dumpvars 0! $end`); consume the directive and keep
@@ -157,13 +145,22 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
                     if not line:
                         continue
 
-                # Value changes: scalar [01xXzZ]<id>, vector b<val> <id>, real r<val> <id>.
-                # Multiple records may share one line (e.g. `x! 1"`); tokenize independently
-                # of line boundaries so compact VCD files do not drop updates.
+                # Value changes (scalar [01xXzZ]<id>, vector b<val> <id>, real r<val> <id>)
+                # and timestamps may share lines freely (`x! 1"`, `#0 0! #10 1!`);
+                # tokenize independently of line boundaries so nothing is dropped.
                 tokens = line.split()
                 ti = 0
                 while ti < len(tokens):
                     tok = tokens[ti]
+                    if tok.startswith("#"):
+                        try:
+                            current_time = int(tok[1:])
+                            if not wf.timestamps or wf.timestamps[-1] != current_time:
+                                wf.timestamps.append(current_time)
+                        except ValueError:
+                            pass
+                        ti += 1
+                        continue
                     first = tok[0]
                     if first in "bBrR":
                         if ti + 1 >= len(tokens):

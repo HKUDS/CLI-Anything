@@ -362,10 +362,11 @@ class TestWaveformEngine:
             "$upscope $end\n"
             "$enddefinitions $end\n"
             '$dumpvars 0! 0" b0000 % $end\n'
-            '#10 x! 1"\n'
-            "#20\n"
-            "b1010 % 0!\n"
+            '#10 x! 1" #20 b1010 % 0!\n'
         )
+        hier = wave_mod.list_hierarchy(str(compact_vcd))
+        assert hier["start_time"] == 0
+        assert hier["end_time"] == 20
         at_0 = wave_mod.query_slice(str(compact_vcd), ["a", "b"], start_time=0, end_time=0)
         assert at_0["samples"][0]["values"]["top.a"] == "0x0"
         assert at_0["samples"][0]["values"]["top.b"] == "0x0"
@@ -709,6 +710,93 @@ class TestWaveformEngine:
             verilator_cli._resolve_vcd_path(None)
         with pytest.raises(ValueError, match="invalidated"):
             verilator_cli._resolve_cov_path(None)
+
+    def test_live_session_resolver_revalidates_artifacts(self, tmp_path: Path, monkeypatch):
+        from cli_anything.verilator import verilator_cli
+
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        vcd_body = (
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        good_vcd = tmp_path / "good.vcd"
+        good_vcd.write_text(vcd_body)
+        bad_vcd = tmp_path / "bad.vcd"
+        bad_vcd.write_text(vcd_body.replace("1!\n", "x!\n"))
+        good_cov = tmp_path / "good.dat"
+        good_cov.write_text(
+            "# SystemC::Coverage-3\n"
+            "C '\x01f\x02dut.sv\x01l\x021\x01type\x02line\x01page\x02v_line/dut\x01h\x02top.dut' 5\n"
+        )
+        bad_cov = tmp_path / "bad.dat"
+        bad_cov.write_text(good_cov.read_text().replace("' 5\n", "' 0\n"))
+        fake_bin.write_text(f"#!/bin/sh\ncp '{good_vcd}' sim.vcd\ncp '{good_cov}' coverage.dat\necho 'RUN_OK'\n")
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="live_a", top_module="tb", work_dir=str(fake_bin_dir))
+        proj_mod.configure_coverage(sess, enabled=True, mode="all")
+        run_dir = tmp_path / "runs"
+        res_a = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert res_a["passed"] is True
+
+        # Another live session overwrites the shared artifacts; this session stays open
+        fake_bin.write_text(f"#!/bin/sh\ncp '{bad_vcd}' sim.vcd\ncp '{bad_cov}' coverage.dat\necho 'RUN_OK'\n")
+        sess_b = Session()
+        proj_mod.create_project(sess_b, name="live_b", top_module="tb", work_dir=str(fake_bin_dir))
+        proj_mod.configure_coverage(sess_b, enabled=True, mode="all")
+        sim_mod.run_simulation(sess_b, cwd=str(run_dir))
+        for f in (res_a["trace_file"], res_a["coverage_file"]):
+            st = Path(f).stat()
+            os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+
+        # Automatic resolution/export must revalidate timestamps without reopen or undo
+        monkeypatch.setattr(verilator_cli, "_session", sess)
+        with pytest.raises(ValueError, match="invalidated"):
+            verilator_cli._resolve_vcd_path(None)
+        with pytest.raises(ValueError, match="invalidated"):
+            verilator_cli._resolve_cov_path(None)
+        with pytest.raises(ValueError, match="invalidated"):
+            gtkw_mod.export_gtkw_file(sess, str(tmp_path / "live.gtkw"))
+        assert sess.state["last_sim"]["passed"] is True
+
+    def test_trace_rename_relocates_custom_output(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        vcd_body = (
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        src_vcd = tmp_path / "src.vcd"
+        src_vcd.write_text(vcd_body)
+        # The scaffold hard-coded a custom dumpfile name before the rename
+        fake_bin.write_text(f"#!/bin/sh\ncp '{src_vcd}' initial.vcd\necho 'RUN_OK'\n")
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="custom_rename", top_module="tb", work_dir=str(fake_bin_dir))
+        sess.state["last_build"] = {
+            "success": True,
+            "binary": str(fake_bin),
+            "binary_mtime_ns": fake_bin.stat().st_mtime_ns,
+            "elapsed_sec": 0.1,
+        }
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="renamed.vcd")
+        run_dir = tmp_path / "runs"
+        run_dir.mkdir()
+        stale_other = run_dir / "other.vcd"
+        stale_other.write_text(vcd_body)
+
+        res = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert res["passed"] is True
+        assert res["trace_file"] == str(run_dir / "renamed.vcd")
+        assert (run_dir / "renamed.vcd").is_file()
+        assert not (run_dir / "initial.vcd").exists()
+        # Unrelated pre-existing traces are untouched, not relocated or published
+        assert stale_other.is_file()
 
 
 class TestAstTracing:

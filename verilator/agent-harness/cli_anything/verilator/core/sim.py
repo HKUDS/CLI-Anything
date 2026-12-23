@@ -516,6 +516,18 @@ def run_simulation(
         stale_targets.add(cov_target)
         stale_targets.add(default_cov)
 
+    # Snapshot existing trace artifacts so post-run freshness can be verified even
+    # when the testbench's literal $dumpfile differs from the configured name.
+    pre_run_traces: dict[Path, tuple[int, int]] = {}
+    if trace_enabled:
+        for f in run_dir.iterdir():
+            if f.is_file() and f.suffix in (".vcd", ".fst"):
+                try:
+                    st = f.stat()
+                    pre_run_traces[f] = (st.st_mtime_ns, st.st_size)
+                except OSError:
+                    pass
+
     for stale_cand in stale_targets:
         if stale_cand.is_file():
             try:
@@ -579,12 +591,24 @@ def run_simulation(
         cov_target.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(default_cov), str(cov_target))
 
-    # The testbench's literal $dumpfile may still use the default name after a
-    # trace-config rename; relocate the freshly emitted default trace to the
-    # configured target (both candidates were purged before the run).
-    if trace_enabled and not trace_target.is_file() and default_trace.is_file():
-        trace_target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(default_trace), str(trace_target))
+    # The testbench's literal $dumpfile may still use a previous name after a
+    # trace-config rename; relocate the single freshly emitted trace artifact
+    # (new or modified since the pre-run snapshot) to the configured target.
+    if trace_enabled and not trace_target.is_file():
+        fresh_traces: list[Path] = []
+        for f in run_dir.iterdir():
+            if not f.is_file() or f.suffix not in (".vcd", ".fst"):
+                continue
+            try:
+                st = f.stat()
+            except OSError:
+                continue
+            prev = pre_run_traces.get(f)
+            if prev is None or (st.st_mtime_ns, st.st_size) != prev:
+                fresh_traces.append(f)
+        if len(fresh_traces) == 1:
+            trace_target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(fresh_traces[0]), str(trace_target))
 
     fresh_trace = trace_target if (trace_enabled and trace_target.is_file()) else None
     fresh_cov = cov_target if (cov_enabled and cov_target.is_file()) else None

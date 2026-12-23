@@ -452,6 +452,8 @@ def _resolve_vcd_path(vcd_file: str | None) -> str:
     session = get_session()
     if session.is_open:
         state = session.require_open()
+        # Another live session may have overwritten the artifacts since the run
+        session._invalidate_stale_sim_artifacts()
         last_sim = state.get("last_sim") or {}
         if last_sim.get("trace_file"):
             return last_sim["trace_file"]
@@ -533,6 +535,7 @@ def _resolve_cov_path(dat_file: str | None) -> str:
     session = get_session()
     if session.is_open:
         state = session.require_open()
+        session._invalidate_stale_sim_artifacts()
         last_sim = state.get("last_sim") or {}
         if last_sim.get("coverage_file"):
             return last_sim["coverage_file"]

@@ -107,6 +107,7 @@ def export_gtkw_file(
 ) -> dict[str, Any]:
     """Render a valid GTKWave .gtkw savefile with signal groups, colors, radixes, and named markers."""
     state = session.require_open()
+    session._invalidate_stale_sim_artifacts()
     gtkw_cfg = state.get("gtkw", {})
     last_sim = state.get("last_sim") or {}
     if dumpfile:

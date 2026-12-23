@@ -669,6 +669,15 @@ def generate_testbench_scaffold(
     ]
 
     for p in ports:
+        pname = p["name"]
+        if p.get("dtype") in ("real", "realtime", "shortreal"):
+            # Real-valued ports keep their dtype; a logic declaration cannot
+            # represent fractional stimulus or observations.
+            if p["direction"] == "INPUT":
+                lines.append(f"    {p['dtype']} {pname} = 0.0;")
+            else:
+                lines.append(f"    {p['dtype']} {pname};")
+            continue
         rng = p["range"]
         if not rng and p.get("width", 1) > 1:
             # Native integral dtypes (int/integer) carry no explicit packed range;
@@ -676,7 +685,6 @@ def generate_testbench_scaffold(
             rng = f"[{p['width'] - 1}:0]"
         rng_s = f" {rng}" if rng else ""
         urng = f" {p['unpacked']}" if p.get("unpacked") else ""
-        pname = p["name"]
         if pname == clk_port:
             lines.append(f"    logic{rng_s} {pname} = 0;")
         elif pname == rst_port:
