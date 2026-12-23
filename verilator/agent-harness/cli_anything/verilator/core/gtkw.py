@@ -108,8 +108,18 @@ def export_gtkw_file(
     """Render a valid GTKWave .gtkw savefile with signal groups, colors, radixes, and named markers."""
     state = session.require_open()
     gtkw_cfg = state.get("gtkw", {})
-    last_sim_trace = (state.get("last_sim") or {}).get("trace_file")
-    vcd_file = dumpfile or last_sim_trace or gtkw_cfg.get("dumpfile") or state.get("trace", {}).get("file", "sim.vcd")
+    last_sim = state.get("last_sim") or {}
+    if dumpfile:
+        vcd_file = dumpfile
+    elif last_sim.get("trace_file"):
+        vcd_file = last_sim["trace_file"]
+    elif last_sim.get("trace_invalidated"):
+        raise ValueError(
+            "The restored simulation's waveform was replaced by a later run and its reference "
+            "invalidated. Pass --dumpfile explicitly or re-run 'sim run'."
+        )
+    else:
+        vcd_file = gtkw_cfg.get("dumpfile") or state.get("trace", {}).get("file", "sim.vcd")
     vcd_abs = str(Path(vcd_file).expanduser().resolve())
 
     lines: list[str] = [

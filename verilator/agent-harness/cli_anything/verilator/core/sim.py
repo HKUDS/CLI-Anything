@@ -501,6 +501,8 @@ def run_simulation(
 
     trace_cfg_p = Path(state.get("trace", {}).get("file", "sim.vcd")).expanduser()
     trace_target = trace_cfg_p.resolve() if trace_cfg_p.is_absolute() else (run_dir / trace_cfg_p).resolve()
+    trace_fmt = state.get("trace", {}).get("format", "vcd")
+    default_trace = (run_dir / f"sim.{trace_fmt}").resolve()
 
     cov_cfg_p = Path(state.get("coverage", {}).get("dat_file", "coverage.dat")).expanduser()
     cov_target = cov_cfg_p.resolve() if cov_cfg_p.is_absolute() else (run_dir / cov_cfg_p).resolve()
@@ -509,6 +511,7 @@ def run_simulation(
     stale_targets: set[Path] = set()
     if trace_enabled:
         stale_targets.add(trace_target)
+        stale_targets.add(default_trace)
     if cov_enabled:
         stale_targets.add(cov_target)
         stale_targets.add(default_cov)
@@ -570,6 +573,13 @@ def run_simulation(
     if cov_enabled and not cov_target.is_file() and default_cov.is_file():
         cov_target.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(default_cov), str(cov_target))
+
+    # The testbench's literal $dumpfile may still use the default name after a
+    # trace-config rename; relocate the freshly emitted default trace to the
+    # configured target (both candidates were purged before the run).
+    if trace_enabled and not trace_target.is_file() and default_trace.is_file():
+        trace_target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(default_trace), str(trace_target))
 
     fresh_trace = trace_target if (trace_enabled and trace_target.is_file()) else None
     fresh_cov = cov_target if (cov_enabled and cov_target.is_file()) else None

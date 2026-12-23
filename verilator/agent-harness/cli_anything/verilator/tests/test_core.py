@@ -565,6 +565,50 @@ class TestWaveformEngine:
         assert verilator_cli._resolve_vcd_path(str(good_vcd)) == str(good_vcd)
         assert verilator_cli._resolve_cov_path(str(good_cov)) == str(good_cov)
 
+        # GTKWave export must also refuse the invalidated fallback, honoring explicit overrides
+        with pytest.raises(ValueError, match="invalidated"):
+            gtkw_mod.export_gtkw_file(sess, str(tmp_path / "auto.gtkw"))
+        res_g = gtkw_mod.export_gtkw_file(sess, str(tmp_path / "explicit.gtkw"), dumpfile=str(good_vcd))
+        assert res_g["dumpfile"] == str(good_vcd.resolve())
+
+    def test_trace_rename_relocates_default_output(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        vcd_body = (
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        src_vcd = tmp_path / "src.vcd"
+        src_vcd.write_text(vcd_body)
+        # The testbench still dumps the default literal name after a trace-config rename
+        fake_bin.write_text(f"#!/bin/sh\ncp '{src_vcd}' sim.vcd\necho 'RUN_OK'\n")
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="trace_rename", top_module="tb", work_dir=str(fake_bin_dir))
+        sess.state["last_build"] = {
+            "success": True,
+            "binary": str(fake_bin),
+            "binary_mtime_ns": fake_bin.stat().st_mtime_ns,
+            "elapsed_sec": 0.1,
+        }
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="renamed.vcd")
+        run_dir = tmp_path / "runs"
+        res = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert res["passed"] is True
+        assert res["trace_file"] == str(run_dir / "renamed.vcd")
+        assert (run_dir / "renamed.vcd").is_file()
+        assert not (run_dir / "sim.vcd").exists()
+
+        # A pre-existing default trace must be purged, not published, when the run writes nothing
+        fake_bin.write_text("#!/bin/sh\necho 'RUN_OK'\n")
+        sess.state["last_build"]["binary_mtime_ns"] = fake_bin.stat().st_mtime_ns
+        (run_dir / "sim.vcd").write_text(vcd_body)
+        res2 = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert res2["trace_file"] is None
+        assert not (run_dir / "sim.vcd").exists()
+
 
 class TestAstTracing:
     def test_cell_pin_rw_counts_as_driver_and_load(self, tmp_path: Path, monkeypatch):

@@ -641,19 +641,24 @@ def generate_testbench_scaffold(
     ]
 
     for p in ports:
-        rng = f" {p['range']}" if p["range"] else ""
+        rng = p["range"]
+        if not rng and p.get("width", 1) > 1:
+            # Native integral dtypes (int/integer) carry no explicit packed range;
+            # synthesize one from the elaborated width so stimulus is not truncated.
+            rng = f"[{p['width'] - 1}:0]"
+        rng_s = f" {rng}" if rng else ""
         urng = f" {p['unpacked']}" if p.get("unpacked") else ""
         pname = p["name"]
         if pname == clk_port:
-            lines.append(f"    logic{rng} {pname} = 0;")
+            lines.append(f"    logic{rng_s} {pname} = 0;")
         elif pname == rst_port:
             init_v = "0" if rst_active_low else "1"
-            lines.append(f"    logic{rng} {pname} = {init_v};")
+            lines.append(f"    logic{rng_s} {pname} = {init_v};")
         elif p["direction"] == "INPUT":
             init_v = "'{default: '0}" if p.get("unpacked") else "'0"
-            lines.append(f"    logic{rng} {pname}{urng} = {init_v};")
+            lines.append(f"    logic{rng_s} {pname}{urng} = {init_v};")
         else:
-            lines.append(f"    logic{rng} {pname}{urng};")
+            lines.append(f"    logic{rng_s} {pname}{urng};")
 
     if clk_port:
         lines.extend([
