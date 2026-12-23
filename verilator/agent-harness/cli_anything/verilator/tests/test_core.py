@@ -348,10 +348,8 @@ class TestWaveformEngine:
             "$var wire 4 % bus [3:0] $end\n"
             "$upscope $end\n"
             "$enddefinitions $end\n"
-            "#0\n"
-            '0! 0" b0000 %\n'
-            "#10\n"
-            'x! 1"\n'
+            '#0 0! 0" b0000 %\n'
+            '#10 x! 1"\n'
             "#20\n"
             "b1010 % 0!\n"
         )
@@ -505,7 +503,9 @@ class TestWaveformEngine:
         proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="other.vcd")
         assert sim_mod.run_simulation(sess, cwd=str(tmp_path))["passed"] is True
 
-    def test_undo_invalidates_replaced_sim_artifacts(self, tmp_path: Path):
+    def test_undo_invalidates_replaced_sim_artifacts(self, tmp_path: Path, monkeypatch):
+        from cli_anything.verilator import verilator_cli
+
         fake_bin_dir = tmp_path / "obj_dir"
         fake_bin_dir.mkdir(parents=True)
         fake_bin = fake_bin_dir / "Vtb"
@@ -517,30 +517,53 @@ class TestWaveformEngine:
         good_vcd.write_text(vcd_body)
         bad_vcd = tmp_path / "bad.vcd"
         bad_vcd.write_text(vcd_body.replace("1!\n", "x!\n"))
-        fake_bin.write_text(f"#!/bin/sh\ncp '{good_vcd}' sim.vcd\necho 'RUN_OK'\n")
+        good_cov = tmp_path / "good.dat"
+        good_cov.write_text(
+            "# SystemC::Coverage-3\n"
+            "C '\x01f\x02dut.sv\x01l\x021\x01type\x02line\x01page\x02v_line/dut\x01h\x02top.dut' 5\n"
+        )
+        bad_cov = tmp_path / "bad.dat"
+        bad_cov.write_text(good_cov.read_text().replace("' 5\n", "' 0\n"))
+        fake_bin.write_text(f"#!/bin/sh\ncp '{good_vcd}' sim.vcd\ncp '{good_cov}' coverage.dat\necho 'RUN_OK'\n")
         fake_bin.chmod(0o755)
 
         sess = Session()
         proj_mod.create_project(sess, name="undo_artifacts", top_module="tb", work_dir=str(fake_bin_dir))
+        proj_mod.configure_coverage(sess, enabled=True, mode="all")
         run_dir = tmp_path / "runs"
         res_a = sim_mod.run_simulation(sess, cwd=str(run_dir))
         assert res_a["passed"] is True
         trace_a = res_a["trace_file"]
+        cov_a = res_a["coverage_file"]
         assert trace_a and Path(trace_a).is_file()
+        assert cov_a and Path(cov_a).is_file()
 
-        # A second run replaces the waveform with different content
-        fake_bin.write_text(f"#!/bin/sh\ncp '{bad_vcd}' sim.vcd\necho 'RUN_OK'\n")
+        # A second run replaces both artifacts with different content
+        fake_bin.write_text(f"#!/bin/sh\ncp '{bad_vcd}' sim.vcd\ncp '{bad_cov}' coverage.dat\necho 'RUN_OK'\n")
         res_b = sim_mod.run_simulation(sess, cwd=str(run_dir))
         assert res_b["trace_file"] == trace_a
-        st = Path(trace_a).stat()
-        os.utime(trace_a, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+        assert res_b["coverage_file"] == cov_a
+        for f in (trace_a, cov_a):
+            st = Path(f).stat()
+            os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
 
-        # Undo restores the earlier successful record, but its artifact reference must
-        # be invalidated because the file now holds the later run's measurements
+        # Undo restores the earlier successful record, but its artifact references must
+        # be invalidated because the files now hold the later run's measurements
         sess.undo()
         last_sim = sess.state["last_sim"]
         assert last_sim["passed"] is True
         assert last_sim["trace_file"] is None
+        assert last_sim["coverage_file"] is None
+
+        # Automatic path resolution must refuse the invalidated artifacts instead of
+        # falling back to the same replaced files via the configured names
+        monkeypatch.setattr(verilator_cli, "_session", sess)
+        with pytest.raises(ValueError, match="invalidated"):
+            verilator_cli._resolve_vcd_path(None)
+        with pytest.raises(ValueError, match="invalidated"):
+            verilator_cli._resolve_cov_path(None)
+        assert verilator_cli._resolve_vcd_path(str(good_vcd)) == str(good_vcd)
+        assert verilator_cli._resolve_cov_path(str(good_cov)) == str(good_cov)
 
 
 class TestAstTracing:

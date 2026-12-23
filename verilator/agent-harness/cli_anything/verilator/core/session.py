@@ -164,7 +164,10 @@ class Session:
         last_sim = state.get("last_sim") if isinstance(state, dict) else None
         if not isinstance(last_sim, dict):
             return
-        for key, mtime_key in (("trace_file", "trace_mtime_ns"), ("coverage_file", "coverage_mtime_ns")):
+        for key, mtime_key, flag_key in (
+            ("trace_file", "trace_mtime_ns", "trace_invalidated"),
+            ("coverage_file", "coverage_mtime_ns", "coverage_invalidated"),
+        ):
             fpath = last_sim.get(key)
             recorded = last_sim.get(mtime_key)
             if not fpath or recorded is None:
@@ -176,6 +179,7 @@ class Session:
             if current != recorded:
                 last_sim[key] = None
                 last_sim[mtime_key] = None
+                last_sim[flag_key] = True
 
     def undo(self) -> dict[str, Any]:
         state = self.require_open()

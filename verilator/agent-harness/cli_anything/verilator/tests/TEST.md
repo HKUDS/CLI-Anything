@@ -27,12 +27,12 @@ All unit tests use synthetic in-memory data (`SAMPLE_VCD`, `SAMPLE_COV_DAT`). No
 - Search timestamps satisfying multi-signal boolean conditions (`wave find`)
 - Detect signals in `X` or `Z` state at a specific timestamp (`wave check-x`)
 - Clean UVM runs with zero-count report summaries are not flagged as failures; recorded failed builds block `sim run`
-- Parse compact VCD bodies with multiple value-change records per line (`x! 1"`) without dropping updates
+- Parse compact VCD bodies with multiple value-change records per line (`x! 1"`) and timestamps sharing a line with changes (`#10 1!`) without dropping updates
 - Execute the recorded successful-build binary after reopening a project from another working directory; reject overwritten binaries via mtime check
 - Nonzero UVM report-catcher statistics (demoted/caught reports) are not failures; genuine severity records are still detected
 - Compile-input changes mark the recorded build stale and block `sim run` until rebuild; undo restores runnability
 - Collector compile options (coverage enable/mode, trace enable/format/depth) invalidate the build; artifact filename changes do not
-- Undo invalidates restored `last_sim` artifact references whose files were replaced by later runs
+- Undo invalidates restored `last_sim` artifact references whose files were replaced by later runs; automatic VCD/coverage path resolution refuses invalidated artifacts instead of falling back to the replaced files
 
 ### TestAstTracing (1 test)
 - Bidirectional (`RW`) cell pin references count as both drivers and loads; `RD`/`WR` stay exclusive (synthetic AST, no backend)
@@ -85,5 +85,5 @@ cli_anything/verilator/tests/test_full_e2e.py::TestRealVerilatorPipeline::test_a
 cli_anything/verilator/tests/test_full_e2e.py::TestRealVerilatorPipeline::test_ast_tbgen_unpacked_array_ports PASSED [ 95%]
 cli_anything/verilator/tests/test_full_e2e.py::TestCliSubprocess::test_cli_json_commands PASSED [100%]
 
-============================== 23 passed in 10.47s ==============================
+============================== 23 passed in 9.25s ==============================
 ```

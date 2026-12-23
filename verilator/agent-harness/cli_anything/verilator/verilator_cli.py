@@ -447,6 +447,11 @@ def _resolve_vcd_path(vcd_file: str | None) -> str:
         last_sim = state.get("last_sim") or {}
         if last_sim.get("trace_file"):
             return last_sim["trace_file"]
+        if last_sim.get("trace_invalidated"):
+            raise ValueError(
+                "The restored simulation's waveform was replaced by a later run and its reference "
+                "invalidated. Pass --vcd <file.vcd> explicitly or re-run 'sim run'."
+            )
         return state.get("trace", {}).get("file", "sim.vcd")
     raise ValueError("Specify --vcd <file.vcd> or open a project with a trace file.")
 
@@ -523,6 +528,11 @@ def _resolve_cov_path(dat_file: str | None) -> str:
         last_sim = state.get("last_sim") or {}
         if last_sim.get("coverage_file"):
             return last_sim["coverage_file"]
+        if last_sim.get("coverage_invalidated"):
+            raise ValueError(
+                "The restored simulation's coverage data was replaced by a later run and its reference "
+                "invalidated. Pass --dat <file.dat> explicitly or re-run 'sim run'."
+            )
         return state.get("coverage", {}).get("dat_file", "coverage.dat")
     return "coverage.dat"
 

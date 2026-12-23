@@ -133,13 +133,17 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
                     continue
             else:
                 if line.startswith("#"):
+                    parts = line[1:].split(None, 1)
                     try:
-                        current_time = int(line[1:].strip())
+                        current_time = int(parts[0])
                         if not wf.timestamps or wf.timestamps[-1] != current_time:
                             wf.timestamps.append(current_time)
                     except ValueError:
                         pass
-                    continue
+                    if len(parts) < 2:
+                        continue
+                    # Timestamp may share the line with value changes (e.g. `#10 1!`)
+                    line = parts[1]
                 if line.startswith("$"):
                     # Ignore $dumpvars, $end, $dumpon, $dumpoff lines in body
                     continue
