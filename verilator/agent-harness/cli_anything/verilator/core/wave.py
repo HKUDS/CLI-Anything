@@ -144,33 +144,33 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
                     # Ignore $dumpvars, $end, $dumpon, $dumpoff lines in body
                     continue
 
-                # Value change: either scalar [01xXzZ]<id> or vector [bBrR]<val> <id>
-                first = line[0]
-                if first in "01xXzZ":
-                    val = first.lower()
-                    id_code = line[1:].strip()
+                # Value changes: scalar [01xXzZ]<id>, vector b<val> <id>, real r<val> <id>.
+                # Multiple records may share one line (e.g. `x! 1"`); tokenize independently
+                # of line boundaries so compact VCD files do not drop updates.
+                tokens = line.split()
+                ti = 0
+                while ti < len(tokens):
+                    tok = tokens[ti]
+                    first = tok[0]
+                    if first in "bBrR":
+                        if ti + 1 >= len(tokens):
+                            break
+                        id_code = tokens[ti + 1]
+                        val = tok[1:].lower()
+                        if first in "rR":
+                            val = "r" + val
+                        ti += 2
+                    elif first in "01xXzZ":
+                        val = first.lower()
+                        id_code = tok[1:]
+                        ti += 1
+                    else:
+                        ti += 1
+                        continue
                     if id_code in wf.changes:
                         if not wf.timestamps:
                             wf.timestamps.append(current_time)
                         _record_change(wf.changes[id_code], current_time, val)
-                elif first in "bB":
-                    parts = line.split()
-                    if len(parts) >= 2:
-                        val = parts[0][1:].lower()
-                        id_code = parts[1]
-                        if id_code in wf.changes:
-                            if not wf.timestamps:
-                                wf.timestamps.append(current_time)
-                            _record_change(wf.changes[id_code], current_time, val)
-                elif first in "rR":
-                    parts = line.split()
-                    if len(parts) >= 2:
-                        val = "r" + parts[0][1:]
-                        id_code = parts[1]
-                        if id_code in wf.changes:
-                            if not wf.timestamps:
-                                wf.timestamps.append(current_time)
-                            _record_change(wf.changes[id_code], current_time, val)
 
     if not saw_vcd_header:
         raise ValueError(

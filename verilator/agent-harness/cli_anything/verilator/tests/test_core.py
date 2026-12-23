@@ -335,6 +335,75 @@ class TestWaveformEngine:
         with pytest.raises(RuntimeError, match="build failed"):
             sim_mod.run_simulation(sess, cwd=str(tmp_path))
 
+    def test_vcd_compact_multirecord_lines(self, tmp_path: Path):
+        # Multiple value-change records may share one line (e.g. `x! 1"`); none may be dropped
+        compact_vcd = tmp_path / "compact.vcd"
+        compact_vcd.write_text(
+            "$timescale 1ns $end\n"
+            "$scope module top $end\n"
+            '$var wire 1 ! a $end\n'
+            '$var wire 1 " b $end\n'
+            "$var wire 4 % bus [3:0] $end\n"
+            "$upscope $end\n"
+            "$enddefinitions $end\n"
+            "#0\n"
+            '0! 0" b0000 %\n'
+            "#10\n"
+            'x! 1"\n'
+            "#20\n"
+            "b1010 % 0!\n"
+        )
+        at_10 = wave_mod.query_slice(str(compact_vcd), ["a", "b"], start_time=10, end_time=10)
+        assert at_10["samples"][0]["values"]["top.a"] == "0bx"
+        assert at_10["samples"][0]["values"]["top.b"] == "0x1"
+
+        x_scan = wave_mod.check_x_states(str(compact_vcd), timestamp=10)
+        assert x_scan["x_signal_count"] == 1
+        assert x_scan["x_signals"][0]["path"] == "top.a"
+
+        at_20 = wave_mod.query_slice(str(compact_vcd), ["bus", "a"], start_time=20, end_time=20)
+        assert at_20["samples"][0]["values"]["top.bus"] == "0xa"
+        assert at_20["samples"][0]["values"]["top.a"] == "0x0"
+
+    def test_run_uses_recorded_build_binary_across_cwd(self, tmp_path: Path, monkeypatch):
+        build_dir = tmp_path / "build_area" / "obj_dir"
+        build_dir.mkdir(parents=True)
+        real_bin = build_dir / "Vtb"
+        real_bin.write_text("#!/bin/sh\necho 'REAL_BUILD_OK'\n")
+        real_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="cross_cwd", top_module="tb")
+        sess.state["last_build"] = {
+            "success": True,
+            "binary": str(real_bin),
+            "binary_mtime_ns": real_bin.stat().st_mtime_ns,
+            "elapsed_sec": 0.1,
+        }
+        proj_file = tmp_path / "cross_cwd.json"
+        sess.save_project(str(proj_file))
+
+        # Reopen from another cwd whose relative obj_dir holds an unrelated executable
+        other_cwd = tmp_path / "elsewhere"
+        decoy_dir = other_cwd / "obj_dir"
+        decoy_dir.mkdir(parents=True)
+        decoy = decoy_dir / "Vtb"
+        decoy.write_text("#!/bin/sh\necho 'DECOY_BUILD'\n")
+        decoy.chmod(0o755)
+        monkeypatch.chdir(other_cwd)
+
+        sess2 = Session()
+        sess2.open_project(str(proj_file))
+        res = sim_mod.run_simulation(sess2)
+        assert res["passed"] is True
+        assert "REAL_BUILD_OK" in res["stdout_lines"]
+        assert "DECOY_BUILD" not in res["stdout_lines"]
+
+        # An overwritten recorded binary (mtime changed) must be rejected, not executed
+        real_bin.write_text("#!/bin/sh\necho 'OVERWRITTEN_BUILD'\n")
+        with pytest.raises(RuntimeError, match="does not match the active project state"):
+            sim_mod.run_simulation(sess2)
+
 
 class TestCoverageAndGtkw:
     def test_parse_and_summarize_coverage(self, tmp_path: Path):

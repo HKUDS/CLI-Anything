@@ -377,7 +377,8 @@ def trace_signal_drivers_and_loads(
             stype = st.get("type", "")
             if stype == "ALWAYS":
                 kw = st.get("keyword", "always")
-                for sentree in st.get("sentreep", []):
+                # Verilator <=5.03x nests SENTREEs under "sensesp"; newer releases use "sentreep"
+                for sentree in (st.get("sentreep") or st.get("sensesp") or []):
                     for senitem in sentree.get("sensesp", []):
                         edge_type = senitem.get("edgeType", "ANY")
                         for r in _collect_varrefs(senitem.get("sensp", []), access_filter="RD"):

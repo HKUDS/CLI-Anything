@@ -443,6 +443,13 @@ def run_simulation(
     work_dir = Path(state.get("work_dir", "obj_dir")).expanduser().resolve()
     top = state["top_module"]
     binary_path = work_dir / f"V{top}"
+    # Prefer the recorded successful-build artifact (absolute path) so reopening a
+    # saved project from another working directory still runs the correct binary
+    # instead of a same-named executable under the caller's relative work_dir.
+    if isinstance(last_build, dict) and last_build.get("success") and last_build.get("binary"):
+        recorded_binary = Path(last_build["binary"]).expanduser()
+        if recorded_binary.is_file():
+            binary_path = recorded_binary
 
     if not binary_path.is_file():
         raise FileNotFoundError(
