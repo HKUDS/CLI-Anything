@@ -652,6 +652,64 @@ class TestWaveformEngine:
         with pytest.raises(RuntimeError, match="Cannot remove previous simulation artifact"):
             sim_mod.run_simulation(sess, cwd=str(run_dir))
 
+    def test_open_project_invalidates_replaced_artifacts(self, tmp_path: Path, monkeypatch):
+        from cli_anything.verilator import verilator_cli
+
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        vcd_body = (
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        good_vcd = tmp_path / "good.vcd"
+        good_vcd.write_text(vcd_body)
+        bad_vcd = tmp_path / "bad.vcd"
+        bad_vcd.write_text(vcd_body.replace("1!\n", "x!\n"))
+        good_cov = tmp_path / "good.dat"
+        good_cov.write_text(
+            "# SystemC::Coverage-3\n"
+            "C '\x01f\x02dut.sv\x01l\x021\x01type\x02line\x01page\x02v_line/dut\x01h\x02top.dut' 5\n"
+        )
+        bad_cov = tmp_path / "bad.dat"
+        bad_cov.write_text(good_cov.read_text().replace("' 5\n", "' 0\n"))
+        fake_bin.write_text(f"#!/bin/sh\ncp '{good_vcd}' sim.vcd\ncp '{good_cov}' coverage.dat\necho 'RUN_OK'\n")
+        fake_bin.chmod(0o755)
+
+        sess_a = Session()
+        proj_mod.create_project(sess_a, name="proj_a", top_module="tb", work_dir=str(fake_bin_dir))
+        proj_mod.configure_coverage(sess_a, enabled=True, mode="all")
+        run_dir = tmp_path / "shared_runs"
+        res_a = sim_mod.run_simulation(sess_a, cwd=str(run_dir))
+        assert res_a["passed"] is True
+        proj_a_file = tmp_path / "a.json"
+        sess_a.save_project(str(proj_a_file))
+
+        # A second project runs in the same directory and overwrites both artifacts
+        fake_bin.write_text(f"#!/bin/sh\ncp '{bad_vcd}' sim.vcd\ncp '{bad_cov}' coverage.dat\necho 'RUN_OK'\n")
+        sess_b = Session()
+        proj_mod.create_project(sess_b, name="proj_b", top_module="tb", work_dir=str(fake_bin_dir))
+        proj_mod.configure_coverage(sess_b, enabled=True, mode="all")
+        res_b = sim_mod.run_simulation(sess_b, cwd=str(run_dir))
+        assert res_b["trace_file"] == res_a["trace_file"]
+        assert res_b["coverage_file"] == res_a["coverage_file"]
+        for f in (res_a["trace_file"], res_a["coverage_file"]):
+            st = Path(f).stat()
+            os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+
+        # Reopening the first project must reject the other run's measurements
+        sess_re = Session()
+        sess_re.open_project(str(proj_a_file))
+        last_sim = sess_re.state["last_sim"]
+        assert last_sim["passed"] is True
+        assert last_sim["trace_file"] is None
+        assert last_sim["coverage_file"] is None
+        monkeypatch.setattr(verilator_cli, "_session", sess_re)
+        with pytest.raises(ValueError, match="invalidated"):
+            verilator_cli._resolve_vcd_path(None)
+        with pytest.raises(ValueError, match="invalidated"):
+            verilator_cli._resolve_cov_path(None)
+
 
 class TestAstTracing:
     def test_cell_pin_rw_counts_as_driver_and_load(self, tmp_path: Path, monkeypatch):

@@ -125,6 +125,9 @@ class Session:
         self.modified = False
         self._undo_stack.clear()
         self._redo_stack.clear()
+        # Another project may have overwritten the shared run directory's artifacts
+        # since this project was saved; reject mismatched measurements on load.
+        self._invalidate_stale_sim_artifacts()
         return self.state
 
     def save_project(self, path: str | None = None) -> str:
