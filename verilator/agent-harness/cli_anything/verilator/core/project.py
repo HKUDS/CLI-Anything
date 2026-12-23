@@ -18,7 +18,20 @@ def _invalidate_build(state: dict[str, Any]) -> None:
     if isinstance(last_build, dict):
         last_build["stale"] = True
     else:
-        state["last_build"] = None
+        # No active build record (e.g. the first build was undone) — record an
+        # explicit marker so run_simulation cannot fall back to an executable
+        # left on disk by an earlier build of different compile inputs.
+        state["last_build"] = {
+            "success": None,
+            "stale": True,
+            "binary": None,
+            "binary_mtime_ns": None,
+        }
+
+
+def invalidate_build(state: dict[str, Any]) -> None:
+    """Public alias for compile-input invalidation used by other core modules."""
+    _invalidate_build(state)
 
 
 def create_project(
@@ -132,26 +145,37 @@ def set_top_module(session: Session, top_module: str) -> dict[str, Any]:
 
 def configure_trace(
     session: Session,
-    enabled: bool = True,
-    fmt: str = "vcd",
+    enabled: bool | None = None,
+    fmt: str | None = None,
     trace_file: str | None = None,
-    depth: int = 99,
+    depth: int | None = None,
 ) -> dict[str, Any]:
+    """Update trace settings; omitted arguments keep their current value."""
     state = session.require_open()
-    if fmt not in ("vcd", "fst"):
+    if fmt is not None and fmt not in ("vcd", "fst"):
         raise ValueError(f"Unsupported trace format '{fmt}'. Choose 'vcd' or 'fst'.")
     session.snapshot(f"configure_trace(enabled={enabled}, fmt={fmt})")
     prev = state["trace"]
+    prev_fmt = prev.get("format", "vcd")
+    new_enabled = prev.get("enabled", True) if enabled is None else enabled
+    new_fmt = prev_fmt if fmt is None else fmt
+    new_depth = prev.get("depth", 99) if depth is None else depth
+    if trace_file is not None:
+        new_file = trace_file
+    else:
+        cur_file = prev.get("file", f"sim.{prev_fmt}")
+        # Only follow the format when the filename is still the generated default
+        new_file = f"sim.{new_fmt}" if cur_file == f"sim.{prev_fmt}" else cur_file
     # enable/format/depth change the Verilator compile flags; the artifact filename does not
     compile_changed = (
-        prev.get("enabled", True) != enabled
-        or prev.get("format", "vcd") != fmt
-        or prev.get("depth", 99) != depth
+        prev.get("enabled", True) != new_enabled
+        or prev_fmt != new_fmt
+        or prev.get("depth", 99) != new_depth
     )
-    state["trace"]["enabled"] = enabled
-    state["trace"]["format"] = fmt
-    state["trace"]["file"] = trace_file or f"sim.{fmt}"
-    state["trace"]["depth"] = depth
+    state["trace"]["enabled"] = new_enabled
+    state["trace"]["format"] = new_fmt
+    state["trace"]["file"] = new_file
+    state["trace"]["depth"] = new_depth
     state["gtkw"]["dumpfile"] = state["trace"]["file"]
     if compile_changed:
         _invalidate_build(state)
@@ -160,23 +184,27 @@ def configure_trace(
 
 def configure_coverage(
     session: Session,
-    enabled: bool = True,
-    mode: str = "all",
-    dat_file: str = "coverage.dat",
+    enabled: bool | None = None,
+    mode: str | None = None,
+    dat_file: str | None = None,
 ) -> dict[str, Any]:
+    """Update coverage settings; omitted arguments keep their current value."""
     state = session.require_open()
-    if mode not in ("all", "line", "toggle", "user"):
+    if mode is not None and mode not in ("all", "line", "toggle", "user"):
         raise ValueError(f"Unsupported coverage mode '{mode}'. Choose all, line, toggle, or user.")
     session.snapshot(f"configure_coverage(enabled={enabled}, mode={mode})")
     prev = state["coverage"]
+    new_enabled = prev.get("enabled", False) if enabled is None else enabled
+    new_mode = prev.get("mode", "all") if mode is None else mode
+    new_dat = prev.get("dat_file", "coverage.dat") if dat_file is None else dat_file
     # enable/mode change the Verilator compile flags; the output .dat filename does not
     compile_changed = (
-        prev.get("enabled", False) != enabled
-        or prev.get("mode", "all") != mode
+        prev.get("enabled", False) != new_enabled
+        or prev.get("mode", "all") != new_mode
     )
-    state["coverage"]["enabled"] = enabled
-    state["coverage"]["mode"] = mode
-    state["coverage"]["dat_file"] = dat_file
+    state["coverage"]["enabled"] = new_enabled
+    state["coverage"]["mode"] = new_mode
+    state["coverage"]["dat_file"] = new_dat
     if compile_changed:
         _invalidate_build(state)
     return dict(state["coverage"])
@@ -219,6 +247,8 @@ def add_waiver_file(session: Session, waiver_path: str) -> dict[str, Any]:
     waivers = state.setdefault("waivers", [])
     if norm not in waivers:
         waivers.append(norm)
+        # Waivers are verilator command-line inputs: the recorded build no longer matches
+        _invalidate_build(state)
     return {
         "added": norm,
         "waivers": list(waivers),
@@ -267,6 +297,9 @@ def append_waiver_rule(
     waivers = state.setdefault("waivers", [])
     if attach and str(p) not in waivers:
         waivers.append(str(p))
+    if str(p) in waivers:
+        # An attached waiver (new or rewritten) changes the verilator command line
+        _invalidate_build(state)
 
     return {
         "waiver_file": str(p),

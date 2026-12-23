@@ -39,6 +39,28 @@ _NATIVE_INT_WIDTHS: dict[str, int] = {
 }
 
 
+def _unsupported_dtype(t: dict[str, Any]) -> dict[str, Any]:
+    """Type info for dtypes whose width cannot be resolved from the AST dump."""
+    return {
+        "type_kind": t.get("type"),
+        "name": t.get("name") or t.get("keyword") or "logic",
+        "range": "",
+        "width": None,
+        "signed": False,
+        "unpacked": "",
+        "unsupported": True,
+    }
+
+
+def _module_name_map(tree: dict[str, Any]) -> dict[str, str]:
+    """Map module node addresses to names; real CELL nodes reference `modp`."""
+    names: dict[str, str] = {}
+    for m in tree.get("modulesp", []):
+        if m.get("type") == "MODULE" and m.get("addr"):
+            names[m["addr"]] = m.get("origName") or m.get("name", "")
+    return names
+
+
 def _build_type_map(tree: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Build a lookup map from dtype address '(O)' to resolved width, range, and keyword.
 
@@ -78,6 +100,41 @@ def _build_type_map(tree: dict[str, Any]) -> dict[str, dict[str, Any]]:
                     "range": decl + elem.get("range", ""),
                     "width": count * elem.get("width", 1),
                 }
+        if t.get("type") == "REFDTYPE":
+            # Typedef reference: size from the target, keep the typedef name
+            inner = _resolve(t.get("refDTypep") or t.get("dtypep"), depth + 1)
+            if inner is None:
+                return _unsupported_dtype(t)
+            return {**inner, "name": t.get("name") or inner.get("name", "logic")}
+        if t.get("type") == "ENUMDTYPE":
+            # Enum values are packed vectors of the base type, but a scaffold cannot
+            # legally connect a plain vector to an enum port without a cast.
+            inner = _resolve(t.get("refDTypep"), depth + 1)
+            if inner is None:
+                return _unsupported_dtype(t)
+            return {
+                **inner,
+                "type_kind": "ENUMDTYPE",
+                "name": t.get("name") or inner.get("name", "logic"),
+                "unsupported": True,
+            }
+        if t.get("type") in ("STRUCTDTYPE", "UNIONDTYPE"):
+            members = t.get("membersp", []) or []
+            infos = [_resolve(m.get("dtypep"), depth + 1) for m in members]
+            # Verilator does not dump member sub-dtypes, so an unresolvable member
+            # means the width is unknown — never fall back to a one-bit scalar.
+            if members and all(i is not None for i in infos) and t.get("packed", True) is not False:
+                widths = [(i.get("width") or 1) for i in infos if i is not None]
+                width = max(widths) if t.get("type") == "UNIONDTYPE" else sum(widths)
+                return {
+                    "type_kind": t.get("type"),
+                    "name": t.get("name") or t.get("keyword") or "logic",
+                    "range": "",
+                    "width": width,
+                    "signed": False,
+                    "unpacked": "",
+                }
+            return _unsupported_dtype(t)
         rng = t.get("range", "")
         width = 1
         if ":" in rng:
@@ -93,7 +150,9 @@ def _build_type_map(tree: dict[str, Any]) -> dict[str, dict[str, Any]]:
             "name": t.get("name") or t.get("keyword") or "logic",
             "range": f"[{rng}]" if rng else "",
             "width": width,
-            "signed": bool(t.get("signed", False)),
+            # Verilator does not dump a `signed` field; native integral keywords
+            # are signed by default.
+            "signed": bool(t.get("signed", False)) or t.get("keyword") in _NATIVE_INT_WIDTHS,
             "unpacked": "",
         }
 
@@ -123,6 +182,7 @@ def generate_ast_json(session: Session) -> tuple[dict[str, Any], dict[str, Any],
         exe,
         "--json-only",
         "--sv",
+        "--timing",
         "-Wno-fatal",
         "--Mdir",
         str(work_dir),
@@ -130,6 +190,8 @@ def generate_ast_json(session: Session) -> tuple[dict[str, Any], dict[str, Any],
         top,
     ]
     cmd.extend(_build_common_args(state))
+    # Honor project-level flags last so they win (e.g. --no-timing)
+    cmd.extend(state.get("verilator_flags", []))
 
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0 or not tree_path.is_file():
@@ -162,6 +224,7 @@ def list_ast_modules(session: Session) -> dict[str, Any]:
     """List all elaborated modules, instance cells, parameters, and hierarchy levels."""
     tree, meta, tree_path = generate_ast_json(session)
     files_map = meta.get("files", {})
+    mod_names = _module_name_map(tree)
     modules_out: list[dict[str, Any]] = []
 
     for m in tree.get("modulesp", []):
@@ -178,7 +241,7 @@ def list_ast_modules(session: Session) -> dict[str, Any]:
             if stype == "CELL":
                 cells.append({
                     "instance": stmt.get("origName") or stmt.get("name", ""),
-                    "module": stmt.get("modName", ""),
+                    "module": mod_names.get(stmt.get("modp", ""), stmt.get("modName", "")),
                 })
             elif stype == "VAR":
                 if stmt.get("isParam") or stmt.get("varType") in ("GPARAM", "LPARAM"):
@@ -243,7 +306,7 @@ def list_module_ports(session: Session, module_name: str | None = None) -> dict[
                 "name": var_name,
                 "var_type": stmt.get("varType", "GPARAM"),
                 "dtype": tinfo["name"],
-                "width": tinfo["width"],
+                "width": tinfo.get("width"),
                 "value": const_val,
                 "line": loc["line"],
             })
@@ -254,8 +317,9 @@ def list_module_ports(session: Session, module_name: str | None = None) -> dict[
                 "dtype": tinfo["name"],
                 "range": tinfo["range"],
                 "unpacked": tinfo.get("unpacked", ""),
-                "width": tinfo["width"],
+                "width": tinfo.get("width"),
                 "signed": tinfo["signed"],
+                "unsupported": bool(tinfo.get("unsupported", False)),
                 "line": loc["line"],
             })
         else:
@@ -263,7 +327,7 @@ def list_module_ports(session: Session, module_name: str | None = None) -> dict[
                 "name": var_name,
                 "dtype": tinfo["name"],
                 "range": tinfo["range"],
-                "width": tinfo["width"],
+                "width": tinfo.get("width"),
                 "line": loc["line"],
             })
 
@@ -405,6 +469,7 @@ def trace_signal_drivers_and_loads(
     tree, meta, _ = generate_ast_json(session)
     files_map = meta.get("files", {})
     type_map = _build_type_map(tree)
+    mod_names = _module_name_map(tree)
 
     target_modules = (
         [_find_module_node(tree, module_name)]
@@ -537,13 +602,27 @@ def trace_signal_drivers_and_loads(
                 rhs_names = sorted({r.get("name", "") for r in rhs_refs})
                 loc = _parse_loc(st.get("loc", ""), files_map)
 
+                # Verilator rewrites a single-statement if/else into an assignment
+                # whose RHS root is a COND; surface that condition as a guard.
+                assign_guards = list(cond_stack)
+                rhs_root = st.get("rhsp") or []
+                if (
+                    isinstance(rhs_root, list)
+                    and rhs_root
+                    and isinstance(rhs_root[0], dict)
+                    and rhs_root[0].get("type") == "COND"
+                ):
+                    cond_str = _format_ast_expr(rhs_root[0].get("condp", []))
+                    if cond_str:
+                        assign_guards.append(f"cond({cond_str})")
+
                 if signal_name in lhs_names:
                     drivers.append({
                         "module": mod_label,
                         "assign_type": stype,
                         "process": proc_kind,
                         "rhs_signals": rhs_names,
-                        "guard_conditions": list(cond_stack),
+                        "guard_conditions": list(assign_guards),
                         "file": loc["file"],
                         "line": loc["line"],
                         "column": loc["column"],
@@ -554,7 +633,7 @@ def trace_signal_drivers_and_loads(
                         "kind": "assign_rhs",
                         "process": proc_kind,
                         "drives_lhs": lhs_names,
-                        "guard_conditions": list(cond_stack),
+                        "guard_conditions": list(assign_guards),
                         "file": loc["file"],
                         "line": loc["line"],
                     })
@@ -564,13 +643,13 @@ def trace_signal_drivers_and_loads(
                         "kind": "assign_lhs_index",
                         "process": proc_kind,
                         "drives_lhs": lhs_names,
-                        "guard_conditions": list(cond_stack),
+                        "guard_conditions": list(assign_guards),
                         "file": loc["file"],
                         "line": loc["line"],
                     })
             elif stype == "CELL":
                 inst_name = st.get("origName") or st.get("name", "")
-                sub_mod = st.get("modName", "")
+                sub_mod = mod_names.get(st.get("modp", ""), st.get("modName", ""))
                 for pin in st.get("pinsp", []):
                     pin_name = pin.get("name", "")
                     loc = _parse_loc(pin.get("loc", ""), files_map)
@@ -603,6 +682,23 @@ def trace_signal_drivers_and_loads(
                     child_val = st.get(child_key)
                     if isinstance(child_val, list) and child_val:
                         _walk_stmts(child_val, mod_label, proc_kind, cond_stack)
+                # System tasks ($display/$write/...) and assertions carry their
+                # operand reads in expression keys rather than statement lists.
+                for expr_key in ("fmtp", "exprsp", "argsp", "condp"):
+                    expr_val = st.get(expr_key)
+                    if not (isinstance(expr_val, list) and expr_val):
+                        continue
+                    for r in _collect_varrefs(expr_val, access_filter="RD"):
+                        if r.get("name") == signal_name:
+                            loc = _parse_loc(st.get("loc", ""), files_map)
+                            loads.append({
+                                "module": mod_label,
+                                "kind": "system_task",
+                                "process": proc_kind,
+                                "target": st.get("name") or stype,
+                                "file": loc["file"],
+                                "line": loc["line"],
+                            })
 
     for mod in target_modules:
         mod_label = mod.get("origName") or mod.get("name", "")
@@ -616,7 +712,7 @@ def trace_signal_drivers_and_loads(
                     "direction": stmt.get("direction", "NONE"),
                     "dtype": tinfo["name"],
                     "range": tinfo["range"],
-                    "width": tinfo["width"],
+                    "width": tinfo.get("width"),
                     "decl_file": loc["file"],
                     "decl_line": loc["line"],
                 }
@@ -682,6 +778,11 @@ def generate_testbench_scaffold(
 
     for p in ports:
         pname = p["name"]
+        if p.get("unsupported"):
+            raise ValueError(
+                f"Port '{pname}' uses dtype '{p.get('dtype')}' which cannot be scaffolded as a "
+                "packed vector. Declare it with a typedef or connect it manually."
+            )
         if p.get("dtype") in ("real", "realtime", "shortreal"):
             # Real-valued ports keep their dtype; a logic declaration cannot
             # represent fractional stimulus or observations.
@@ -732,7 +833,10 @@ def generate_testbench_scaffold(
         elif p.get("value") is not None:
             raw_v = str(p["value"])
             v_clean = raw_v.lower()
-            if p.get("dtype") in ("int", "integer") and v_clean.startswith("32'sh"):
+            if p.get("dtype") == "string":
+                # Verilator JSON escapes the quotes of string constants
+                val_str = '"' + raw_v.replace('\\"', '"').strip('"') + '"'
+            elif p.get("dtype") in ("int", "integer") and v_clean.startswith("32'sh"):
                 try:
                     val_str = str(int(v_clean.split("'sh", 1)[1].replace("_", ""), 16))
                 except ValueError:

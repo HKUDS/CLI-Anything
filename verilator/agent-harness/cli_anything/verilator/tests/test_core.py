@@ -17,6 +17,16 @@ from cli_anything.verilator.core import wave as wave_mod
 from cli_anything.verilator.core.session import Session
 
 
+def _record_build(sess: Session, binary: Path) -> None:
+    """Record a successful build artifact for the fake binary under test."""
+    sess.state["last_build"] = {
+        "success": True,
+        "binary": str(binary),
+        "binary_mtime_ns": binary.stat().st_mtime_ns,
+        "elapsed_sec": 0.1,
+    }
+
+
 SAMPLE_VCD = """\
 $date
    Mon Dec 21 00:00:00 2026
@@ -458,6 +468,73 @@ class TestWaveformEngine:
         assert res2["passed"] is False
         assert res2["failure_count"] == 1
 
+    def test_config_commands_preserve_unspecified_options(self, tmp_path: Path):
+        sess = Session()
+        proj_mod.create_project(sess, name="cfg", top_module="tb", trace_format="fst")
+        assert sess.state["trace"]["format"] == "fst"
+
+        # Changing only the filename must not reset format or depth
+        res = proj_mod.configure_trace(sess, trace_file="waves/out.fst")
+        assert res["format"] == "fst"
+        assert res["file"] == "waves/out.fst"
+        assert res["depth"] == 99
+
+        # Changing only depth must not rename the waveform
+        res = proj_mod.configure_trace(sess, depth=5)
+        assert res["file"] == "waves/out.fst"
+        assert res["depth"] == 5
+
+        proj_mod.configure_coverage(sess, enabled=True, mode="toggle", dat_file="cov/my.dat")
+        # Disabling coverage must not discard mode or dat path
+        res = proj_mod.configure_coverage(sess, enabled=False)
+        assert res["mode"] == "toggle"
+        assert res["dat_file"] == "cov/my.dat"
+
+        # A format switch follows the generated default name only
+        proj_mod.configure_trace(sess, trace_file=None, fmt="vcd")
+        assert sess.state["trace"]["file"] == "waves/out.fst"
+
+    def test_attaching_waiver_invalidates_build(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        fake_bin.write_text("#!/bin/sh\necho 'RUN_OK'\n")
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="waiver_stale", top_module="tb", work_dir=str(fake_bin_dir))
+        _record_build(sess, fake_bin)
+        assert sim_mod.run_simulation(sess, cwd=str(tmp_path))["passed"] is True
+
+        vlt = tmp_path / "w.vlt"
+        vlt.write_text("`verilator_config\nlint_off -rule WIDTH\n")
+        proj_mod.add_waiver_file(sess, str(vlt))
+        # Waivers are verilator command-line inputs: the recorded build no longer applies
+        with pytest.raises(RuntimeError, match="compile inputs changed"):
+            sim_mod.run_simulation(sess, cwd=str(tmp_path))
+
+        # Re-attaching a file that is already attached changes nothing and must not
+        # invalidate a matching build record
+        sess.undo()
+        _record_build(sess, fake_bin)
+        proj_mod.add_waiver_file(sess, str(vlt))
+        _record_build(sess, fake_bin)
+        proj_mod.add_waiver_file(sess, str(vlt))
+        assert sim_mod.run_simulation(sess, cwd=str(tmp_path))["passed"] is True
+
+    def test_open_project_fills_missing_keys(self, tmp_path: Path):
+        partial = tmp_path / "partial.json"
+        partial.write_text(json.dumps({"top_module": "top", "sources": []}))
+        sess = Session()
+        state = sess.open_project(str(partial))
+        # Missing sections are defaulted instead of raising KeyError in later commands
+        assert state["name"] == "soc_tb"
+        assert state["trace"]["file"] == "sim.vcd"
+        assert state["coverage"]["enabled"] is False
+        assert state["defines"] == {}
+        assert state["waivers"] == []
+        assert proj_mod.get_project_info(sess)["top_module"] == "top"
+
     def test_uvm_info_mentioning_error_not_failure(self, tmp_path: Path):
         fake_bin_dir = tmp_path / "obj_dir"
         fake_bin_dir.mkdir(parents=True)
@@ -568,6 +645,7 @@ class TestWaveformEngine:
         sess = Session()
         proj_mod.create_project(sess, name="undo_artifacts", top_module="tb", work_dir=str(fake_bin_dir))
         proj_mod.configure_coverage(sess, enabled=True, mode="all")
+        _record_build(sess, fake_bin)
         run_dir = tmp_path / "runs"
         res_a = sim_mod.run_simulation(sess, cwd=str(run_dir))
         assert res_a["passed"] is True
@@ -578,6 +656,7 @@ class TestWaveformEngine:
 
         # A second run replaces both artifacts with different content
         fake_bin.write_text(f"#!/bin/sh\ncp '{bad_vcd}' sim.vcd\ncp '{bad_cov}' coverage.dat\necho 'RUN_OK'\n")
+        _record_build(sess, fake_bin)
         res_b = sim_mod.run_simulation(sess, cwd=str(run_dir))
         assert res_b["trace_file"] == trace_a
         assert res_b["coverage_file"] == cov_a
@@ -701,6 +780,7 @@ class TestWaveformEngine:
         sess_a = Session()
         proj_mod.create_project(sess_a, name="proj_a", top_module="tb", work_dir=str(fake_bin_dir))
         proj_mod.configure_coverage(sess_a, enabled=True, mode="all")
+        _record_build(sess_a, fake_bin)
         run_dir = tmp_path / "shared_runs"
         res_a = sim_mod.run_simulation(sess_a, cwd=str(run_dir))
         assert res_a["passed"] is True
@@ -712,6 +792,7 @@ class TestWaveformEngine:
         sess_b = Session()
         proj_mod.create_project(sess_b, name="proj_b", top_module="tb", work_dir=str(fake_bin_dir))
         proj_mod.configure_coverage(sess_b, enabled=True, mode="all")
+        _record_build(sess_b, fake_bin)
         res_b = sim_mod.run_simulation(sess_b, cwd=str(run_dir))
         assert res_b["trace_file"] == res_a["trace_file"]
         assert res_b["coverage_file"] == res_a["coverage_file"]
@@ -759,6 +840,7 @@ class TestWaveformEngine:
         sess = Session()
         proj_mod.create_project(sess, name="live_a", top_module="tb", work_dir=str(fake_bin_dir))
         proj_mod.configure_coverage(sess, enabled=True, mode="all")
+        _record_build(sess, fake_bin)
         run_dir = tmp_path / "runs"
         res_a = sim_mod.run_simulation(sess, cwd=str(run_dir))
         assert res_a["passed"] is True
@@ -768,6 +850,7 @@ class TestWaveformEngine:
         sess_b = Session()
         proj_mod.create_project(sess_b, name="live_b", top_module="tb", work_dir=str(fake_bin_dir))
         proj_mod.configure_coverage(sess_b, enabled=True, mode="all")
+        _record_build(sess_b, fake_bin)
         sim_mod.run_simulation(sess_b, cwd=str(run_dir))
         for f in (res_a["trace_file"], res_a["coverage_file"]):
             st = Path(f).stat()
@@ -851,6 +934,151 @@ class TestWaveformEngine:
         assert at_10["samples"][0]["values"]["top.a"] == "0x1"
         assert at_10["samples"][0]["values"]["top.bus2"] == "0x5"
 
+    def test_vcd_multiline_comment_terminator_records(self, tmp_path: Path):
+        # A multiline comment may close on a line that also carries later records
+        vcd = tmp_path / "cmt.vcd"
+        vcd.write_text(
+            "$timescale 1ns $end\n"
+            "$scope module top $end\n"
+            "$var wire 1 ! a $end\n"
+            "$upscope $end\n"
+            "$enddefinitions $end\n"
+            "#0 0! $comment ignored\n"
+            "$end #10 1!\n"
+        )
+        hier = wave_mod.list_hierarchy(str(vcd))
+        assert hier["end_time"] == 10
+        at_10 = wave_mod.query_slice(str(vcd), ["a"], start_time=10, end_time=10)
+        assert at_10["samples"][0]["values"]["top.a"] == "0x1"
+
+    def test_input_change_without_build_record_blocks_run(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        fake_bin.write_text("#!/bin/sh\necho 'COMPILED_WIDTH=8'\n")
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="unbuilt", top_module="tb", work_dir=str(fake_bin_dir))
+        assert sess.state["last_build"] is None
+
+        # An executable from an earlier (undone) build still sits in work_dir; a
+        # compile-input change must not let run fall back to it
+        proj_mod.set_parameter(sess, "WIDTH", "16")
+        with pytest.raises(RuntimeError, match="compile inputs changed"):
+            sim_mod.run_simulation(sess, cwd=str(tmp_path))
+
+    def test_trace_rename_relocates_nested_output(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        vcd_body = (
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        src_vcd = tmp_path / "src.vcd"
+        src_vcd.write_text(vcd_body)
+        # The scaffold dumps below the run directory under its original name
+        fake_bin.write_text(
+            f"#!/bin/sh\nmkdir -p waves\ncp '{src_vcd}' waves/initial.vcd\necho 'RUN_OK'\n"
+        )
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="nested_rename", top_module="tb", work_dir=str(fake_bin_dir))
+        sess.state["last_build"] = {
+            "success": True,
+            "binary": str(fake_bin),
+            "binary_mtime_ns": fake_bin.stat().st_mtime_ns,
+            "elapsed_sec": 0.1,
+        }
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="waves/renamed.vcd")
+        run_dir = tmp_path / "runs"
+        res = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert res["passed"] is True
+        assert res["trace_file"] == str(run_dir / "waves" / "renamed.vcd")
+        assert (run_dir / "waves" / "renamed.vcd").is_file()
+        assert not (run_dir / "waves" / "initial.vcd").exists()
+
+    def test_vcd_header_and_directive_line_remainders(self, tmp_path: Path):
+        # Records may follow $enddefinitions and plain $end directives on one line
+        vcd = tmp_path / "compact_end.vcd"
+        vcd.write_text(
+            "$timescale 1ns $end #0\n"
+            "$scope module top $end\n"
+            "$var wire 1 ! a $end\n"
+            "$var wire 8 # d [7:0] $end\n"
+            "$upscope $end\n"
+            "$enddefinitions $end #0 0! b00000000 #\n"
+            "#10\n"
+            "$end #20\n"
+            "1!\n"
+            "b00000001 #\n"
+        )
+        wf = wave_mod.parse_vcd(str(vcd))
+        assert wf.timescale == "1ns"
+        assert wf.timestamps == [0, 10, 20]
+        assert wf.changes["!"] == [(0, "0"), (20, "1")]
+        assert wf.changes["#"] == [(0, "00000000"), (20, "00000001")]
+        assert wf.end_time == 20
+
+    def test_vcd_wrapped_header_declarations(self, tmp_path: Path):
+        # Header commands are whitespace-separated and may wrap physical lines
+        vcd = tmp_path / "wrapped_header.vcd"
+        vcd.write_text(
+            "$timescale 1 ns\n$end\n"
+            "$scope module\ntop $end\n"
+            "$var wire 8 #\nd [7:0] $end\n"
+            "$upscope $end\n"
+            "$enddefinitions $end\n"
+            "#0\nb00000001 #\n"
+        )
+        wf = wave_mod.parse_vcd(str(vcd))
+        assert wf.timescale == "1ns"
+        assert "top.d" in wf.signals_by_path
+        assert wf.changes["#"] == [(0, "00000001")]
+        assert "top" in wf.scopes
+
+    def test_vcd_hierarchy_pattern_scope_and_empty_scopes(self, tmp_path: Path):
+        vcd = tmp_path / "hier.vcd"
+        vcd.write_text(
+            "$timescale 1ns $end\n"
+            "$scope module top $end\n"
+            "$scope module $rootio $end\n"
+            "$upscope $end\n"
+            "$scope module dut $end\n"
+            "$var wire 1 ! arr[0] $end\n"
+            "$var wire 1 \" b $end\n"
+            "$upscope $end\n"
+            "$scope module dut2 $end\n"
+            "$var wire 1 # c $end\n"
+            "$upscope $end\n"
+            "$upscope $end\n"
+            "$enddefinitions $end\n"
+            "#0\n0! 0\" 0#\n"
+        )
+        # Literal array-element names must match even though fnmatch treats [0] as a class
+        assert wave_mod.list_hierarchy(str(vcd), pattern="arr[0]")["signal_count"] == 1
+        # Scope filtering must not leak sibling scopes sharing a string prefix
+        scoped = wave_mod.list_hierarchy(str(vcd), scope_prefix="top.dut")
+        assert [s["path"] for s in scoped["signals"]] == ["top.dut.arr[0]", "top.dut.b"]
+        # Scopes without signals of their own are still discoverable
+        assert "top.$rootio" in wave_mod.list_hierarchy(str(vcd))["scopes"]
+
+    def test_vcd_query_edge_windows(self, tmp_path: Path):
+        vcd = tmp_path / "edge.vcd"
+        vcd.write_text(
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        inverted = wave_mod.query_slice(str(vcd), ["a"], start_time=20, end_time=5)
+        assert inverted["sample_count"] == 0
+        assert inverted["samples"] == []
+        empty = wave_mod.query_slice(str(vcd), [], start_time=0, end_time=10)
+        assert empty["sample_count"] == 0
+        zero_limit = wave_mod.find_condition(str(vcd), ["a==1"], max_matches=0)
+        assert zero_limit["match_count"] == 0
+
     def test_resolver_refuses_when_latest_run_has_no_artifact(self, tmp_path: Path, monkeypatch):
         from cli_anything.verilator import verilator_cli
 
@@ -874,12 +1102,14 @@ class TestWaveformEngine:
         sess = Session()
         proj_mod.create_project(sess, name="no_artifact", top_module="tb", work_dir=str(fake_bin_dir))
         proj_mod.configure_coverage(sess, enabled=True, mode="all")
+        _record_build(sess, fake_bin)
         res_a = sim_mod.run_simulation(sess, cwd=str(tmp_path / "first"))
         assert res_a["trace_file"] and res_a["coverage_file"]
 
         # The latest run fails in another directory without producing artifacts;
         # the earlier files still exist but must not be auto-selected
         fake_bin.write_text("#!/bin/sh\nexit 1\n")
+        _record_build(sess, fake_bin)
         res_b = sim_mod.run_simulation(sess, cwd=str(tmp_path / "second"))
         assert res_b["passed"] is False
         assert res_b["trace_file"] is None
@@ -983,6 +1213,119 @@ class TestAstTracing:
         assert res["load_count"] == 2
         assert all(ld["kind"] == "case_item" for ld in res["loads"])
 
+    def test_packed_struct_port_width(self, tmp_path: Path, monkeypatch):
+        tree = {
+            "miscsp": [
+                {
+                    "type": "TYPETABLE",
+                    "typesp": [
+                        {
+                            "type": "STRUCTDTYPE",
+                            "name": "req_t",
+                            "addr": "(S)",
+                            "packed": True,
+                            "membersp": [
+                                {"type": "MEMBERDTYPE", "name": "data", "dtypep": "(D)"},
+                                {"type": "MEMBERDTYPE", "name": "valid", "dtypep": "(V)"},
+                            ],
+                        },
+                        {"type": "BASICDTYPE", "addr": "(D)", "keyword": "logic", "range": "7:0", "signed": False},
+                        {"type": "BASICDTYPE", "addr": "(V)", "keyword": "logic", "range": "", "signed": False},
+                    ],
+                }
+            ],
+            "modulesp": [
+                {
+                    "type": "MODULE",
+                    "name": "sdut",
+                    "origName": "sdut",
+                    "stmtsp": [
+                        {
+                            "type": "VAR",
+                            "origName": "req",
+                            "name": "req",
+                            "direction": "INPUT",
+                            "varType": "PORT",
+                            "dtypep": "(S)",
+                            "loc": "",
+                        },
+                        {
+                            "type": "VAR",
+                            "origName": "rsp",
+                            "name": "rsp",
+                            "direction": "OUTPUT",
+                            "varType": "PORT",
+                            "dtypep": "(S)",
+                            "loc": "",
+                        },
+                    ],
+                }
+            ],
+        }
+        monkeypatch.setattr(
+            ast_mod, "generate_ast_json",
+            lambda session: (tree, {"files": {}}, tmp_path / "Vsdut.tree.json"),
+        )
+        sess = Session()
+        proj_mod.create_project(sess, name="sdut", top_module="sdut")
+
+        ports = ast_mod.list_module_ports(sess)
+        req = next(p for p in ports["ports"] if p["name"] == "req")
+        assert req["width"] == 9
+        assert req["unsupported"] is False
+
+        tb = ast_mod.generate_testbench_scaffold(sess)
+        assert "logic [8:0] req = '0;" in tb["sv_code"]
+        assert "logic [8:0] rsp;" in tb["sv_code"]
+
+    def test_unpacked_composite_port_rejected(self, tmp_path: Path, monkeypatch):
+        tree = {
+            "miscsp": [
+                {
+                    "type": "TYPETABLE",
+                    "typesp": [
+                        {
+                            "type": "STRUCTDTYPE",
+                            "name": "raw_t",
+                            "addr": "(U)",
+                            "packed": False,
+                            "membersp": [
+                                {"type": "MEMBERDTYPE", "name": "data", "dtypep": "(D)"},
+                            ],
+                        },
+                        {"type": "BASICDTYPE", "addr": "(D)", "keyword": "logic", "range": "7:0", "signed": False},
+                    ],
+                }
+            ],
+            "modulesp": [
+                {
+                    "type": "MODULE",
+                    "name": "udut",
+                    "origName": "udut",
+                    "stmtsp": [
+                        {
+                            "type": "VAR",
+                            "origName": "raw",
+                            "name": "raw",
+                            "direction": "INPUT",
+                            "varType": "PORT",
+                            "dtypep": "(U)",
+                            "loc": "",
+                        }
+                    ],
+                }
+            ],
+        }
+        monkeypatch.setattr(
+            ast_mod, "generate_ast_json",
+            lambda session: (tree, {"files": {}}, tmp_path / "Vudut.tree.json"),
+        )
+        sess = Session()
+        proj_mod.create_project(sess, name="udut", top_module="udut")
+        # An unsupported dtype must fail loudly rather than emit a one-bit scalar
+        with pytest.raises(ValueError, match="cannot be scaffolded"):
+            ast_mod.generate_testbench_scaffold(sess)
+
 
 class TestCliJsonOutput:
     def test_json_autosave_failure_emits_structured_error(self, tmp_path: Path, monkeypatch):
@@ -1012,6 +1355,37 @@ class TestCliJsonOutput:
         assert data["type"] == "PermissionError"
         # No success-shaped payload may precede the structured error
         assert "parameters" not in data
+
+
+class TestCoverageDatFields:
+    def test_short_keys_and_percent_escapes(self, tmp_path: Path):
+        dat = tmp_path / "cov.dat"
+        dat.write_text(
+            "# SystemC::Coverage-3\n"
+            "C '\x01f\x02we%25ird/cov%25user.sv\x01l\x0210\x01n\x025\x01t\x02line"
+            "\x01o\x02block\x01page\x02v_line/dut\x01h\x02top.dut' 0\n"
+            "C '\x01f\x02dut.sv\x01l\x0212\x01page\x02v_toggle/dut\x01h\x02top.dut' 4\n"
+        )
+        points = cov_mod.parse_coverage_dat(str(dat))
+        assert points[0]["type"] == "line"
+        assert points[0]["comment"] == "block"
+        assert points[0]["file"] == "we%ird/cov%user.sv"
+        # Page-derived type still applies when no explicit type is present
+        assert points[1]["type"] == "toggle"
+        assert points[1]["comment"] == ""
+
+    def test_header_only_coverage_is_not_a_clean_pass(self, tmp_path: Path):
+        dat = tmp_path / "empty.dat"
+        dat.write_text("# SystemC::Coverage-3\n")
+        with pytest.raises(ValueError, match="No coverage points"):
+            cov_mod.summarize_coverage(str(dat))
+
+    def test_gtkw_marker_rejects_negative_timestamp(self, tmp_path: Path):
+        sess = Session()
+        proj_mod.create_project(sess, name="markers", top_module="tb")
+        with pytest.raises(ValueError, match="timestamp must be >= 0"):
+            gtkw_mod.add_marker(sess, "neg", -1)
+        assert gtkw_mod.add_marker(sess, "ok", 0)["time"] == 0
 
 
 class TestCoverageAndGtkw:

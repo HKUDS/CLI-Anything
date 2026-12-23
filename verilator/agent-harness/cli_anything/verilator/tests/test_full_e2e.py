@@ -10,6 +10,8 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
 from cli_anything.verilator.core import ast_analyzer as ast_mod
 from cli_anything.verilator.core import coverage as cov_mod
 from cli_anything.verilator.core import gtkw as gtkw_mod
@@ -306,6 +308,170 @@ class TestRealVerilatorPipeline:
         assert lint_after["warning_count"] == 0
         assert lint_after["passed"] is True
 
+    def test_ast_typedef_enum_struct_ports(self, tmp_path: Path):
+        rtl = tmp_path / "typedefs.sv"
+        rtl.write_text(
+            "typedef logic [7:0] byte_t;\n"
+            "typedef logic [3:0] lane_t [0:3];\n"
+            "typedef struct packed { logic [3:0] hi; logic [4:0] lo; } ps_t;\n"
+            "module tdut (\n"
+            "    input byte_t b_in,\n"
+            "    input lane_t lanes,\n"
+            "    input enum logic [2:0] {A=0, B=1} e_in,\n"
+            "    input ps_t ps,\n"
+            "    output logic [7:0] q\n"
+            ");\n"
+            "    assign q = b_in;\n"
+            "endmodule\n"
+        )
+        sess = Session()
+        proj_mod.create_project(sess, name="tdut", top_module="tdut", work_dir=str(tmp_path / "obj_td"))
+        proj_mod.add_sources(sess, [str(rtl)])
+
+        ports = {p["name"]: p for p in ast_mod.list_module_ports(sess)["ports"]}
+        # Typedefs resolve through REFDTYPE to the target dtype
+        assert ports["b_in"]["width"] == 8
+        assert ports["b_in"]["range"] == "[7:0]"
+        assert ports["b_in"]["dtype"] == "byte_t"
+        assert ports["lanes"]["width"] == 4
+        assert ports["lanes"]["unpacked"] == "[0:3]"
+        # Enums report their base width but cannot be scaffolded as plain vectors
+        assert ports["e_in"]["width"] == 3
+        assert ports["e_in"]["unsupported"] is True
+        # Verilator does not dump struct member dtypes: width stays unknown, never 1
+        assert ports["ps"]["width"] is None
+        assert ports["ps"]["unsupported"] is True
+
+        with pytest.raises(ValueError, match="cannot be scaffolded"):
+            ast_mod.generate_testbench_scaffold(sess)
+
+    def test_ast_instances_timing_guards_and_display(self, tmp_path: Path):
+        rtl = tmp_path / "hier.sv"
+        rtl.write_text(
+            "module child #(parameter int W = 8) (input logic [W-1:0] d, output logic [W-1:0] q);\n"
+            "  assign q = d;\n"
+            "endmodule\n"
+            "module top (input logic clk, input logic en, input logic [15:0] din,\n"
+            "           output logic [15:0] dout);\n"
+            "  logic [15:0] mid_q;\n"
+            "  logic flag;\n"
+            "  child #(.W(16)) u_c (.d(din), .q(mid_q));\n"
+            "  always_ff @(posedge clk) begin\n"
+            "    if (en) dout <= mid_q; else dout <= dout;\n"
+            "    flag <= en;\n"
+            "  end\n"
+            "  initial $display(\"flag=%b\", flag);\n"
+            "endmodule\n"
+        )
+        sess = Session()
+        proj_mod.create_project(sess, name="hier", top_module="top", work_dir=str(tmp_path / "obj_h"))
+        proj_mod.add_sources(sess, [str(rtl)])
+
+        # Instance module names come from CELL.modp, not a `modName` field
+        modules = ast_mod.list_ast_modules(sess)["modules"]
+        top_mod = next(m for m in modules if m["orig_name"] == "top")
+        assert top_mod["instances"] == [{"instance": "u_c", "module": "child"}]
+
+        # A single-statement if/else is lowered to an assignment with a COND root
+        trace = ast_mod.trace_signal_drivers_and_loads(sess, signal_name="dout")
+        assert any("cond(en)" in g for d in trace["drivers"] for g in d["guard_conditions"])
+        mid_trace = ast_mod.trace_signal_drivers_and_loads(sess, signal_name="mid_q")
+        # The instance output pin drives mid_q; the always_ff reads it
+        assert any("instance u_c (child)" in d["process"] for d in mid_trace["drivers"])
+        assert any(ld["kind"] == "assign_rhs" for ld in mid_trace["loads"])
+
+        # $display operand reads are loads
+        flag_trace = ast_mod.trace_signal_drivers_and_loads(sess, signal_name="flag")
+        assert any(ld["kind"] == "system_task" for ld in flag_trace["loads"])
+
+        # Native integral ports report signedness
+        ports = {p["name"]: p for p in ast_mod.list_module_ports(sess)["ports"]}
+        assert ports["din"]["signed"] is False
+
+    def test_ast_timing_delays_and_string_params(self, tmp_path: Path):
+        rtl = tmp_path / "timing.sv"
+        rtl.write_text(
+            "module top #(parameter string S = \"hi\") (input logic clk, output logic [7:0] q);\n"
+            "  logic [7:0] cnt;\n"
+            "  always @(posedge clk) begin #1 cnt <= cnt + 8'd1; end\n"
+            "  assign q = cnt;\n"
+            "endmodule\n"
+        )
+        sess = Session()
+        proj_mod.create_project(sess, name="timing", top_module="top", work_dir=str(tmp_path / "obj_t"))
+        proj_mod.add_sources(sess, [str(rtl)])
+
+        # AST generation must accept delay-bearing RTL like lint/build do
+        ports = ast_mod.list_module_ports(sess)["ports"]
+        assert {p["name"] for p in ports} == {"clk", "q"}
+
+        tb = ast_mod.generate_testbench_scaffold(sess)
+        # String parameter overrides must be emitted as valid SV string literals
+        assert '.S("hi")' in tb["sv_code"]
+
+        tb_file = tmp_path / "tb_top.sv"
+        tb_file.write_text(tb["sv_code"])
+        proj_mod.add_sources(sess, [str(tb_file)])
+        proj_mod.set_top_module(sess, "tb_top")
+        lint = sim_mod.run_lint(sess)
+        assert lint["passed"] is True
+
+    def test_assertion_failures_fail_the_run(self, tmp_path: Path):
+        dut = tmp_path / "dut_a.sv"
+        dut.write_text(
+            "module dut_a (input logic clk, output logic q);\n"
+            "  always_ff @(posedge clk) q <= 1'b1;\n"
+            "endmodule\n"
+        )
+        tb = tmp_path / "tb_a.sv"
+        tb.write_text(
+            "module tb_a;\n"
+            "  logic clk = 0;\n"
+            "  logic q;\n"
+            "  dut_a dut (.clk(clk), .q(q));\n"
+            "  always #5 clk = ~clk;\n"
+            "  initial begin\n"
+            "    #12;\n"
+            "    assert (q === 1'b0) else $error(\"assert boom\");\n"
+            "    $finish;\n"
+            "  end\n"
+            "endmodule\n"
+        )
+        sess = Session()
+        proj_mod.create_project(sess, name="asserts", top_module="tb_a", work_dir=str(tmp_path / "obj_a"))
+        proj_mod.add_sources(sess, [str(dut), str(tb)])
+        build = sim_mod.build_simulation(sess)
+        assert build["success"] is True
+        res = sim_mod.run_simulation(sess, cwd=str(tmp_path / "run_a"))
+        # Default flags enable assertions, so a failing assert cannot pass silently
+        assert res["passed"] is False
+        assert res["failure_count"] >= 1
+
+    def test_waiver_regeneration_preserves_rules_and_undo(self, tmp_path: Path):
+        rtl = tmp_path / "warn.sv"
+        rtl.write_text(
+            "module other_name (input logic [7:0] a, input logic b, output logic [7:0] y);\n"
+            "  assign y = a;\n"
+            "endmodule\n"
+        )
+        sess = Session()
+        proj_mod.create_project(sess, name="waivers", top_module="other_name", work_dir=str(tmp_path / "obj_w"))
+        proj_mod.add_sources(sess, [str(rtl)])
+        vlt = tmp_path / "regen.vlt"
+        proj_mod.append_waiver_rule(sess, str(vlt), "WIDTHTRUNC")
+        assert "WIDTHTRUNC" in vlt.read_text()
+
+        sim_mod.generate_lint_waiver(sess, output_vlt=str(vlt), activate_suggestions=True, attach=True)
+        regenerated = vlt.read_text()
+        # User-authored rules survive regeneration
+        assert "WIDTHTRUNC" in regenerated
+        assert "UNUSEDSIGNAL" in regenerated
+
+        # The session mirrors the regenerated file, so undo restores content
+        # instead of deleting a file the generator wrote
+        sess.undo()
+        assert vlt.is_file()
+
     def test_ast_tbgen_unpacked_array_ports(self, tmp_path: Path):
         rtl = tmp_path / "array_dut.sv"
         rtl.write_text(
@@ -438,6 +604,57 @@ class TestCliSubprocess:
                         break
                     seen += chunk.decode("utf-8", errors="replace")
             assert '"name": "live"' in seen, "REPL produced no response before quit"
+            proc.stdin.write("quit\n")
+            proc.stdin.flush()
+            proc.wait(timeout=30)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=10)
+
+    def test_cli_json_usage_error(self, tmp_path: Path):
+        # Click usage errors must also answer with structured JSON in --json mode
+        cmd = [
+            sys.executable, "-m", "cli_anything.verilator",
+            "--json", "sim", "run", "--timeout", "abc",
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        assert proc.returncode != 0
+        data = json.loads(proc.stdout)
+        assert "error" in data and "type" in data
+
+    def test_cli_json_repl_error_response(self, tmp_path: Path):
+        # A failing REPL command must answer with structured JSON and keep the
+        # session alive for the next command
+        cmd = [sys.executable, "-m", "cli_anything.verilator", "--json", "repl"]
+        proc = subprocess.Popen(
+            cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+        )
+
+        def read_until(marker: str, timeout: float = 30.0) -> str:
+            seen = ""
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline and marker not in seen:
+                ready, _, _ = select.select([proc.stdout], [], [], 1)
+                if ready:
+                    chunk = os.read(proc.stdout.fileno(), 65536)
+                    if not chunk:
+                        break
+                    seen += chunk.decode("utf-8", errors="replace")
+            return seen
+
+        try:
+            proc.stdin.write("info\n")  # no project open -> raises
+            proc.stdin.flush()
+            err_out = read_until('"error"')
+            assert '"error"' in err_out, "REPL emitted no structured error"
+            assert '"type"' in err_out
+
+            # Session must survive the failure and still answer the next command
+            proc.stdin.write("new live tb\n")
+            proc.stdin.flush()
+            ok_out = read_until('"name": "live"')
+            assert '"name": "live"' in ok_out
             proc.stdin.write("quit\n")
             proc.stdin.flush()
             proc.wait(timeout=30)

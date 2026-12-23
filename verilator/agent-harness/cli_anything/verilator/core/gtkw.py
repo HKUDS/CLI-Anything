@@ -71,6 +71,9 @@ def add_marker(
     slot_norm = slot.upper()
     if len(slot_norm) != 1 or not ("A" <= slot_norm <= "Z"):
         raise ValueError("Marker slot must be a single letter A-Z.")
+    if int(timestamp) < 0:
+        # GTKWave disables any marker whose timestamp is negative
+        raise ValueError("Marker timestamp must be >= 0.")
 
     session.snapshot(f"gtkw_add_marker({slot_norm}:{label}@{timestamp})")
     gtkw_cfg = state.setdefault("gtkw", {"dumpfile": "sim.vcd", "timestart": 0, "zoom": -1.0, "markers": {}, "groups": []})

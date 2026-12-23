@@ -256,26 +256,28 @@ def project_set_top(top_module: str) -> None:
 
 
 @project.command("trace-config")
-@click.option("--enable/--disable", default=True, help="Enable or disable waveform tracing")
-@click.option("--format", "-f", "fmt", type=click.Choice(["vcd", "fst"]), default="vcd")
+@click.option("--enable/--disable", default=None, help="Enable or disable waveform tracing")
+@click.option("--format", "-f", "fmt", type=click.Choice(["vcd", "fst"]), default=None)
 @click.option("--file", "trace_file", default=None, help="Output waveform filename")
-@click.option("--depth", default=99, type=int, help="Trace hierarchy depth")
+@click.option("--depth", default=None, type=int, help="Trace hierarchy depth")
 @handle_errors
-def project_trace_config(enable: bool, fmt: str, trace_file: str | None, depth: int) -> None:
-    """Configure VCD/FST waveform tracing options."""
+def project_trace_config(
+    enable: bool | None, fmt: str | None, trace_file: str | None, depth: int | None
+) -> None:
+    """Configure VCD/FST waveform tracing options (unspecified options are unchanged)."""
     res = proj_mod.configure_trace(get_session(), enabled=enable, fmt=fmt, trace_file=trace_file, depth=depth)
-    emit(res, f"Updated trace config (enabled={enable}, format={fmt})")
+    emit(res, f"Updated trace config (enabled={res['enabled']}, format={res['format']})")
 
 
 @project.command("coverage-config")
-@click.option("--enable/--disable", default=True, help="Enable or disable Verilator coverage")
-@click.option("--mode", type=click.Choice(["all", "line", "toggle", "user"]), default="all")
-@click.option("--dat-file", default="coverage.dat", help="Coverage output .dat filename")
+@click.option("--enable/--disable", default=None, help="Enable or disable Verilator coverage")
+@click.option("--mode", type=click.Choice(["all", "line", "toggle", "user"]), default=None)
+@click.option("--dat-file", default=None, help="Coverage output .dat filename")
 @handle_errors
-def project_coverage_config(enable: bool, mode: str, dat_file: str) -> None:
-    """Configure line/toggle/functional coverage collection."""
+def project_coverage_config(enable: bool | None, mode: str | None, dat_file: str | None) -> None:
+    """Configure coverage collection (unspecified options are unchanged)."""
     res = proj_mod.configure_coverage(get_session(), enabled=enable, mode=mode, dat_file=dat_file)
-    emit(res, f"Updated coverage config (enabled={enable}, mode={mode})")
+    emit(res, f"Updated coverage config (enabled={res['enabled']}, mode={res['mode']})")
 
 
 @project.command("filelist")
@@ -734,6 +736,18 @@ REPL_HELP = {
 }
 
 
+def _repl_error(message: str, error_type: str, skin: ReplSkin) -> None:
+    """Report a failed REPL command without terminating the session.
+
+    In --json mode an agent awaiting a result needs a structured response on
+    stdout; human mode keeps the styled stderr line.
+    """
+    if _json_output:
+        click.echo(json.dumps({"error": message, "type": error_type}, indent=2))
+    else:
+        skin.error(message)
+
+
 @cli.command()
 def repl() -> None:
     """Start interactive REPL session."""
@@ -743,7 +757,7 @@ def repl() -> None:
     pt_session = skin.create_prompt_session()
 
     while True:
-        proj_label = sess.state["name"] if sess.is_open and sess.state else ""
+        proj_label = sess.state.get("name", "") if sess.is_open and isinstance(sess.state, dict) else ""
         try:
             line = skin.get_input(pt_session, project_name=proj_label, modified=sess.modified)
         except (EOFError, KeyboardInterrupt):
@@ -808,13 +822,27 @@ def repl() -> None:
             elif cmd == "status":
                 emit(sess.status(), "Session status", skin=skin)
             else:
-                skin.error(f"Unknown command: '{cmd}'. Type 'help' for available commands.")
+                _repl_error(f"Unknown command: '{cmd}'. Type 'help' for available commands.", "UnknownCommand", skin)
         except Exception as exc:
-            skin.error(str(exc))
+            _repl_error(str(exc), type(exc).__name__, skin)
 
 
 def main() -> None:
-    cli()
+    """Entry point: emit structured JSON for click usage errors in --json mode."""
+    global _json_output
+    if "--json" in sys.argv[1:]:
+        _json_output = True
+    try:
+        rv = cli.main(standalone_mode=False)
+    except click.exceptions.Abort:
+        sys.exit(1)
+    except click.ClickException as exc:
+        _emit_error(exc)
+    except SystemExit:
+        raise
+    else:
+        if isinstance(rv, int) and rv:
+            sys.exit(rv)
 
 
 if __name__ == "__main__":

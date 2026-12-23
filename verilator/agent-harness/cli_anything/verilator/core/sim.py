@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .project import invalidate_build
 from .session import Session
 
 # Verilator warning/error line pattern:
@@ -156,6 +157,11 @@ def generate_lint_waiver(
             pass
         cmd.append(arg)
 
+    prior_content = out_p.read_text(encoding="utf-8") if out_p.is_file() else None
+    if prior_content is not None or attach:
+        # Snapshot before overwriting so undo restores the previous waiver file
+        session.snapshot(f"generate_lint_waiver({out_p.name})")
+
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0 or not tmp_p.is_file():
         if tmp_p.is_file():
@@ -164,32 +170,53 @@ def generate_lint_waiver(
             f"Verilator waiver generation failed (exit {proc.returncode}): {proc.stderr.strip()}"
         )
     shutil.move(str(tmp_p), str(out_p))
-    rule_count = 0
-    rules: list[str] = []
     if out_p.is_file():
-        raw_lines = out_p.read_text(encoding="utf-8").splitlines()
         processed: list[str] = []
-        for ln in raw_lines:
+        for ln in out_p.read_text(encoding="utf-8").splitlines():
             stripped = ln.strip()
-            if stripped.startswith("// lint_off"):
-                rule_line = stripped[3:].strip()
-                rules.append(rule_line)
-                rule_count += 1
-                processed.append(rule_line if activate_suggestions else ln)
-            elif stripped.startswith("lint_off"):
-                rules.append(stripped)
-                rule_count += 1
-                processed.append(ln)
+            if stripped.startswith("// lint_off") and activate_suggestions:
+                processed.append(stripped[3:].strip())
             else:
                 processed.append(ln)
-        if activate_suggestions:
-            out_p.write_text("\n".join(processed) + "\n", encoding="utf-8")
+        # Regeneration must not discard user-authored rules from the same file
+        if prior_content:
+            generated = {
+                ln.strip().lstrip("/ ").strip()
+                for ln in processed
+                if ln.strip().startswith(("lint_off", "// lint_off"))
+            }
+            preserved = [
+                ln
+                for ln in prior_content.splitlines()
+                if ln.strip().startswith(("lint_off", "// lint_off"))
+                and ln.strip().lstrip("/ ").strip() not in generated
+            ]
+            if preserved:
+                processed.extend(["", "// Preserved user rules"] + preserved)
+        out_p.write_text("\n".join(processed) + "\n", encoding="utf-8")
+
+    rules: list[str] = []
+    if out_p.is_file():
+        for ln in out_p.read_text(encoding="utf-8").splitlines():
+            stripped = ln.strip()
+            if stripped.startswith("// lint_off"):
+                rules.append(stripped[3:].strip())
+            elif stripped.startswith("lint_off"):
+                rules.append(stripped)
+    rule_count = len(rules)
+
+    # Keep the session's waiver mirror in sync so undo/redo cannot delete or
+    # revert content the generator wrote.
+    if out_p.is_file():
+        state.setdefault("_waiver_contents", {})[str(out_p)] = out_p.read_text(encoding="utf-8")
 
     if attach and out_p.is_file():
-        session.snapshot(f"attach_waiver({out_p.name})")
         waivers = state.setdefault("waivers", [])
         if str(out_p) not in waivers:
             waivers.append(str(out_p))
+    if out_p.is_file() and str(out_p) in state.get("waivers", []):
+        # An attached waiver (new or regenerated) changes the verilator command line
+        invalidate_build(state)
 
     return {
         "waiver_file": str(out_p) if out_p.is_file() else None,
@@ -373,7 +400,7 @@ def build_simulation(
         "--top-module",
         top,
     ]
-    cmd.extend(state.get("verilator_flags", ["--timing", "-Wall", "-Wno-fatal"]))
+    cmd.extend(state.get("verilator_flags", ["--timing", "--assert", "-Wall", "-Wno-fatal"]))
 
     # Waveform trace flags
     trace_cfg = state.get("trace", {})
@@ -519,17 +546,33 @@ def run_simulation(
         stale_targets.add(cov_target)
         stale_targets.add(default_cov)
 
-    # Snapshot existing trace artifacts so post-run freshness can be verified even
-    # when the testbench's literal $dumpfile differs from the configured name.
-    pre_run_traces: dict[Path, tuple[int, int]] = {}
-    if trace_enabled:
-        for f in run_dir.iterdir():
-            if f.is_file() and f.suffix in (".vcd", ".fst"):
+    # Trace artifacts may be emitted below the run directory (e.g. `waves/out.vcd`),
+    # so freshness scans cover the run root plus the configured/default target dirs.
+    trace_scan_dirs: list[Path] = []
+    for cand_dir in (run_dir, trace_target.parent, default_trace.parent):
+        if cand_dir not in trace_scan_dirs:
+            trace_scan_dirs.append(cand_dir)
+
+    def _scan_traces() -> dict[Path, tuple[int, int]]:
+        found: dict[Path, tuple[int, int]] = {}
+        for d in trace_scan_dirs:
+            if not d.is_dir():
+                continue
+            try:
+                entries = list(d.iterdir())
+            except OSError:
+                continue
+            for f in entries:
+                if not f.is_file() or f.suffix not in (".vcd", ".fst"):
+                    continue
                 try:
                     st = f.stat()
-                    pre_run_traces[f] = (st.st_mtime_ns, st.st_size)
                 except OSError:
-                    pass
+                    continue
+                found[f] = (st.st_mtime_ns, st.st_size)
+        return found
+
+    pre_run_traces: dict[Path, tuple[int, int]] = _scan_traces() if trace_enabled else {}
 
     for stale_cand in stale_targets:
         if stale_cand.is_file():
@@ -599,15 +642,9 @@ def run_simulation(
     # (new or modified since the pre-run snapshot) to the configured target.
     if trace_enabled and not trace_target.is_file():
         fresh_traces: list[Path] = []
-        for f in run_dir.iterdir():
-            if not f.is_file() or f.suffix not in (".vcd", ".fst"):
-                continue
-            try:
-                st = f.stat()
-            except OSError:
-                continue
+        for f, sig in _scan_traces().items():
             prev = pre_run_traces.get(f)
-            if prev is None or (st.st_mtime_ns, st.st_size) != prev:
+            if prev is None or sig != prev:
                 fresh_traces.append(f)
         if len(fresh_traces) == 1:
             trace_target.parent.mkdir(parents=True, exist_ok=True)

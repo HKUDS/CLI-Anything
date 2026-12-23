@@ -2,10 +2,25 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
+
+_PCT_ESCAPE_RE = re.compile(r"%([0-9A-Fa-f]{2})")
+
+
+def _dequote(value: str) -> str:
+    """Decode Verilator's %XX field escaping (verilated_cov.cpp dequote())."""
+    return _PCT_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), value)
+
+
+def _safe_int(value: str | None) -> int | None:
+    try:
+        return int(value) if value else None
+    except ValueError:
+        return None
 
 
 def _decode_systemc_cov_row(line: str) -> dict[str, Any] | None:
@@ -29,10 +44,12 @@ def _decode_systemc_cov_row(line: str) -> dict[str, Any] | None:
             continue
         if "\x02" in item:
             k, v = item.split("\x02", 1)
-            fields[k] = v
+            fields[k] = _dequote(v)
 
     page_val = fields.get("page", "")
-    cov_type = fields.get(" type") or fields.get("type")
+    # Verilator writes compressed keys (`t` type, `o` comment); long forms are
+    # accepted for hand-written or older files.
+    cov_type = fields.get("t") or fields.get(" type") or fields.get("type")
     if not cov_type and page_val:
         prefix = page_val.split("/", 1)[0]
         if prefix.startswith("v_"):
@@ -42,11 +59,11 @@ def _decode_systemc_cov_row(line: str) -> dict[str, Any] | None:
 
     return {
         "file": fields.get("f", ""),
-        "line": int(fields["l"]) if fields.get("l", "").isdigit() else None,
-        "column": int(fields["n"]) if fields.get("n", "").isdigit() else None,
+        "line": _safe_int(fields.get("l")),
+        "column": _safe_int(fields.get("n")),
         "type": cov_type or "unknown",
         "page": page_val,
-        "comment": fields.get("comment", ""),
+        "comment": fields.get("o") or fields.get("comment", ""),
         "hier": fields.get("h", ""),
         "count": count,
     }
@@ -88,7 +105,14 @@ def summarize_coverage(
     module_filter: str | None = None,
 ) -> dict[str, Any]:
     """Compute overall and per-type coverage metrics plus uncovered holes."""
-    points = parse_coverage_dat(dat_path)
+    all_points = parse_coverage_dat(dat_path)
+    if not all_points:
+        # A header-only file (truncated or crashed run) must never read as a clean pass
+        raise ValueError(
+            f"No coverage points found in '{Path(dat_path).expanduser().resolve()}'. "
+            "The run may have been truncated or produced no coverage instrumentation."
+        )
+    points = all_points
     if module_filter:
         points = [
             pt for pt in points
@@ -98,7 +122,7 @@ def summarize_coverage(
     total = len(points)
     hit = sum(1 for pt in points if pt["count"] >= min_count)
     missed = total - hit
-    pct = round((hit / total) * 100.0, 2) if total > 0 else 100.0
+    pct = round((hit / total) * 100.0, 2) if total > 0 else 0.0
 
     by_type: dict[str, dict[str, Any]] = {}
     for pt in points:
@@ -111,7 +135,7 @@ def summarize_coverage(
             bucket["missed"] += 1
     for bucket in by_type.values():
         bucket["coverage_pct"] = (
-            round((bucket["hit"] / bucket["total"]) * 100.0, 2) if bucket["total"] > 0 else 100.0
+            round((bucket["hit"] / bucket["total"]) * 100.0, 2) if bucket["total"] > 0 else 0.0
         )
 
     holes = [pt for pt in points if pt["count"] < min_count]

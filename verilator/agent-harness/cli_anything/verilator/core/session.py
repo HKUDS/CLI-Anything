@@ -24,7 +24,7 @@ def default_project_state(name: str = "soc_tb", top_module: str = "top") -> dict
         "include_dirs": [],
         "defines": {},
         "parameters": {},
-        "verilator_flags": ["--timing", "-Wall", "-Wno-fatal"],
+        "verilator_flags": ["--timing", "--assert", "-Wall", "-Wno-fatal"],
         "trace": {
             "enabled": True,
             "format": "vcd",
@@ -120,7 +120,14 @@ class Session:
             data = json.load(fh)
         if not isinstance(data, dict) or "top_module" not in data:
             raise ValueError(f"Invalid Verilator project JSON: {p}")
-        self.state = data
+        # Fill missing keys from defaults so partial project files cannot produce
+        # opaque KeyErrors in later commands; explicit values always win.
+        defaults = default_project_state(name=data.get("name", "soc_tb"), top_module=data["top_module"])
+        merged: dict[str, Any] = {**defaults, **data}
+        for section in ("trace", "coverage", "gtkw", "metadata"):
+            if isinstance(data.get(section), dict):
+                merged[section] = {**defaults[section], **data[section]}
+        self.state = merged
         self.project_path = str(p)
         self.modified = False
         self._undo_stack.clear()

@@ -28,6 +28,8 @@ class VcdWaveform:
     # id_code -> list of (timestamp, raw_bit_string)
     changes: dict[str, list[tuple[int, str]]] = field(default_factory=dict)
     timestamps: list[int] = field(default_factory=list)
+    # Every scope path seen in the header, including scopes without signals
+    scopes: set[str] = field(default_factory=set)
     start_time: int = 0
     end_time: int = 0
 
@@ -37,6 +39,8 @@ _VAR_RE = re.compile(
     r"(?:\s+\[(?P<msb>-?\d+)(?::(?P<lsb>-?\d+))?\])?\s+\$end$"
 )
 _RANGE_SUFFIX_RE = re.compile(r"^(?P<base>[^\[]+)\[(?P<msb>-?\d+)(?::(?P<lsb>-?\d+))?\]$")
+# `$end` as a whole token — `$enddefinitions` must not be split at its prefix
+_END_RE = re.compile(r"\$end(?=\s|$)")
 
 
 def parse_vcd(vcd_path: str) -> VcdWaveform:
@@ -53,49 +57,138 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
     current_time = 0
     pending_vector: str | None = None
 
+    def _tokenize_body(body_line: str) -> None:
+        """Apply one chunk of VCD body text: records, timestamps, and directives."""
+        nonlocal current_time, pending_vector, in_comment
+        line = body_line
+        if pending_vector is not None:
+            # Continuation of a vector/real record wrapped across lines:
+            # consume any declared identifier token (codes may be multi-char).
+            first_tok = line.split()
+            if first_tok and first_tok[0] in wf.changes:
+                id_code = first_tok[0]
+                if not wf.timestamps:
+                    wf.timestamps.append(current_time)
+                _record_change(wf.changes[id_code], current_time, pending_vector)
+                line = " ".join(first_tok[1:])
+            pending_vector = None
+            if not line:
+                return
+        if line.startswith("$"):
+            # A directive may share its line with records; drop only the
+            # directive token and keep tokenizing the remainder.
+            rest = line.split(None, 1)
+            line = rest[1] if len(rest) > 1 else ""
+            if not line:
+                return
+
+        # Value changes (scalar [01xXzZ]<id>, vector b<val> <id>, real r<val> <id>)
+        # and timestamps may share lines freely (`x! 1"`, `#0 0! #10 1!`);
+        # tokenize independently of line boundaries so nothing is dropped.
+        tokens = line.split()
+        ti = 0
+        while ti < len(tokens):
+            tok = tokens[ti]
+            if tok == "$comment":
+                # Inline comment block: ignore tokens through $end; if the
+                # block wraps, hand over to the line-level comment state.
+                ti += 1
+                while ti < len(tokens) and tokens[ti] != "$end":
+                    ti += 1
+                if ti < len(tokens):
+                    ti += 1
+                else:
+                    in_comment = True
+                continue
+            if tok.startswith("#"):
+                try:
+                    current_time = int(tok[1:])
+                    if not wf.timestamps or wf.timestamps[-1] != current_time:
+                        wf.timestamps.append(current_time)
+                except ValueError:
+                    pass
+                ti += 1
+                continue
+            first = tok[0]
+            if first in "bBrR":
+                val = tok[1:].lower()
+                if first in "rR":
+                    val = "r" + val
+                if ti + 1 >= len(tokens):
+                    # The id code may wrap to the next physical line
+                    pending_vector = val
+                    break
+                id_code = tokens[ti + 1]
+                ti += 2
+            elif first in "01xXzZ":
+                val = first.lower()
+                id_code = tok[1:]
+                ti += 1
+            else:
+                ti += 1
+                continue
+            if id_code in wf.changes:
+                if not wf.timestamps:
+                    wf.timestamps.append(current_time)
+                _record_change(wf.changes[id_code], current_time, val)
+
     with p.open("r", encoding="utf-8", errors="replace") as fh:
         for raw_line in fh:
             line = raw_line.strip()
             if not line:
                 continue
 
-            if in_comment:
-                if "$end" in line:
-                    in_comment = False
-                continue
-
-            if line.startswith("$comment"):
-                if "$end" not in line:
+            # Comment blocks may span physical lines, and the closing `$end` may
+            # share its line with subsequent records (`$end #10 1!`), which must
+            # still be tokenized — resume parsing the remainder.
+            while in_comment or line.startswith("$comment"):
+                if in_comment:
+                    body = line
+                else:
+                    parts = line.split(None, 1)
+                    body = parts[1] if len(parts) > 1 else ""
+                end_m = _END_RE.search(body)
+                if end_m is None:
                     in_comment = True
+                    line = ""
+                    break
+                in_comment = False
+                line = body[end_m.end():].strip()
+            if not line:
                 continue
 
             if in_header:
-                if line.startswith("$timescale"):
+                # Header declarations are whitespace-separated and may wrap lines;
+                # gather each command through its closing $end.
+                while _END_RE.search(line) is None:
+                    nxt_line = next(fh, "")
+                    if not nxt_line:
+                        break
+                    line = (line + " " + nxt_line.strip()).strip()
+                end_m = _END_RE.search(line)
+                if end_m is None:
+                    cmd_text, remainder = line.strip(), ""
+                else:
+                    cmd_text = line[: end_m.start()].strip()
+                    remainder = line[end_m.end():].strip()
+                if cmd_text.startswith("$timescale"):
                     saw_vcd_header = True
-                    ts_tokens = [t for t in line.split()[1:] if t != "$end"]
-                    while "$end" not in line:
-                        nxt_line = next(fh, "")
-                        if not nxt_line:
-                            break
-                        line = nxt_line.strip()
-                        ts_tokens.extend(t for t in line.split() if t != "$end")
+                    ts_tokens = cmd_text.split()[1:]
                     if ts_tokens:
                         wf.timescale = "".join(ts_tokens)
-                    continue
-                if line.startswith("$scope"):
+                elif cmd_text.startswith("$scope"):
                     saw_vcd_header = True
                     # $scope module top $end
-                    parts = line.split()
+                    parts = cmd_text.split()
                     if len(parts) >= 3:
                         scope_stack.append(parts[2])
-                    continue
-                if line.startswith("$upscope"):
+                        wf.scopes.add(".".join(scope_stack))
+                elif cmd_text.startswith("$upscope"):
                     if scope_stack:
                         scope_stack.pop()
-                    continue
-                if line.startswith("$var"):
+                elif cmd_text.startswith("$var"):
                     saw_vcd_header = True
-                    m = _VAR_RE.match(line)
+                    m = _VAR_RE.match(cmd_text + " $end")
                     if m:
                         var_type = m.group("type")
                         width = int(m.group("width"))
@@ -127,85 +220,15 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
                         wf.signals_by_path[full_path] = sig
                         wf.id_to_paths.setdefault(id_code, []).append(full_path)
                         wf.changes.setdefault(id_code, [])
-                    continue
-                if line.startswith("$enddefinitions"):
+                elif cmd_text.startswith("$enddefinitions"):
                     saw_vcd_header = True
                     in_header = False
-                    continue
-            else:
-                if pending_vector is not None:
-                    # Continuation of a vector/real record wrapped across lines:
-                    # consume any declared identifier token (codes may be multi-char).
-                    first_tok = line.split()
-                    if first_tok and first_tok[0] in wf.changes:
-                        id_code = first_tok[0]
-                        if not wf.timestamps:
-                            wf.timestamps.append(current_time)
-                        _record_change(wf.changes[id_code], current_time, pending_vector)
-                        line = " ".join(first_tok[1:])
-                    pending_vector = None
-                    if not line:
-                        continue
-                if line.startswith("$"):
-                    # Dump directives may share the line with value records
-                    # (e.g. `$dumpvars 0! $end`); consume the directive and keep
-                    # parsing the remainder. Other directives ($end, ...) are skipped.
-                    if not line.startswith(("$dumpvars", "$dumpall", "$dumpon", "$dumpoff")):
-                        continue
-                    rest = line.split(None, 1)
-                    if len(rest) < 2:
-                        continue
-                    line = rest[1]
+                # Compact writers may place records after $end on the same line
+                if remainder:
+                    _tokenize_body(remainder)
+                continue
 
-                # Value changes (scalar [01xXzZ]<id>, vector b<val> <id>, real r<val> <id>)
-                # and timestamps may share lines freely (`x! 1"`, `#0 0! #10 1!`);
-                # tokenize independently of line boundaries so nothing is dropped.
-                tokens = line.split()
-                ti = 0
-                while ti < len(tokens):
-                    tok = tokens[ti]
-                    if tok == "$comment":
-                        # Inline comment block: ignore tokens through $end; if the
-                        # block wraps, hand over to the line-level comment state.
-                        ti += 1
-                        while ti < len(tokens) and tokens[ti] != "$end":
-                            ti += 1
-                        if ti < len(tokens):
-                            ti += 1
-                        else:
-                            in_comment = True
-                        continue
-                    if tok.startswith("#"):
-                        try:
-                            current_time = int(tok[1:])
-                            if not wf.timestamps or wf.timestamps[-1] != current_time:
-                                wf.timestamps.append(current_time)
-                        except ValueError:
-                            pass
-                        ti += 1
-                        continue
-                    first = tok[0]
-                    if first in "bBrR":
-                        val = tok[1:].lower()
-                        if first in "rR":
-                            val = "r" + val
-                        if ti + 1 >= len(tokens):
-                            # The id code may wrap to the next physical line
-                            pending_vector = val
-                            break
-                        id_code = tokens[ti + 1]
-                        ti += 2
-                    elif first in "01xXzZ":
-                        val = first.lower()
-                        id_code = tok[1:]
-                        ti += 1
-                    else:
-                        ti += 1
-                        continue
-                    if id_code in wf.changes:
-                        if not wf.timestamps:
-                            wf.timestamps.append(current_time)
-                        _record_change(wf.changes[id_code], current_time, val)
+            _tokenize_body(line)
 
     if not saw_vcd_header:
         raise ValueError(
@@ -299,9 +322,15 @@ def list_hierarchy(
     scopes: set[str] = set()
 
     for path, sig in sorted(wf.signals_by_path.items()):
-        if scope_prefix and not path.startswith(scope_prefix):
+        if scope_prefix and not (path == scope_prefix or path.startswith(scope_prefix + ".")):
             continue
-        if not fnmatch.fnmatch(path, pattern) and not fnmatch.fnmatch(sig.name, pattern):
+        # Literal match first: fnmatch treats `arr[0]` as a character class
+        if not (
+            path == pattern
+            or sig.name == pattern
+            or fnmatch.fnmatch(path, pattern)
+            or fnmatch.fnmatch(sig.name, pattern)
+        ):
             continue
         if "." in path:
             scopes.add(path.rsplit(".", 1)[0])
@@ -314,6 +343,12 @@ def list_hierarchy(
                 f"[{sig.msb}]" if sig.msb is not None else ""
             ),
         })
+
+    # Include header scopes that hold no signals of their own
+    for sc in wf.scopes:
+        if scope_prefix and not (sc == scope_prefix or sc.startswith(scope_prefix + ".")):
+            continue
+        scopes.add(sc)
 
     return {
         "vcd_file": str(Path(vcd_path).resolve()),
@@ -339,6 +374,17 @@ def query_slice(
     t_end = wf.end_time if end_time is None else end_time
 
     resolved = [resolve_signal(wf, name) for name in signal_names]
+    if not resolved or t_end < t_start:
+        # No signals, or an inverted window: emit no samples rather than a
+        # valueless or out-of-window row.
+        return {
+            "vcd_file": str(Path(vcd_path).resolve()),
+            "timescale": wf.timescale,
+            "window": {"start": t_start, "end": t_end},
+            "signals": [s.full_path for s in resolved],
+            "sample_count": 0,
+            "samples": [],
+        }
 
     # Collect all timestamps where any requested signal changes inside [t_start, t_end]
     event_times: set[int] = {t_start}
@@ -452,9 +498,9 @@ def find_condition(
                 all_ok = False
                 break
         if all_ok:
-            matches.append({"time": t, "values": snapshot})
             if len(matches) >= max_matches:
                 break
+            matches.append({"time": t, "values": snapshot})
 
     return {
         "vcd_file": str(Path(vcd_path).resolve()),
@@ -476,7 +522,7 @@ def check_x_states(
     x_signals: list[dict[str, Any]] = []
 
     for path, sig in sorted(wf.signals_by_path.items()):
-        if scope_prefix and not path.startswith(scope_prefix):
+        if scope_prefix and not (path == scope_prefix or path.startswith(scope_prefix + ".")):
             continue
         raw = _value_at(wf.changes.get(sig.id_code, []), target_time)
         if not raw.startswith(("r", "R")) and any(c in raw.lower() for c in ("x", "z")):
