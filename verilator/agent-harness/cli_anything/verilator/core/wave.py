@@ -74,9 +74,10 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
             pending_vector = None
             if not line:
                 return
-        if line.startswith("$"):
+        if line.startswith("$") and not line.startswith("$comment"):
             # A directive may share its line with records; drop only the
-            # directive token and keep tokenizing the remainder.
+            # directive token and keep tokenizing the remainder. A leading
+            # `$comment` must reach the token loop so its body is never parsed.
             rest = line.split(None, 1)
             line = rest[1] if len(rest) > 1 else ""
             if not line:
@@ -158,74 +159,88 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
                 continue
 
             if in_header:
-                # Header declarations are whitespace-separated and may wrap lines;
-                # gather each command through its closing $end.
-                while _END_RE.search(line) is None:
-                    nxt_line = next(fh, "")
-                    if not nxt_line:
+                # Header declarations are whitespace-separated, may wrap lines, and
+                # several may share a line. Gather each command through its closing
+                # $end; `$enddefinitions` is self-terminating so a missing $end can
+                # never absorb the body.
+                while in_header and line:
+                    while _END_RE.search(line) is None and not line.startswith("$enddefinitions"):
+                        nxt_line = next(fh, "")
+                        if not nxt_line:
+                            break
+                        line = (line + " " + nxt_line.strip()).strip()
+                    end_m = _END_RE.search(line)
+                    if end_m is None:
+                        cmd_text, remainder = line.strip(), ""
+                    else:
+                        cmd_text = line[: end_m.start()].strip()
+                        remainder = line[end_m.end():].strip()
+                    if cmd_text.startswith("$timescale"):
+                        saw_vcd_header = True
+                        ts_tokens = cmd_text.split()[1:]
+                        if ts_tokens:
+                            wf.timescale = "".join(ts_tokens)
+                    elif cmd_text.startswith("$scope"):
+                        saw_vcd_header = True
+                        # $scope module top $end
+                        parts = cmd_text.split()
+                        if len(parts) >= 3:
+                            scope_stack.append(parts[2])
+                            wf.scopes.add(".".join(scope_stack))
+                    elif cmd_text.startswith("$upscope"):
+                        if scope_stack:
+                            scope_stack.pop()
+                    elif cmd_text.startswith("$var"):
+                        saw_vcd_header = True
+                        m = _VAR_RE.match(cmd_text + " $end")
+                        if m:
+                            var_type = m.group("type")
+                            width = int(m.group("width"))
+                            id_code = m.group("id")
+                            raw_name = m.group("name")
+                            msb = int(m.group("msb")) if m.group("msb") else None
+                            lsb = int(m.group("lsb")) if m.group("lsb") else None
+
+                            if msb is None:
+                                rm = _RANGE_SUFFIX_RE.match(raw_name)
+                                if rm and rm.group("lsb") is not None:
+                                    raw_name = rm.group("base")
+                                    msb = int(rm.group("msb"))
+                                    lsb = int(rm.group("lsb"))
+                            elif lsb is None and not raw_name.endswith(f"[{msb}]"):
+                                # Preserve single-bit or array element index in signal name (e.g. `$var wire 1 ! data [0] $end`)
+                                raw_name = f"{raw_name}[{msb}]"
+
+                            full_path = ".".join(scope_stack + [raw_name]) if scope_stack else raw_name
+                            sig = VcdSignal(
+                                id_code=id_code,
+                                name=raw_name,
+                                full_path=full_path,
+                                width=width,
+                                var_type=var_type,
+                                msb=msb,
+                                lsb=lsb,
+                            )
+                            wf.signals_by_path[full_path] = sig
+                            wf.id_to_paths.setdefault(id_code, []).append(full_path)
+                            wf.changes.setdefault(id_code, [])
+                    elif cmd_text.startswith("$enddefinitions"):
+                        saw_vcd_header = True
+                        in_header = False
+                    if not remainder:
+                        line = ""
                         break
-                    line = (line + " " + nxt_line.strip()).strip()
-                end_m = _END_RE.search(line)
-                if end_m is None:
-                    cmd_text, remainder = line.strip(), ""
-                else:
-                    cmd_text = line[: end_m.start()].strip()
-                    remainder = line[end_m.end():].strip()
-                if cmd_text.startswith("$timescale"):
-                    saw_vcd_header = True
-                    ts_tokens = cmd_text.split()[1:]
-                    if ts_tokens:
-                        wf.timescale = "".join(ts_tokens)
-                elif cmd_text.startswith("$scope"):
-                    saw_vcd_header = True
-                    # $scope module top $end
-                    parts = cmd_text.split()
-                    if len(parts) >= 3:
-                        scope_stack.append(parts[2])
-                        wf.scopes.add(".".join(scope_stack))
-                elif cmd_text.startswith("$upscope"):
-                    if scope_stack:
-                        scope_stack.pop()
-                elif cmd_text.startswith("$var"):
-                    saw_vcd_header = True
-                    m = _VAR_RE.match(cmd_text + " $end")
-                    if m:
-                        var_type = m.group("type")
-                        width = int(m.group("width"))
-                        id_code = m.group("id")
-                        raw_name = m.group("name")
-                        msb = int(m.group("msb")) if m.group("msb") else None
-                        lsb = int(m.group("lsb")) if m.group("lsb") else None
-
-                        if msb is None:
-                            rm = _RANGE_SUFFIX_RE.match(raw_name)
-                            if rm and rm.group("lsb") is not None:
-                                raw_name = rm.group("base")
-                                msb = int(rm.group("msb"))
-                                lsb = int(rm.group("lsb"))
-                        elif lsb is None and not raw_name.endswith(f"[{msb}]"):
-                            # Preserve single-bit or array element index in signal name (e.g. `$var wire 1 ! data [0] $end`)
-                            raw_name = f"{raw_name}[{msb}]"
-
-                        full_path = ".".join(scope_stack + [raw_name]) if scope_stack else raw_name
-                        sig = VcdSignal(
-                            id_code=id_code,
-                            name=raw_name,
-                            full_path=full_path,
-                            width=width,
-                            var_type=var_type,
-                            msb=msb,
-                            lsb=lsb,
-                        )
-                        wf.signals_by_path[full_path] = sig
-                        wf.id_to_paths.setdefault(id_code, []).append(full_path)
-                        wf.changes.setdefault(id_code, [])
-                elif cmd_text.startswith("$enddefinitions"):
-                    saw_vcd_header = True
-                    in_header = False
-                # Compact writers may place records after $end on the same line
-                if remainder:
-                    _tokenize_body(remainder)
+                    if in_header and remainder.startswith(
+                        ("$timescale", "$scope", "$upscope", "$var", "$enddefinitions")
+                    ):
+                        # Another header command follows on the same physical line
+                        line = remainder
+                        continue
+                    # Compact writers may place records after $end on the same line
+                    line = remainder
+                    break
+                if line:
+                    _tokenize_body(line)
                 continue
 
             _tokenize_body(line)
@@ -344,9 +359,12 @@ def list_hierarchy(
             ),
         })
 
-    # Include header scopes that hold no signals of their own
+    # Include header scopes that hold no signals of their own; scopes whose signals
+    # were filtered out by `pattern` must not reappear through this path.
     for sc in wf.scopes:
         if scope_prefix and not (sc == scope_prefix or sc.startswith(scope_prefix + ".")):
+            continue
+        if any(path.startswith(sc + ".") for path in wf.signals_by_path):
             continue
         scopes.add(sc)
 

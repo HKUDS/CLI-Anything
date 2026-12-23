@@ -158,9 +158,6 @@ def generate_lint_waiver(
         cmd.append(arg)
 
     prior_content = out_p.read_text(encoding="utf-8") if out_p.is_file() else None
-    if prior_content is not None or attach:
-        # Snapshot before overwriting so undo restores the previous waiver file
-        session.snapshot(f"generate_lint_waiver({out_p.name})")
 
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0 or not tmp_p.is_file():
@@ -169,6 +166,14 @@ def generate_lint_waiver(
         raise RuntimeError(
             f"Verilator waiver generation failed (exit {proc.returncode}): {proc.stderr.strip()}"
         )
+
+    # A failed generation must leave the session untouched: mirror any pre-existing
+    # file and snapshot only once the new content is ready to be written.
+    if prior_content is not None:
+        state.setdefault("_waiver_contents", {})[str(out_p)] = prior_content
+    if prior_content is not None or attach:
+        session.snapshot(f"generate_lint_waiver({out_p.name})")
+
     shutil.move(str(tmp_p), str(out_p))
     if out_p.is_file():
         processed: list[str] = []

@@ -65,14 +65,18 @@ def _emit_error(exc: Exception) -> None:
     """Emit a structured error in JSON mode (or plain text) and exit nonzero."""
     global _error_emitted
     _error_emitted = True
+    # Click exceptions carry the user-facing message (option names included) in
+    # format_message() and their own exit code (2 for usage errors).
+    message = exc.format_message() if isinstance(exc, click.ClickException) else str(exc)
+    exit_code = getattr(exc, "exit_code", 1) or 1
     if _json_output:
         click.echo(json.dumps({
-            "error": str(exc),
+            "error": message,
             "type": type(exc).__name__,
         }, indent=2))
     else:
-        click.echo(f"Error: {exc}", err=True)
-    sys.exit(1)
+        click.echo(f"Error: {message}", err=True)
+    sys.exit(exit_code)
 
 
 def handle_errors(fn):
@@ -837,7 +841,12 @@ def main() -> None:
     except click.exceptions.Abort:
         sys.exit(1)
     except click.ClickException as exc:
-        _emit_error(exc)
+        if _json_output:
+            _emit_error(exc)
+        else:
+            # Keep click's usage block and hint for human callers
+            exc.show()
+            sys.exit(exc.exit_code or 1)
     except SystemExit:
         raise
     else:

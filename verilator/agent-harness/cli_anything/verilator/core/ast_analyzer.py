@@ -95,10 +95,12 @@ def _build_type_map(tree: dict[str, Any]) -> dict[str, dict[str, Any]]:
                         count = abs(int(msb_s) - int(lsb_s)) + 1
                     except ValueError:
                         count = 1
+                elem_width = elem.get("width")
                 return {
                     **elem,
                     "range": decl + elem.get("range", ""),
-                    "width": count * elem.get("width", 1),
+                    # An unknown element width (e.g. struct array) stays unknown
+                    "width": None if elem_width is None else count * elem_width,
                 }
         if t.get("type") == "REFDTYPE":
             # Typedef reference: size from the target, keep the typedef name
@@ -121,10 +123,16 @@ def _build_type_map(tree: dict[str, Any]) -> dict[str, dict[str, Any]]:
         if t.get("type") in ("STRUCTDTYPE", "UNIONDTYPE"):
             members = t.get("membersp", []) or []
             infos = [_resolve(m.get("dtypep"), depth + 1) for m in members]
+            member_widths = [i.get("width") if i is not None else None for i in infos]
             # Verilator does not dump member sub-dtypes, so an unresolvable member
-            # means the width is unknown — never fall back to a one-bit scalar.
-            if members and all(i is not None for i in infos) and t.get("packed", True) is not False:
-                widths = [(i.get("width") or 1) for i in infos if i is not None]
+            # (or an unknown member width) means the width is unknown — never fall
+            # back to a one-bit scalar.
+            if (
+                members
+                and all(w is not None for w in member_widths)
+                and t.get("packed", True) is not False
+            ):
+                widths = [w for w in member_widths if w is not None]
                 width = max(widths) if t.get("type") == "UNIONDTYPE" else sum(widths)
                 return {
                     "type_kind": t.get("type"),
@@ -150,9 +158,13 @@ def _build_type_map(tree: dict[str, Any]) -> dict[str, dict[str, Any]]:
             "name": t.get("name") or t.get("keyword") or "logic",
             "range": f"[{rng}]" if rng else "",
             "width": width,
-            # Verilator does not dump a `signed` field; native integral keywords
-            # are signed by default.
-            "signed": bool(t.get("signed", False)) or t.get("keyword") in _NATIVE_INT_WIDTHS,
+            # Verilator dumps no signedness field: unsigned variants of native
+            # integral keywords are indistinguishable, so report unknown there.
+            "signed": (
+                bool(t["signed"])
+                if "signed" in t
+                else (None if t.get("keyword") in _NATIVE_INT_WIDTHS else False)
+            ),
             "unpacked": "",
         }
 
@@ -834,8 +846,15 @@ def generate_testbench_scaffold(
             raw_v = str(p["value"])
             v_clean = raw_v.lower()
             if p.get("dtype") == "string":
-                # Verilator JSON escapes the quotes of string constants
-                val_str = '"' + raw_v.replace('\\"', '"').strip('"') + '"'
+                # Verilator dumps string constants with escaped outer quotes; keep
+                # inner escapes intact so literals stay valid SystemVerilog.
+                if raw_v.startswith('\\"') and raw_v.endswith('\\"') and len(raw_v) > 3:
+                    body = raw_v[2:-2]
+                elif raw_v.startswith('"') and raw_v.endswith('"') and len(raw_v) > 1:
+                    body = raw_v[1:-1]
+                else:
+                    body = raw_v
+                val_str = '"' + body + '"'
             elif p.get("dtype") in ("int", "integer") and v_clean.startswith("32'sh"):
                 try:
                     val_str = str(int(v_clean.split("'sh", 1)[1].replace("_", ""), 16))

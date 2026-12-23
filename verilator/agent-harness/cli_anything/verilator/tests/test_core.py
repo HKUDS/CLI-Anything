@@ -1022,6 +1022,63 @@ class TestWaveformEngine:
         assert wf.changes["#"] == [(0, "00000000"), (20, "00000001")]
         assert wf.end_time == 20
 
+    def test_vcd_leading_comment_never_parses_as_records(self, tmp_path: Path):
+        # A `$comment` that starts a chunk (after a wrapped id or a header $end)
+        # must never have its body parsed as records or timestamps
+        vcd = tmp_path / "lead_comment.vcd"
+        vcd.write_text(
+            "$timescale 1ns $end\n"
+            "$scope module top $end\n"
+            "$var wire 4 % bus [3:0] $end\n"
+            "$var wire 1 ! a $end $comment generated at #999 $end\n"
+            "$upscope $end\n"
+            "$enddefinitions $end\n"
+            "#0\n"
+            "b1010\n"
+            "% $comment note 1! $end\n"
+            "#10\n"
+            "0!\n"
+        )
+        wf = wave_mod.parse_vcd(str(vcd))
+        assert wf.timestamps == [0, 10]
+        assert wf.start_time == 0
+        assert wf.changes["%"] == [(0, "1010")]
+        # No phantom record from the comment body
+        assert wf.changes["!"] == [(10, "0")]
+        at_0 = wave_mod.query_slice(str(vcd), ["a"], start_time=0, end_time=0)
+        assert at_0["samples"][0]["values"]["top.a"] == "0bx"
+
+    def test_vcd_bare_enddefinitions_and_packed_header(self, tmp_path: Path):
+        # A self-terminating $enddefinitions must not absorb the body, and several
+        # header commands may share one physical line
+        vcd = tmp_path / "bare_enddefs.vcd"
+        vcd.write_text(
+            "$timescale 1ns $end $scope module top $end "
+            "$var wire 1 ! a $end $upscope $end\n"
+            "$enddefinitions\n"
+            "#0\n0!\n#10\n1!\n"
+        )
+        wf = wave_mod.parse_vcd(str(vcd))
+        assert wf.timestamps == [0, 10]
+        assert wf.changes["!"] == [(0, "0"), (10, "1")]
+        assert wf.end_time == 10
+
+    def test_vcd_hierarchy_pattern_hides_filtered_scopes(self, tmp_path: Path):
+        vcd = tmp_path / "scope_filter.vcd"
+        vcd.write_text(
+            "$timescale 1ns $end\n"
+            "$scope module top $end\n"
+            "$scope module dut $end\n"
+            "$var wire 1 ! a $end\n"
+            "$upscope $end\n"
+            "$upscope $end\n"
+            "$enddefinitions $end\n"
+            "#0\n0!\n"
+        )
+        # Scopes whose signals were all filtered out must not be resurrected
+        assert wave_mod.list_hierarchy(str(vcd), pattern="*nomatch*")["scopes"] == []
+        assert wave_mod.list_hierarchy(str(vcd), pattern="*nomatch*")["signal_count"] == 0
+
     def test_vcd_wrapped_header_declarations(self, tmp_path: Path):
         # Header commands are whitespace-separated and may wrap physical lines
         vcd = tmp_path / "wrapped_header.vcd"
@@ -1277,6 +1334,58 @@ class TestAstTracing:
         tb = ast_mod.generate_testbench_scaffold(sess)
         assert "logic [8:0] req = '0;" in tb["sv_code"]
         assert "logic [8:0] rsp;" in tb["sv_code"]
+
+    def test_packed_array_of_struct_stays_unknown(self, tmp_path: Path, monkeypatch):
+        # An unknown element width must propagate instead of crashing on int * None
+        tree = {
+            "miscsp": [
+                {
+                    "type": "TYPETABLE",
+                    "typesp": [
+                        {
+                            "type": "PACKARRAYDTYPE",
+                            "addr": "(P)",
+                            "declRange": "[3:0]",
+                            "refDTypep": "(S)",
+                        },
+                        {
+                            "type": "STRUCTDTYPE",
+                            "name": "pair_t",
+                            "addr": "(S)",
+                            "packed": True,
+                            "membersp": [{"type": "MEMBERDTYPE", "name": "hi", "dtypep": "(MB)"}],
+                        },
+                    ],
+                }
+            ],
+            "modulesp": [
+                {
+                    "type": "MODULE",
+                    "name": "adut",
+                    "origName": "adut",
+                    "stmtsp": [
+                        {
+                            "type": "VAR",
+                            "origName": "lanes",
+                            "name": "lanes",
+                            "direction": "INPUT",
+                            "varType": "PORT",
+                            "dtypep": "(P)",
+                            "loc": "",
+                        }
+                    ],
+                }
+            ],
+        }
+        monkeypatch.setattr(
+            ast_mod, "generate_ast_json",
+            lambda session: (tree, {"files": {}}, tmp_path / "Vadut.tree.json"),
+        )
+        sess = Session()
+        proj_mod.create_project(sess, name="adut", top_module="adut")
+        ports = ast_mod.list_module_ports(sess)["ports"]
+        assert ports[0]["width"] is None
+        assert ports[0]["unsupported"] is True
 
     def test_unpacked_composite_port_rejected(self, tmp_path: Path, monkeypatch):
         tree = {

@@ -416,6 +416,61 @@ class TestRealVerilatorPipeline:
         lint = sim_mod.run_lint(sess)
         assert lint["passed"] is True
 
+    def test_ast_string_parameter_with_inner_quote(self, tmp_path: Path):
+        rtl = tmp_path / "quoted.sv"
+        rtl.write_text(
+            "module qdut #(parameter string Q = \"a\\\"b\") (input logic clk, output logic q);\n"
+            "  assign q = clk;\n"
+            "endmodule\n"
+        )
+        sess = Session()
+        proj_mod.create_project(sess, name="qdut", top_module="qdut", work_dir=str(tmp_path / "obj_q"))
+        proj_mod.add_sources(sess, [str(rtl)])
+
+        tb = ast_mod.generate_testbench_scaffold(sess)
+        # Inner quotes stay escaped, so the emitted literal is valid SystemVerilog
+        assert '.Q("a\\"b")' in tb["sv_code"]
+        tb_file = tmp_path / "tb_qdut.sv"
+        tb_file.write_text(tb["sv_code"])
+        proj_mod.add_sources(sess, [str(tb_file)])
+        proj_mod.set_top_module(sess, "tb_qdut")
+        lint = sim_mod.run_lint(sess)
+        assert lint["passed"] is True
+
+    def test_waiver_failure_and_undo_restore(self, tmp_path: Path):
+        bad = tmp_path / "bad.sv"
+        bad.write_text("module bad(; syntax error\n")
+        sess = Session()
+        proj_mod.create_project(sess, name="waiver_fail", top_module="bad", work_dir=str(tmp_path / "obj_wf"))
+        proj_mod.add_sources(sess, [str(bad)])
+        hist_before = len(sess.history())
+        sess.modified = False
+
+        with pytest.raises(RuntimeError, match="waiver generation failed"):
+            sim_mod.generate_lint_waiver(sess, output_vlt=str(tmp_path / "bad.vlt"), attach=True)
+        # A failed generation must leave the session untouched
+        assert len(sess.history()) == hist_before
+        assert sess.modified is False
+
+        good = tmp_path / "warn2.sv"
+        good.write_text(
+            "module other2 (input logic [7:0] a, input logic b, output logic [7:0] y);\n"
+            "  assign y = a;\n"
+            "endmodule\n"
+        )
+        sess2 = Session()
+        proj_mod.create_project(sess2, name="waiver_undo", top_module="other2", work_dir=str(tmp_path / "obj_wu"))
+        proj_mod.add_sources(sess2, [str(good)])
+        hand = tmp_path / "hand.vlt"
+        hand.write_text('// hand written\n`verilator_config\nlint_off -rule MYHAND -file "*.sv"\n')
+        original = hand.read_text()
+
+        sim_mod.generate_lint_waiver(sess2, output_vlt=str(hand), attach=False)
+        assert hand.read_text() != original
+        # Undo restores a file the session had never mirrored
+        sess2.undo()
+        assert hand.read_text() == original
+
     def test_assertion_failures_fail_the_run(self, tmp_path: Path):
         dut = tmp_path / "dut_a.sv"
         dut.write_text(
@@ -509,6 +564,7 @@ class TestRealVerilatorPipeline:
         proj_mod.add_sources(sess, [str(rtl)])
 
         ports_res = ast_mod.list_module_ports(sess)
+        ports_by_name = {p["name"]: p for p in ports_res["ports"]}
         lanes = next(p for p in ports_res["ports"] if p["name"] == "lanes")
         assert lanes["width"] == 8
         assert lanes["range"] == "[7:0]"
@@ -519,6 +575,8 @@ class TestRealVerilatorPipeline:
         assert "logic [7:0] dout [0:1];" in tb["sv_code"]
         assert ".lanes (lanes)" in tb["sv_code"]
         # Native integral ports without explicit ranges keep their elaborated widths
+        # and report unknown signedness (Verilator dumps none)
+        assert ports_by_name["data_i"]["signed"] is None
         assert "logic [31:0] data_i = '0;" in tb["sv_code"]
         assert "logic [31:0] data_o;" in tb["sv_code"]
         assert "logic [63:0] long_i = '0;" in tb["sv_code"]
@@ -619,9 +677,11 @@ class TestCliSubprocess:
             "--json", "sim", "run", "--timeout", "abc",
         ]
         proc = subprocess.run(cmd, capture_output=True, text=True)
-        assert proc.returncode != 0
+        # Usage errors keep click's exit code and name the offending option
+        assert proc.returncode == 2
         data = json.loads(proc.stdout)
         assert "error" in data and "type" in data
+        assert "--timeout" in data["error"]
 
     def test_cli_json_repl_error_response(self, tmp_path: Path):
         # A failing REPL command must answer with structured JSON and keep the
