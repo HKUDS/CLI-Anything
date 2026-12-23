@@ -169,8 +169,12 @@ def generate_lint_waiver(
 
     # A failed generation must leave the session untouched: mirror any pre-existing
     # file and snapshot only once the new content is ready to be written.
+    waiver_mirror = state.setdefault("_waiver_contents", {})
     if prior_content is not None:
-        state.setdefault("_waiver_contents", {})[str(out_p)] = prior_content
+        waiver_mirror[str(out_p)] = prior_content
+    elif attach:
+        # The file did not exist: record that so undo removes what we create
+        waiver_mirror[str(out_p)] = None
     if prior_content is not None or attach:
         session.snapshot(f"generate_lint_waiver({out_p.name})")
 

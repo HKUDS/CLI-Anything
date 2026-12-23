@@ -471,6 +471,14 @@ class TestRealVerilatorPipeline:
         sess2.undo()
         assert hand.read_text() == original
 
+        # Generating an attached waiver for a path that did not exist is undoable:
+        # undo removes the file it created
+        fresh = tmp_path / "fresh.vlt"
+        sim_mod.generate_lint_waiver(sess2, output_vlt=str(fresh), attach=True)
+        assert fresh.is_file()
+        sess2.undo()
+        assert not fresh.exists()
+
     def test_assertion_failures_fail_the_run(self, tmp_path: Path):
         dut = tmp_path / "dut_a.sv"
         dut.write_text(

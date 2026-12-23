@@ -77,14 +77,17 @@ def _build_type_map(tree: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
     def _resolve(addr: str | None, depth: int = 0) -> dict[str, Any] | None:
         t = raw.get(addr) if addr else None
-        if t is None or depth > 8:
+        if t is None or depth > 32:
             return None
         if t.get("type") == "UNPACKARRAYDTYPE":
             elem = _resolve(t.get("refDTypep"), depth + 1)
-            if elem is not None:
-                return {**elem, "unpacked": t.get("declRange", "") + elem.get("unpacked", "")}
+            if elem is None:
+                return _unsupported_dtype(t)
+            return {**elem, "unpacked": t.get("declRange", "") + elem.get("unpacked", "")}
         if t.get("type") == "PACKARRAYDTYPE":
             elem = _resolve(t.get("refDTypep"), depth + 1)
+            if elem is None:
+                return _unsupported_dtype(t)
             if elem is not None:
                 decl = t.get("declRange", "")
                 count = 1

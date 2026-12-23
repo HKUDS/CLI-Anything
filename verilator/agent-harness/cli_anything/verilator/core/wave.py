@@ -60,36 +60,28 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
     def _tokenize_body(body_line: str) -> None:
         """Apply one chunk of VCD body text: records, timestamps, and directives."""
         nonlocal current_time, pending_vector, in_comment
-        line = body_line
-        if pending_vector is not None:
-            # Continuation of a vector/real record wrapped across lines:
-            # consume any declared identifier token (codes may be multi-char).
-            first_tok = line.split()
-            if first_tok and first_tok[0] in wf.changes:
-                id_code = first_tok[0]
-                if not wf.timestamps:
-                    wf.timestamps.append(current_time)
-                _record_change(wf.changes[id_code], current_time, pending_vector)
-                line = " ".join(first_tok[1:])
-            pending_vector = None
-            if not line:
-                return
-        if line.startswith("$") and not line.startswith("$comment"):
-            # A directive may share its line with records; drop only the
-            # directive token and keep tokenizing the remainder. A leading
-            # `$comment` must reach the token loop so its body is never parsed.
-            rest = line.split(None, 1)
-            line = rest[1] if len(rest) > 1 else ""
-            if not line:
-                return
-
         # Value changes (scalar [01xXzZ]<id>, vector b<val> <id>, real r<val> <id>)
         # and timestamps may share lines freely (`x! 1"`, `#0 0! #10 1!`);
         # tokenize independently of line boundaries so nothing is dropped.
-        tokens = line.split()
+        # Directives ($dumpvars, $end, ...) are skipped as unknown tokens and
+        # `$comment` blocks are skipped through `$end`, wherever they appear.
+        tokens = body_line.split()
         ti = 0
         while ti < len(tokens):
             tok = tokens[ti]
+            if pending_vector is not None:
+                # The id code of a wrapped vector/real record is the next declared
+                # identifier token; directives and comments may intervene.
+                if tok in wf.changes:
+                    if not wf.timestamps:
+                        wf.timestamps.append(current_time)
+                    _record_change(wf.changes[tok], current_time, pending_vector)
+                    pending_vector = None
+                    ti += 1
+                    continue
+                if not tok.startswith("$"):
+                    # Malformed: no id code follows the pending value
+                    pending_vector = None
             if tok == "$comment":
                 # Inline comment block: ignore tokens through $end; if the
                 # block wraps, hand over to the line-level comment state.
@@ -119,8 +111,15 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
                     # The id code may wrap to the next physical line
                     pending_vector = val
                     break
-                id_code = tokens[ti + 1]
-                ti += 2
+                nxt = tokens[ti + 1]
+                if nxt in wf.changes or not nxt.startswith("$"):
+                    id_code = nxt
+                    ti += 2
+                else:
+                    # A directive or comment intervenes before the id code
+                    pending_vector = val
+                    ti += 1
+                    continue
             elif first in "01xXzZ":
                 val = first.lower()
                 id_code = tok[1:]
@@ -172,6 +171,11 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
                     end_m = _END_RE.search(line)
                     if end_m is None:
                         cmd_text, remainder = line.strip(), ""
+                        if cmd_text.startswith("$enddefinitions"):
+                            # Self-terminating command: keep any same-line records
+                            parts = cmd_text.split(None, 1)
+                            cmd_text = parts[0]
+                            remainder = parts[1] if len(parts) > 1 else ""
                     else:
                         cmd_text = line[: end_m.start()].strip()
                         remainder = line[end_m.end():].strip()
@@ -231,7 +235,10 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
                         line = ""
                         break
                     if in_header and remainder.startswith(
-                        ("$timescale", "$scope", "$upscope", "$var", "$enddefinitions")
+                        (
+                            "$timescale", "$scope", "$upscope", "$var", "$enddefinitions",
+                            "$date", "$version", "$comment",
+                        )
                     ):
                         # Another header command follows on the same physical line
                         line = remainder
@@ -359,12 +366,15 @@ def list_hierarchy(
             ),
         })
 
-    # Include header scopes that hold no signals of their own; scopes whose signals
-    # were filtered out by `pattern` must not reappear through this path.
+    # Keep header scopes that either own no signals or still have a matched
+    # descendant; scopes whose signals were all filtered out by `pattern` must
+    # not reappear through this path.
+    matched_paths = {s["path"] for s in signals}
     for sc in wf.scopes:
         if scope_prefix and not (sc == scope_prefix or sc.startswith(scope_prefix + ".")):
             continue
-        if any(path.startswith(sc + ".") for path in wf.signals_by_path):
+        descendants = [p for p in wf.signals_by_path if p.startswith(sc + ".")]
+        if descendants and not any(p in matched_paths for p in descendants):
             continue
         scopes.add(sc)
 

@@ -1063,6 +1063,63 @@ class TestWaveformEngine:
         assert wf.changes["!"] == [(0, "0"), (10, "1")]
         assert wf.end_time == 10
 
+    def test_vcd_ancestor_scopes_and_packed_header_commands(self, tmp_path: Path):
+        # Scopes that hold only sub-scopes must survive, and non-dispatched header
+        # commands ($date/$version/$comment) must not abort a packed header line
+        vcd = tmp_path / "packed_header.vcd"
+        vcd.write_text(
+            "$date today $end $version v1 $end $comment note #999 $end "
+            "$timescale 100ns $end $scope module top $end "
+            "$scope module mid $end $scope module leaf $end "
+            "$var wire 1 ! a $end $upscope $end $upscope $end $upscope $end "
+            "$enddefinitions $end\n"
+            "#0\n0!\n#10\n1!\n"
+        )
+        wf = wave_mod.parse_vcd(str(vcd))
+        assert wf.timescale == "100ns"
+        assert wf.timestamps == [0, 10]
+        assert wf.changes["!"] == [(0, "0"), (10, "1")]
+
+        hier = wave_mod.list_hierarchy(str(vcd))
+        assert hier["scopes"] == ["top", "top.mid", "top.mid.leaf"]
+        # A pattern that matches nothing still hides scopes with descendants
+        assert wave_mod.list_hierarchy(str(vcd), pattern="*nomatch*")["scopes"] == []
+
+    def test_vcd_bare_enddefinitions_same_line_records(self, tmp_path: Path):
+        vcd = tmp_path / "bare_same_line.vcd"
+        vcd.write_text(
+            "$timescale 1ns $end $scope module top $end $var wire 1 ! a $end $upscope $end\n"
+            "$enddefinitions #0 0! #10 1!\n"
+        )
+        wf = wave_mod.parse_vcd(str(vcd))
+        assert wf.timestamps == [0, 10]
+        assert wf.changes["!"] == [(0, "0"), (10, "1")]
+
+    def test_vcd_vector_id_after_directive_and_dollar_ids(self, tmp_path: Path):
+        # A directive or comment may intervene between a vector value and its id
+        # code, and id codes may start with `$` or `b`
+        vcd = tmp_path / "pending.vcd"
+        vcd.write_text(
+            "$timescale 1ns $end\n"
+            "$scope module top $end\n"
+            "$var wire 4 % bus [3:0] $end\n"
+            "$var wire 4 $a dollar_id [3:0] $end\n"
+            "$var wire 4 b1 b_id [3:0] $end\n"
+            "$upscope $end\n"
+            "$enddefinitions $end\n"
+            "#0\n"
+            "b1010 $comment note 0! $end\n"
+            "%\n"
+            "b0001\n"
+            "$end $a\n"
+            "b0010 b1\n"
+        )
+        wf = wave_mod.parse_vcd(str(vcd))
+        assert wf.changes["%"] == [(0, "1010")]
+        assert wf.changes["$a"] == [(0, "0001")]
+        assert wf.changes["b1"] == [(0, "0010")]
+        assert wf.timestamps == [0]
+
     def test_vcd_hierarchy_pattern_hides_filtered_scopes(self, tmp_path: Path):
         vcd = tmp_path / "scope_filter.vcd"
         vcd.write_text(
@@ -1386,6 +1443,58 @@ class TestAstTracing:
         ports = ast_mod.list_module_ports(sess)["ports"]
         assert ports[0]["width"] is None
         assert ports[0]["unsupported"] is True
+
+    def test_array_dtype_without_element_is_unsupported(self, tmp_path: Path, monkeypatch):
+        tree = {
+            "miscsp": [
+                {
+                    "type": "TYPETABLE",
+                    "typesp": [
+                        {"type": "PACKARRAYDTYPE", "addr": "(P)", "declRange": "[3:0]"},
+                        {"type": "UNPACKARRAYDTYPE", "addr": "(U)", "declRange": "[0:1]"},
+                    ],
+                }
+            ],
+            "modulesp": [
+                {
+                    "type": "MODULE",
+                    "name": "adut",
+                    "origName": "adut",
+                    "stmtsp": [
+                        {
+                            "type": "VAR",
+                            "origName": "packed_lanes",
+                            "name": "packed_lanes",
+                            "direction": "INPUT",
+                            "varType": "PORT",
+                            "dtypep": "(P)",
+                            "loc": "",
+                        },
+                        {
+                            "type": "VAR",
+                            "origName": "unpacked_lanes",
+                            "name": "unpacked_lanes",
+                            "direction": "INPUT",
+                            "varType": "PORT",
+                            "dtypep": "(U)",
+                            "loc": "",
+                        },
+                    ],
+                }
+            ],
+        }
+        monkeypatch.setattr(
+            ast_mod, "generate_ast_json",
+            lambda session: (tree, {"files": {}}, tmp_path / "Vadut2.tree.json"),
+        )
+        sess = Session()
+        proj_mod.create_project(sess, name="adut2", top_module="adut")
+        ports = {p["name"]: p for p in ast_mod.list_module_ports(sess)["ports"]}
+        # An array dtype with no resolvable element must never degrade to one bit
+        assert ports["packed_lanes"]["width"] is None
+        assert ports["packed_lanes"]["unsupported"] is True
+        assert ports["unpacked_lanes"]["width"] is None
+        assert ports["unpacked_lanes"]["unsupported"] is True
 
     def test_unpacked_composite_port_rejected(self, tmp_path: Path, monkeypatch):
         tree = {
