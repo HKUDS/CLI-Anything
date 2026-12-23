@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
+import select
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from cli_anything.verilator.core import ast_analyzer as ast_mod
@@ -319,7 +322,9 @@ class TestRealVerilatorPipeline:
             "    input logic [1:0][7:0] packed_lanes,\n"
             "    output logic [2:0][3:0] packed_dout,\n"
             "    input real vin,\n"
-            "    output real vout\n"
+            "    output real vout,\n"
+            "    input real samples [0:3],\n"
+            "    output real obs [0:1]\n"
             ");\n"
             "    assign dout[0] = lanes[0];\n"
             "    assign dout[1] = lanes[1];\n"
@@ -327,6 +332,8 @@ class TestRealVerilatorPipeline:
             "    assign byte_o = data_i[7:0];\n"
             "    assign packed_dout = packed_lanes[11:0];\n"
             "    assign vout = vin;\n"
+            "    assign obs[0] = samples[0];\n"
+            "    assign obs[1] = samples[1];\n"
             "endmodule\n"
         )
         sess = Session()
@@ -361,6 +368,9 @@ class TestRealVerilatorPipeline:
         # Real-valued ports keep their dtype instead of collapsing to one-bit logic
         assert "real vin = 0.0;" in tb["sv_code"]
         assert "real vout;" in tb["sv_code"]
+        # Real array ports keep their unpacked dimensions and an array initializer
+        assert "real samples [0:3] = '{default: 0.0};" in tb["sv_code"]
+        assert "real obs [0:1];" in tb["sv_code"]
 
         # The generated scaffold must actually compile against the array-ported DUT
         tb_file = tmp_path / "tb_array_dut.sv"
@@ -406,3 +416,32 @@ class TestCliSubprocess:
             data = json.loads(proc.stdout)
             assert "error" in data and "type" in data
             assert "Traceback" not in proc.stderr
+
+    def test_cli_json_repl_responds_per_command(self, tmp_path: Path):
+        # The explicit `repl` subcommand must stream each JSON response immediately,
+        # not buffer until quit
+        cmd = [sys.executable, "-m", "cli_anything.verilator", "--json", "repl"]
+        proc = subprocess.Popen(
+            cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+        )
+        try:
+            proc.stdin.write("new live tb\n")
+            proc.stdin.flush()
+            # Accumulate output until the command's JSON response arrives — before quit
+            seen = ""
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline and '"name": "live"' not in seen:
+                ready, _, _ = select.select([proc.stdout], [], [], 1)
+                if ready:
+                    chunk = os.read(proc.stdout.fileno(), 65536)
+                    if not chunk:
+                        break
+                    seen += chunk.decode("utf-8", errors="replace")
+            assert '"name": "live"' in seen, "REPL produced no response before quit"
+            proc.stdin.write("quit\n")
+            proc.stdin.flush()
+            proc.wait(timeout=30)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=10)

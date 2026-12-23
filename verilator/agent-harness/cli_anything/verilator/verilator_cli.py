@@ -101,7 +101,12 @@ def cli(ctx: click.Context, use_json: bool, project_path: str | None, dry_run: b
     _error_emitted = False
     # Buffer JSON payloads until auto-save succeeds so persistence failures are
     # reported as structured errors without a preceding success payload.
-    _json_buffer = [] if (use_json and ctx.invoked_subcommand is not None) else None
+    # Interactive REPL responses must stream per command, never wait for exit.
+    _json_buffer = (
+        []
+        if (use_json and ctx.invoked_subcommand is not None and ctx.invoked_subcommand != "repl")
+        else None
+    )
     session = get_session()
 
     if project_path:

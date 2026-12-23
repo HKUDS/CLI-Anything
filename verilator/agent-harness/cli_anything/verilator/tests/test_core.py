@@ -936,6 +936,53 @@ class TestAstTracing:
         assert dout["driver_count"] == 1
         assert dout["load_count"] == 0
 
+    def test_case_item_reads_count_as_loads(self, tmp_path: Path, monkeypatch):
+        # One-hot FSM: case (1'b1) with state[0] / state[1] as item conditions
+        def state_bit(n):
+            return {
+                "type": "SEL",
+                "fromp": [{"type": "VARREF", "name": "state", "access": "RD", "loc": ""}],
+                "lsbp": [{"type": "CONST", "name": f"32'h{n}"}],
+            }
+
+        tree = {
+            "miscsp": [],
+            "modulesp": [
+                {
+                    "type": "MODULE",
+                    "name": "fsm",
+                    "origName": "fsm",
+                    "stmtsp": [
+                        {
+                            "type": "ALWAYS",
+                            "keyword": "always_comb",
+                            "loc": "",
+                            "stmtsp": [
+                                {
+                                    "type": "CASE",
+                                    "loc": "",
+                                    "exprp": [{"type": "CONST", "name": "1'h1"}],
+                                    "itemsp": [
+                                        {"condsp": [state_bit(0)], "stmtsp": []},
+                                        {"condsp": [state_bit(1)], "stmtsp": []},
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+        monkeypatch.setattr(
+            ast_mod, "generate_ast_json",
+            lambda session: (tree, {"files": {}}, tmp_path / "Vfsm.tree.json"),
+        )
+        sess = Session()
+        proj_mod.create_project(sess, name="onehot", top_module="fsm")
+        res = ast_mod.trace_signal_drivers_and_loads(sess, signal_name="state")
+        assert res["load_count"] == 2
+        assert all(ld["kind"] == "case_item" for ld in res["loads"])
+
 
 class TestCliJsonOutput:
     def test_json_autosave_failure_emits_structured_error(self, tmp_path: Path, monkeypatch):

@@ -479,6 +479,18 @@ def trace_signal_drivers_and_loads(
                         })
                 for item in st.get("itemsp", []):
                     item_cond = _format_ast_expr(item.get("condsp", [])) or "default"
+                    # One-hot case(1'b1) styles read the selector through item conditions
+                    for r in _collect_varrefs(item.get("condsp", []), access_filter="RD"):
+                        if r.get("name") == signal_name:
+                            loc = _parse_loc(st.get("loc", ""), files_map)
+                            loads.append({
+                                "module": mod_label,
+                                "kind": "case_item",
+                                "process": proc_kind,
+                                "target": f"case({case_expr})=={item_cond}",
+                                "file": loc["file"],
+                                "line": loc["line"],
+                            })
                     _walk_stmts(item.get("stmtsp", []), mod_label, proc_kind, cond_stack + [f"case({case_expr})=={item_cond}"])
             elif stype in ("WHILE", "LOOP", "REPEAT"):
                 if st.get("precondsp"):
@@ -673,10 +685,12 @@ def generate_testbench_scaffold(
         if p.get("dtype") in ("real", "realtime", "shortreal"):
             # Real-valued ports keep their dtype; a logic declaration cannot
             # represent fractional stimulus or observations.
+            urng = f" {p['unpacked']}" if p.get("unpacked") else ""
             if p["direction"] == "INPUT":
-                lines.append(f"    {p['dtype']} {pname} = 0.0;")
+                init_v = "'{default: 0.0}" if p.get("unpacked") else "0.0"
+                lines.append(f"    {p['dtype']} {pname}{urng} = {init_v};")
             else:
-                lines.append(f"    {p['dtype']} {pname};")
+                lines.append(f"    {p['dtype']} {pname}{urng};")
             continue
         rng = p["range"]
         if not rng and p.get("width", 1) > 1:
