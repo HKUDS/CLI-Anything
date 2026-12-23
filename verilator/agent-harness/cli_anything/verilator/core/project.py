@@ -118,9 +118,16 @@ def set_parameter(session: Session, key: str, value: str) -> dict[str, Any]:
 def set_top_module(session: Session, top_module: str) -> dict[str, Any]:
     state = session.require_open()
     session.snapshot(f"set_top_module({top_module})")
+    old_top = state["top_module"]
     state["top_module"] = top_module
+    # -G overrides are scoped to the previous top module; carrying them over would
+    # target parameters the new top (e.g. a generated wrapper) does not declare.
+    cleared: dict[str, str] = {}
+    if top_module != old_top and state.get("parameters"):
+        cleared = dict(state["parameters"])
+        state["parameters"] = {}
     _invalidate_build(state)
-    return {"top_module": state["top_module"]}
+    return {"top_module": state["top_module"], "cleared_parameter_overrides": cleared}
 
 
 def configure_trace(

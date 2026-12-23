@@ -520,8 +520,13 @@ def run_simulation(
         if stale_cand.is_file():
             try:
                 stale_cand.unlink()
-            except OSError:
-                pass
+            except OSError as exc:
+                # Publishing existence-only artifacts after a failed cleanup would
+                # report a previous run's files as this run's results.
+                raise RuntimeError(
+                    f"Cannot remove previous simulation artifact '{stale_cand}' before the run: {exc}. "
+                    "Fix permissions or choose another --cwd."
+                ) from exc
 
     t0 = time.monotonic()
     try:

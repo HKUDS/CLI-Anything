@@ -144,6 +144,19 @@ class TestSessionAndProject:
         proj_mod.remove_source(sess, "a.sv")
         assert len(sess.state["sources"]) == 1
 
+    def test_set_top_rescopes_parameter_overrides(self, tmp_path: Path):
+        sess = Session()
+        proj_mod.create_project(sess, name="rescope", top_module="dut")
+        proj_mod.set_parameter(sess, "WIDTH", "16")
+        res = proj_mod.set_top_module(sess, "tb_dut")
+        assert res["top_module"] == "tb_dut"
+        assert res["cleared_parameter_overrides"] == {"WIDTH": "16"}
+        assert sess.state["parameters"] == {}
+        # Undo restores the previous top and its scoped overrides
+        sess.undo()
+        assert sess.state["top_module"] == "dut"
+        assert sess.state["parameters"] == {"WIDTH": "16"}
+
     def test_generate_filelist(self, tmp_path: Path):
         sess = Session()
         proj_mod.create_project(sess, name="flist_test", top_module="top")
@@ -348,11 +361,14 @@ class TestWaveformEngine:
             "$var wire 4 % bus [3:0] $end\n"
             "$upscope $end\n"
             "$enddefinitions $end\n"
-            '#0 0! 0" b0000 %\n'
+            '$dumpvars 0! 0" b0000 % $end\n'
             '#10 x! 1"\n'
             "#20\n"
             "b1010 % 0!\n"
         )
+        at_0 = wave_mod.query_slice(str(compact_vcd), ["a", "b"], start_time=0, end_time=0)
+        assert at_0["samples"][0]["values"]["top.a"] == "0x0"
+        assert at_0["samples"][0]["values"]["top.b"] == "0x0"
         at_10 = wave_mod.query_slice(str(compact_vcd), ["a", "b"], start_time=10, end_time=10)
         assert at_10["samples"][0]["values"]["top.a"] == "0bx"
         assert at_10["samples"][0]["values"]["top.b"] == "0x1"
@@ -608,6 +624,33 @@ class TestWaveformEngine:
         res2 = sim_mod.run_simulation(sess, cwd=str(run_dir))
         assert res2["trace_file"] is None
         assert not (run_dir / "sim.vcd").exists()
+
+    def test_run_rejects_uncleanable_stale_artifacts(self, tmp_path: Path, monkeypatch):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        fake_bin.write_text("#!/bin/sh\necho 'RUN_OK'\n")
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="uncleanable", top_module="tb", work_dir=str(fake_bin_dir))
+        run_dir = tmp_path / "runs"
+        run_dir.mkdir()
+        stale_vcd = run_dir / "sim.vcd"
+        stale_vcd.write_text("$enddefinitions $end\n")
+
+        # Simulate an unprivileged run in a read-only directory: unlink fails, so the
+        # run must surface the cleanup failure instead of publishing the stale file
+        orig_unlink = Path.unlink
+
+        def guarded_unlink(self, *args, **kwargs):
+            if self.resolve() == stale_vcd.resolve():
+                raise PermissionError(13, "Permission denied")
+            return orig_unlink(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "unlink", guarded_unlink)
+        with pytest.raises(RuntimeError, match="Cannot remove previous simulation artifact"):
+            sim_mod.run_simulation(sess, cwd=str(run_dir))
 
 
 class TestAstTracing:

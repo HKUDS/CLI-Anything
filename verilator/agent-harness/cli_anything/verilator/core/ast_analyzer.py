@@ -28,6 +28,17 @@ def _parse_loc(loc_str: str, files_map: dict[str, dict[str, str]]) -> dict[str, 
     }
 
 
+# SystemVerilog native integral types without explicit packed ranges (IEEE 1800).
+_NATIVE_INT_WIDTHS: dict[str, int] = {
+    "byte": 8,
+    "shortint": 16,
+    "int": 32,
+    "integer": 32,
+    "longint": 64,
+    "time": 64,
+}
+
+
 def _build_type_map(tree: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Build a lookup map from dtype address '(O)' to resolved width, range, and keyword.
 
@@ -58,8 +69,8 @@ def _build_type_map(tree: dict[str, Any]) -> dict[str, dict[str, Any]]:
                 width = abs(int(msb_s) - int(lsb_s)) + 1
             except ValueError:
                 width = 1
-        elif t.get("keyword") in ("int", "integer"):
-            width = 32
+        else:
+            width = _NATIVE_INT_WIDTHS.get(t.get("keyword"), 1)
         return {
             "type_kind": t.get("type"),
             "name": t.get("name") or t.get("keyword") or "logic",

@@ -145,8 +145,17 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
                     # Timestamp may share the line with value changes (e.g. `#10 1!`)
                     line = parts[1]
                 if line.startswith("$"):
-                    # Ignore $dumpvars, $end, $dumpon, $dumpoff lines in body
-                    continue
+                    # Dump directives may share the line with value records
+                    # (e.g. `$dumpvars 0! $end`); consume the directive and keep
+                    # parsing the remainder. Other directives ($end, ...) are skipped.
+                    if not line.startswith(("$dumpvars", "$dumpall", "$dumpon", "$dumpoff")):
+                        continue
+                    rest = line.split(None, 1)
+                    if len(rest) < 2:
+                        continue
+                    line = rest[1].split("$end", 1)[0].strip()
+                    if not line:
+                        continue
 
                 # Value changes: scalar [01xXzZ]<id>, vector b<val> <id>, real r<val> <id>.
                 # Multiple records may share one line (e.g. `x! 1"`); tokenize independently

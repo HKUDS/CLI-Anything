@@ -311,11 +311,16 @@ class TestRealVerilatorPipeline:
             "    input logic [7:0] lanes [0:3],\n"
             "    output logic [7:0] dout [0:1],\n"
             "    input int data_i,\n"
-            "    output int data_o\n"
+            "    output int data_o,\n"
+            "    input longint long_i,\n"
+            "    input shortint short_i,\n"
+            "    input time time_i,\n"
+            "    output byte byte_o\n"
             ");\n"
             "    assign dout[0] = lanes[0];\n"
             "    assign dout[1] = lanes[1];\n"
             "    assign data_o = data_i;\n"
+            "    assign byte_o = data_i[7:0];\n"
             "endmodule\n"
         )
         sess = Session()
@@ -334,9 +339,13 @@ class TestRealVerilatorPipeline:
         assert "logic [7:0] lanes [0:3] = '{default: '0};" in tb["sv_code"]
         assert "logic [7:0] dout [0:1];" in tb["sv_code"]
         assert ".lanes (lanes)" in tb["sv_code"]
-        # int ports without explicit ranges keep their elaborated 32-bit width
+        # Native integral ports without explicit ranges keep their elaborated widths
         assert "logic [31:0] data_i = '0;" in tb["sv_code"]
         assert "logic [31:0] data_o;" in tb["sv_code"]
+        assert "logic [63:0] long_i = '0;" in tb["sv_code"]
+        assert "logic [15:0] short_i = '0;" in tb["sv_code"]
+        assert "logic [63:0] time_i = '0;" in tb["sv_code"]
+        assert "logic [7:0] byte_o;" in tb["sv_code"]
 
         # The generated scaffold must actually compile against the array-ported DUT
         tb_file = tmp_path / "tb_array_dut.sv"
