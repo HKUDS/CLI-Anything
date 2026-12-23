@@ -119,6 +119,11 @@ def export_gtkw_file(
             "The restored simulation's waveform was replaced by a later run and its reference "
             "invalidated. Pass --dumpfile explicitly or re-run 'sim run'."
         )
+    elif last_sim:
+        raise ValueError(
+            "The last simulation run produced no waveform artifact. "
+            "Pass --dumpfile explicitly or re-run 'sim run'."
+        )
     else:
         vcd_file = gtkw_cfg.get("dumpfile") or state.get("trace", {}).get("file", "sim.vcd")
     vcd_abs = str(Path(vcd_file).expanduser().resolve())

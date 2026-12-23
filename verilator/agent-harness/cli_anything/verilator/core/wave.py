@@ -51,6 +51,7 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
     in_comment = False
     saw_vcd_header = False
     current_time = 0
+    pending_vector: str | None = None
 
     with p.open("r", encoding="utf-8", errors="replace") as fh:
         for raw_line in fh:
@@ -132,6 +133,19 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
                     in_header = False
                     continue
             else:
+                if pending_vector is not None:
+                    # Continuation of a vector/real record wrapped across lines:
+                    # the id code is a single printable character.
+                    first_tok = line.split()
+                    if first_tok and len(first_tok[0]) == 1 and first_tok[0] in wf.changes:
+                        id_code = first_tok[0]
+                        if not wf.timestamps:
+                            wf.timestamps.append(current_time)
+                        _record_change(wf.changes[id_code], current_time, pending_vector)
+                        line = " ".join(first_tok[1:])
+                    pending_vector = None
+                    if not line:
+                        continue
                 if line.startswith("$"):
                     # Dump directives may share the line with value records
                     # (e.g. `$dumpvars 0! $end`); consume the directive and keep
@@ -163,12 +177,14 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
                         continue
                     first = tok[0]
                     if first in "bBrR":
-                        if ti + 1 >= len(tokens):
-                            break
-                        id_code = tokens[ti + 1]
                         val = tok[1:].lower()
                         if first in "rR":
                             val = "r" + val
+                        if ti + 1 >= len(tokens):
+                            # The id code may wrap to the next physical line
+                            pending_vector = val
+                            break
+                        id_code = tokens[ti + 1]
                         ti += 2
                     elif first in "01xXzZ":
                         val = first.lower()

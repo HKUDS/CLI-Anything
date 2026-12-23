@@ -23,6 +23,8 @@ from cli_anything.verilator.utils.repl_skin import ReplSkin
 
 _session: Session | None = None
 _json_output: bool = False
+_json_buffer: list[str] | None = None
+_error_emitted: bool = False
 
 
 def get_session() -> Session:
@@ -35,7 +37,11 @@ def get_session() -> Session:
 def emit(data: Any, message: str | None = None, skin: ReplSkin | None = None) -> None:
     """Output structured JSON when --json is set, otherwise formatted human text."""
     if _json_output:
-        click.echo(json.dumps(data, indent=2, default=str))
+        payload = json.dumps(data, indent=2, default=str)
+        if _json_buffer is not None:
+            _json_buffer.append(payload)
+        else:
+            click.echo(payload)
         return
     if message:
         if skin:
@@ -57,6 +63,8 @@ def emit(data: Any, message: str | None = None, skin: ReplSkin | None = None) ->
 
 def _emit_error(exc: Exception) -> None:
     """Emit a structured error in JSON mode (or plain text) and exit nonzero."""
+    global _error_emitted
+    _error_emitted = True
     if _json_output:
         click.echo(json.dumps({
             "error": str(exc),
@@ -88,8 +96,12 @@ def handle_errors(fn):
 @click.pass_context
 def cli(ctx: click.Context, use_json: bool, project_path: str | None, dry_run: bool) -> None:
     """Agent-native CLI harness for Verilator simulation, VCD waveform queries, coverage, and GTKWave."""
-    global _json_output
+    global _json_output, _json_buffer, _error_emitted
     _json_output = use_json
+    _error_emitted = False
+    # Buffer JSON payloads until auto-save succeeds so persistence failures are
+    # reported as structured errors without a preceding success payload.
+    _json_buffer = [] if (use_json and ctx.invoked_subcommand is not None) else None
     session = get_session()
 
     if project_path:
@@ -102,12 +114,24 @@ def cli(ctx: click.Context, use_json: bool, project_path: str | None, dry_run: b
         else:
             session.project_path = str(p.resolve())
 
+    # Close callbacks run LIFO: register the flush first so auto-save runs before
+    # any buffered success payload is emitted.
+    @ctx.call_on_close
+    def _flush_json_buffer() -> None:
+        if _error_emitted or not _json_buffer:
+            return
+        for payload in _json_buffer:
+            click.echo(payload)
+
     @ctx.call_on_close
     def _auto_save() -> None:
         if dry_run:
             return
         if session.project_path and session.is_open and session.modified:
-            session.save_project(session.project_path)
+            try:
+                session.save_project(session.project_path)
+            except Exception as exc:
+                _emit_error(exc)
 
     if ctx.invoked_subcommand is None:
         ctx.invoke(repl)
@@ -462,6 +486,11 @@ def _resolve_vcd_path(vcd_file: str | None) -> str:
                 "The restored simulation's waveform was replaced by a later run and its reference "
                 "invalidated. Pass --vcd <file.vcd> explicitly or re-run 'sim run'."
             )
+        if last_sim:
+            raise ValueError(
+                "The last simulation run produced no waveform artifact. "
+                "Pass --vcd <file.vcd> explicitly or re-run 'sim run'."
+            )
         return state.get("trace", {}).get("file", "sim.vcd")
     raise ValueError("Specify --vcd <file.vcd> or open a project with a trace file.")
 
@@ -543,6 +572,11 @@ def _resolve_cov_path(dat_file: str | None) -> str:
             raise ValueError(
                 "The restored simulation's coverage data was replaced by a later run and its reference "
                 "invalidated. Pass --dat <file.dat> explicitly or re-run 'sim run'."
+            )
+        if last_sim:
+            raise ValueError(
+                "The last simulation run produced no coverage artifact. "
+                "Pass --dat <file.dat> explicitly or re-run 'sim run'."
             )
         return state.get("coverage", {}).get("dat_file", "coverage.dat")
     return "coverage.dat"

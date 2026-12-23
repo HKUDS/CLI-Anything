@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -798,6 +799,74 @@ class TestWaveformEngine:
         # Unrelated pre-existing traces are untouched, not relocated or published
         assert stale_other.is_file()
 
+    def test_vcd_wrapped_vector_records(self, tmp_path: Path):
+        # A vector value and its id code may be separated by a newline
+        wrapped = tmp_path / "wrapped.vcd"
+        wrapped.write_text(
+            "$timescale 1ns $end\n"
+            "$scope module top $end\n"
+            "$var wire 4 % bus [3:0] $end\n"
+            "$var wire 1 ! a $end\n"
+            "$upscope $end\n"
+            "$enddefinitions $end\n"
+            "#0\n"
+            "b0000\n"
+            "%\n"
+            "0!\n"
+            "#10\n"
+            "b1010\n"
+            "% 1!\n"
+        )
+        at_0 = wave_mod.query_slice(str(wrapped), ["bus", "a"], start_time=0, end_time=0)
+        assert at_0["samples"][0]["values"]["top.bus"] == "0x0"
+        assert at_0["samples"][0]["values"]["top.a"] == "0x0"
+        at_10 = wave_mod.query_slice(str(wrapped), ["bus", "a"], start_time=10, end_time=10)
+        assert at_10["samples"][0]["values"]["top.bus"] == "0xa"
+        assert at_10["samples"][0]["values"]["top.a"] == "0x1"
+
+    def test_resolver_refuses_when_latest_run_has_no_artifact(self, tmp_path: Path, monkeypatch):
+        from cli_anything.verilator import verilator_cli
+
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        vcd_body = (
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        src_vcd = tmp_path / "src.vcd"
+        src_vcd.write_text(vcd_body)
+        src_cov = tmp_path / "src.dat"
+        src_cov.write_text(
+            "# SystemC::Coverage-3\n"
+            "C '\x01f\x02dut.sv\x01l\x021\x01type\x02line\x01page\x02v_line/dut\x01h\x02top.dut' 5\n"
+        )
+        fake_bin.write_text(f"#!/bin/sh\ncp '{src_vcd}' sim.vcd\ncp '{src_cov}' coverage.dat\necho 'RUN_OK'\n")
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="no_artifact", top_module="tb", work_dir=str(fake_bin_dir))
+        proj_mod.configure_coverage(sess, enabled=True, mode="all")
+        res_a = sim_mod.run_simulation(sess, cwd=str(tmp_path / "first"))
+        assert res_a["trace_file"] and res_a["coverage_file"]
+
+        # The latest run fails in another directory without producing artifacts;
+        # the earlier files still exist but must not be auto-selected
+        fake_bin.write_text("#!/bin/sh\nexit 1\n")
+        res_b = sim_mod.run_simulation(sess, cwd=str(tmp_path / "second"))
+        assert res_b["passed"] is False
+        assert res_b["trace_file"] is None
+        assert res_b["coverage_file"] is None
+
+        monkeypatch.setattr(verilator_cli, "_session", sess)
+        with pytest.raises(ValueError, match="no waveform artifact"):
+            verilator_cli._resolve_vcd_path(None)
+        with pytest.raises(ValueError, match="no coverage artifact"):
+            verilator_cli._resolve_cov_path(None)
+        with pytest.raises(ValueError, match="no waveform artifact"):
+            gtkw_mod.export_gtkw_file(sess, str(tmp_path / "none.gtkw"))
+        assert verilator_cli._resolve_vcd_path(res_a["trace_file"]) == res_a["trace_file"]
+
 
 class TestAstTracing:
     def test_cell_pin_rw_counts_as_driver_and_load(self, tmp_path: Path, monkeypatch):
@@ -839,6 +908,36 @@ class TestAstTracing:
         dout = ast_mod.trace_signal_drivers_and_loads(sess, signal_name="dout")
         assert dout["driver_count"] == 1
         assert dout["load_count"] == 0
+
+
+class TestCliJsonOutput:
+    def test_json_autosave_failure_emits_structured_error(self, tmp_path: Path, monkeypatch):
+        from click.testing import CliRunner
+        from cli_anything.verilator import verilator_cli
+
+        proj = tmp_path / "ro.json"
+        sess = Session()
+        proj_mod.create_project(sess, name="ro", top_module="tb", output_path=str(proj))
+
+        def boom(self, path=None):
+            raise PermissionError(13, "Permission denied")
+
+        monkeypatch.setattr(Session, "save_project", boom)
+        monkeypatch.setattr(verilator_cli, "_session", None)
+        monkeypatch.setattr(verilator_cli, "_json_output", False)
+        monkeypatch.setattr(verilator_cli, "_json_buffer", None)
+        monkeypatch.setattr(verilator_cli, "_error_emitted", False)
+
+        runner = CliRunner()
+        result = runner.invoke(
+            verilator_cli.cli,
+            ["--json", "-p", str(proj), "project", "set-param", "WIDTH", "16"],
+        )
+        assert result.exit_code != 0
+        data = json.loads(result.stdout)
+        assert data["type"] == "PermissionError"
+        # No success-shaped payload may precede the structured error
+        assert "parameters" not in data
 
 
 class TestCoverageAndGtkw:
