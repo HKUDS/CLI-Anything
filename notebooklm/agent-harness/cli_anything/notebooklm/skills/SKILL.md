@@ -1,5 +1,5 @@
 ---
-name: cli-anything-notebooklm
+name: "cli-anything-notebooklm"
 description: Experimental NotebookLM harness for listing notebooks, managing sources, asking questions, generating artifacts, and downloading outputs through an installed notebooklm CLI.
 ---
 
@@ -19,7 +19,7 @@ python3 -m pip install -e .
 Install the upstream NotebookLM CLI if needed:
 
 ```bash
-python3 -m pip install --user 'notebooklm-py[browser]'
+python3 -m pip install --user "notebooklm-py[browser]==0.8.7"
 python3 -m playwright install chromium
 ```
 

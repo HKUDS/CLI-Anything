@@ -1,6 +1,5 @@
 ---
-name: >-
-  cli-anything-videocaptioner
+name: "cli-anything-videocaptioner"
 description: >-
   AI-powered video captioning — transcribe speech, optimize/translate subtitles, and burn them into video via the stable VideoCaptioner backend. Free ASR and translation included.
 ---
@@ -12,12 +11,12 @@ AI-powered video captioning tool. Transcribe speech → optimize subtitles → t
 ## Installation
 
 ```bash
-pip install cli-anything-videocaptioner
+pip install "cli-anything-videocaptioner==1.0.0"
 ```
 
 **Prerequisites:**
 - Python 3.10-3.12 (`videocaptioner` 1.4.1 requires `>=3.10,<3.13`)
-- `videocaptioner` must be installed (`pip install videocaptioner`)
+- `videocaptioner` must be installed (`pip install "videocaptioner==1.4.1"`)
 - FFmpeg required for video synthesis
 
 ## Usage

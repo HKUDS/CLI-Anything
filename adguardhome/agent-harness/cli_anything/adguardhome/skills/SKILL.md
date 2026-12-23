@@ -1,6 +1,5 @@
 ---
-name: >-
-  cli-anything-adguardhome
+name: "cli-anything-adguardhome"
 description: >-
   Command-line interface for AdGuard Home - Network-wide ad blocking and DNS management via AdGuard Home REST API. Designed for AI agents and power users who need to manage filtering, DNS rewrites, clients, DHCP, and query logs without a GUI.
 ---
@@ -14,13 +13,18 @@ Network-wide ad blocking and DNS management via the AdGuard Home REST API. Desig
 This CLI is installed as part of the cli-anything-adguardhome package:
 
 ```bash
-pip install cli-anything-adguardhome
+pip install "cli-anything-adguardhome==1.0.1"
 ```
 
 **Prerequisites:**
 - Python 3.10+
 - AdGuard Home must be installed and running
-- Install AdGuard Home: `curl -s -S -L https://raw.githubusercontent.com/AdguardTeam/AdGuardHome/master/scripts/install.sh | sh -s -- -v`
+- Install AdGuard Home by downloading and inspecting the official install script before running it:
+  ```bash
+  curl -fsSL -o install.sh https://raw.githubusercontent.com/AdguardTeam/AdGuardHome/master/scripts/install.sh
+  less install.sh   # review script before executing
+  sh install.sh -v
+  ```
 
 ## Usage
 
