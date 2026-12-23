@@ -19,7 +19,7 @@ python3 -m pip install -e .
 Install the upstream NotebookLM CLI if needed:
 
 ```bash
-python3 -m pip install --user 'notebooklm-py[browser]'
+python3 -m pip install --user "notebooklm-py[browser]==0.8.7"
 python3 -m playwright install chromium
 ```
 
