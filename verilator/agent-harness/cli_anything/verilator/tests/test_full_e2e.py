@@ -315,12 +315,15 @@ class TestRealVerilatorPipeline:
             "    input longint long_i,\n"
             "    input shortint short_i,\n"
             "    input time time_i,\n"
-            "    output byte byte_o\n"
+            "    output byte byte_o,\n"
+            "    input logic [1:0][7:0] packed_lanes,\n"
+            "    output logic [2:0][3:0] packed_dout\n"
             ");\n"
             "    assign dout[0] = lanes[0];\n"
             "    assign dout[1] = lanes[1];\n"
             "    assign data_o = data_i;\n"
             "    assign byte_o = data_i[7:0];\n"
+            "    assign packed_dout = packed_lanes[11:0];\n"
             "endmodule\n"
         )
         sess = Session()
@@ -346,6 +349,12 @@ class TestRealVerilatorPipeline:
         assert "logic [15:0] short_i = '0;" in tb["sv_code"]
         assert "logic [63:0] time_i = '0;" in tb["sv_code"]
         assert "logic [7:0] byte_o;" in tb["sv_code"]
+        # Multidimensional packed ports keep every dimension and the full width
+        packed = next(p for p in ports_res["ports"] if p["name"] == "packed_lanes")
+        assert packed["width"] == 16
+        assert packed["range"] == "[1:0][7:0]"
+        assert "logic [1:0][7:0] packed_lanes = '0;" in tb["sv_code"]
+        assert "logic [2:0][3:0] packed_dout;" in tb["sv_code"]
 
         # The generated scaffold must actually compile against the array-ported DUT
         tb_file = tmp_path / "tb_array_dut.sv"
@@ -376,3 +385,18 @@ class TestCliSubprocess:
         new_data = json.loads(new_proc.stdout)
         assert new_data["name"] == "cli_proj"
         assert proj_path.is_file()
+
+    def test_cli_json_project_load_error(self, tmp_path: Path):
+        # Malformed and invalid project JSON must produce structured errors, not tracebacks
+        for content in ("{not valid json", "{}"):
+            broken = tmp_path / "broken.json"
+            broken.write_text(content)
+            cmd = [
+                sys.executable, "-m", "cli_anything.verilator",
+                "--json", "-p", str(broken), "project", "info",
+            ]
+            proc = subprocess.run(cmd, capture_output=True, text=True)
+            assert proc.returncode != 0
+            data = json.loads(proc.stdout)
+            assert "error" in data and "type" in data
+            assert "Traceback" not in proc.stderr

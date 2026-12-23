@@ -55,20 +55,25 @@ def emit(data: Any, message: str | None = None, skin: ReplSkin | None = None) ->
         click.echo(str(data))
 
 
+def _emit_error(exc: Exception) -> None:
+    """Emit a structured error in JSON mode (or plain text) and exit nonzero."""
+    if _json_output:
+        click.echo(json.dumps({
+            "error": str(exc),
+            "type": type(exc).__name__,
+        }, indent=2))
+    else:
+        click.echo(f"Error: {exc}", err=True)
+    sys.exit(1)
+
+
 def handle_errors(fn):
     """Decorator to format exceptions cleanly in both JSON and human modes."""
     def wrapper(*args, **kwargs):
         try:
             return fn(*args, **kwargs)
         except Exception as exc:
-            if _json_output:
-                click.echo(json.dumps({
-                    "error": str(exc),
-                    "type": type(exc).__name__,
-                }, indent=2))
-            else:
-                click.echo(f"Error: {exc}", err=True)
-            sys.exit(1)
+            _emit_error(exc)
 
     wrapper.__name__ = fn.__name__
     wrapper.__doc__ = fn.__doc__
@@ -90,7 +95,10 @@ def cli(ctx: click.Context, use_json: bool, project_path: str | None, dry_run: b
     if project_path:
         p = Path(project_path).expanduser()
         if p.is_file():
-            session.open_project(str(p))
+            try:
+                session.open_project(str(p))
+            except Exception as exc:
+                _emit_error(exc)
         else:
             session.project_path = str(p.resolve())
 

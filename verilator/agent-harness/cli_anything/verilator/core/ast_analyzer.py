@@ -61,6 +61,23 @@ def _build_type_map(tree: dict[str, Any]) -> dict[str, dict[str, Any]]:
             elem = _resolve(t.get("refDTypep"), depth + 1)
             if elem is not None:
                 return {**elem, "unpacked": t.get("declRange", "") + elem.get("unpacked", "")}
+        if t.get("type") == "PACKARRAYDTYPE":
+            elem = _resolve(t.get("refDTypep"), depth + 1)
+            if elem is not None:
+                decl = t.get("declRange", "")
+                count = 1
+                inner = decl.strip("[]")
+                if ":" in inner:
+                    msb_s, lsb_s = inner.split(":", 1)
+                    try:
+                        count = abs(int(msb_s) - int(lsb_s)) + 1
+                    except ValueError:
+                        count = 1
+                return {
+                    **elem,
+                    "range": decl + elem.get("range", ""),
+                    "width": count * elem.get("width", 1),
+                }
         rng = t.get("range", "")
         width = 1
         if ":" in rng:
