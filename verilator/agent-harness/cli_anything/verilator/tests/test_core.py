@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -399,10 +400,72 @@ class TestWaveformEngine:
         assert "REAL_BUILD_OK" in res["stdout_lines"]
         assert "DECOY_BUILD" not in res["stdout_lines"]
 
-        # An overwritten recorded binary (mtime changed) must be rejected, not executed
+        # An overwritten recorded binary (mtime changed) must be rejected, not executed.
+        # Bump mtime explicitly: kernel coarse-clock updates can leave two quick writes
+        # with identical st_mtime_ns.
         real_bin.write_text("#!/bin/sh\necho 'OVERWRITTEN_BUILD'\n")
+        st = real_bin.stat()
+        os.utime(real_bin, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
         with pytest.raises(RuntimeError, match="does not match the active project state"):
             sim_mod.run_simulation(sess2)
+
+    def test_uvm_nonzero_catcher_stats_not_failures(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb_catch"
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            "echo 'UVM_INFO @ 0: reporter [RNTST] Running test...'\n"
+            "echo 'Number of demoted UVM_ERROR reports : 2'\n"
+            "echo 'Number of caught UVM_FATAL reports : 1'\n"
+            "echo '--- UVM Report Summary ---'\n"
+            "echo 'UVM_ERROR :    0'\n"
+            "echo 'UVM_FATAL :    0'\n"
+        )
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="uvm_catch", top_module="tb_catch", work_dir=str(fake_bin_dir))
+        res = sim_mod.run_simulation(sess, cwd=str(tmp_path))
+        assert res["passed"] is True
+        assert res["failure_count"] == 0
+
+        # A genuine severity record must still be detected even alongside catcher stats
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            "echo 'Number of demoted UVM_ERROR reports : 2'\n"
+            "echo 'UVM_ERROR tb.sv(42) @ 100: reporter [CHECK] unexpected value: 0'\n"
+            "exit 0\n"
+        )
+        res2 = sim_mod.run_simulation(sess, cwd=str(tmp_path))
+        assert res2["passed"] is False
+        assert res2["failure_count"] == 1
+
+    def test_run_rejects_stale_build_after_input_change(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        fake_bin.write_text("#!/bin/sh\necho 'OLD_WIDTH_BUILD'\n")
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="stale_build", top_module="tb", work_dir=str(fake_bin_dir))
+        sess.state["last_build"] = {
+            "success": True,
+            "binary": str(fake_bin),
+            "binary_mtime_ns": fake_bin.stat().st_mtime_ns,
+            "elapsed_sec": 0.1,
+        }
+        assert sim_mod.run_simulation(sess, cwd=str(tmp_path))["passed"] is True
+
+        # Changing a compile input must invalidate the recorded build, not permit the old binary
+        proj_mod.set_parameter(sess, "WIDTH", "16")
+        with pytest.raises(RuntimeError, match="compile inputs changed"):
+            sim_mod.run_simulation(sess, cwd=str(tmp_path))
+
+        # Undoing the input change restores the matching build record and runnability
+        sess.undo()
+        assert sim_mod.run_simulation(sess, cwd=str(tmp_path))["passed"] is True
 
 
 class TestCoverageAndGtkw:

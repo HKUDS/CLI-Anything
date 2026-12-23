@@ -8,6 +8,19 @@ from typing import Any
 from .session import Session
 
 
+def _invalidate_build(state: dict[str, Any]) -> None:
+    """Mark the recorded build stale after compile inputs change.
+
+    Keeps the artifact record (binary path, mtime) for diagnostics while making
+    `sim run` refuse the outdated executable until a rebuild.
+    """
+    last_build = state.get("last_build")
+    if isinstance(last_build, dict):
+        last_build["stale"] = True
+    else:
+        state["last_build"] = None
+
+
 def create_project(
     session: Session,
     name: str = "soc_tb",
@@ -44,7 +57,7 @@ def add_sources(session: Session, files: list[str]) -> dict[str, Any]:
             state["sources"].append(norm)
             added.append(norm)
     if added:
-        state["last_build"] = None
+        _invalidate_build(state)
     return {
         "added": added,
         "total_sources": len(state["sources"]),
@@ -61,7 +74,7 @@ def remove_source(session: Session, target: str) -> dict[str, Any]:
     session.snapshot(f"remove_source({target})")
     for m in matched:
         state["sources"].remove(m)
-    state["last_build"] = None
+    _invalidate_build(state)
     return {
         "removed": matched,
         "total_sources": len(state["sources"]),
@@ -79,7 +92,7 @@ def add_include_dirs(session: Session, dirs: list[str]) -> dict[str, Any]:
             state["include_dirs"].append(norm)
             added.append(norm)
     if added:
-        state["last_build"] = None
+        _invalidate_build(state)
     return {
         "added": added,
         "include_dirs": list(state["include_dirs"]),
@@ -90,7 +103,7 @@ def set_define(session: Session, key: str, value: str = "1") -> dict[str, Any]:
     state = session.require_open()
     session.snapshot(f"set_define({key}={value})")
     state["defines"][key] = value
-    state["last_build"] = None
+    _invalidate_build(state)
     return {"defines": dict(state["defines"])}
 
 
@@ -98,7 +111,7 @@ def set_parameter(session: Session, key: str, value: str) -> dict[str, Any]:
     state = session.require_open()
     session.snapshot(f"set_parameter({key}={value})")
     state["parameters"][key] = value
-    state["last_build"] = None
+    _invalidate_build(state)
     return {"parameters": dict(state["parameters"])}
 
 
@@ -106,7 +119,7 @@ def set_top_module(session: Session, top_module: str) -> dict[str, Any]:
     state = session.require_open()
     session.snapshot(f"set_top_module({top_module})")
     state["top_module"] = top_module
-    state["last_build"] = None
+    _invalidate_build(state)
     return {"top_module": state["top_module"]}
 
 

@@ -23,7 +23,13 @@ _DIAG_RE = re.compile(
 
 # UVM / SystemVerilog assertion / $error / $fatal log patterns
 _UVM_SUMMARY_ZERO_RE = re.compile(
-    r"^\s*(?:Number\s+of\s+(?:demoted|caught)\s+)?UVM_(?:ERROR|FATAL)(?:\s+reports)?\s*:\s*0\s*$",
+    r"^\s*UVM_(?:ERROR|FATAL)(?:\s+reports)?\s*:\s*0\s*$",
+    re.IGNORECASE,
+)
+# Report-catcher statistics (demoted/caught reports) are intentional suppressions,
+# not failures, regardless of their count.
+_UVM_CATCHER_RE = re.compile(
+    r"^\s*Number\s+of\s+(?:demoted|caught)\s+UVM_(?:INFO|WARNING|ERROR|FATAL)\s+reports\s*:\s*\d+\s*$",
     re.IGNORECASE,
 )
 _SIM_FAIL_RE = re.compile(
@@ -435,10 +441,15 @@ def run_simulation(
     """Run the compiled Verilator simulation binary and extract pass/fail, assertions, and artifacts."""
     state = session.require_open()
     last_build = state.get("last_build")
-    if isinstance(last_build, dict) and last_build.get("success") is False:
-        raise RuntimeError(
-            "Last simulation build failed. Fix compilation errors and run 'sim build' before running."
-        )
+    if isinstance(last_build, dict):
+        if last_build.get("success") is False:
+            raise RuntimeError(
+                "Last simulation build failed. Fix compilation errors and run 'sim build' before running."
+            )
+        if last_build.get("stale"):
+            raise RuntimeError(
+                "Project compile inputs changed since the last build. Run 'sim build' before running."
+            )
 
     work_dir = Path(state.get("work_dir", "obj_dir")).expanduser().resolve()
     top = state["top_module"]
@@ -536,7 +547,7 @@ def run_simulation(
 
     failure_lines: list[dict[str, Any]] = []
     for idx, line in enumerate(lines, start=1):
-        if _UVM_SUMMARY_ZERO_RE.match(line):
+        if _UVM_SUMMARY_ZERO_RE.match(line) or _UVM_CATCHER_RE.match(line):
             continue
         if _SIM_FAIL_RE.search(line):
             tm = _TIME_RE.search(line)

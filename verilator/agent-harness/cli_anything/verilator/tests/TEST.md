@@ -4,9 +4,9 @@
 
 | File | Test Classes | Test Count | Focus |
 |------|-------------|------------|-------|
-| `test_core.py` | 4 | 14 | Unit tests for project lifecycle, waivers, filelist, diagnostics parser, VCD waveform queries, simulation execution integrity, coverage parser, GTKWave savefile |
+| `test_core.py` | 4 | 16 | Unit tests for project lifecycle, waivers, filelist, diagnostics parser, VCD waveform queries, simulation execution integrity, coverage parser, GTKWave savefile |
 | `test_full_e2e.py` | 2 | 3 | E2E workflows: real Verilator 5.x FIFO simulation, VCD queries, coverage merge/annotate, `--stats`, elaborated AST (`--json-only`) port/driver/load analysis, TB generation, `.vlt` waiver generation, CLI subprocess |
-| **Total** | **6** | **17** | |
+| **Total** | **6** | **19** | |
 
 ## Unit Tests (`test_core.py`)
 
@@ -21,7 +21,7 @@ All unit tests use synthetic in-memory data (`SAMPLE_VCD`, `SAMPLE_COV_DAT`). No
 ### TestDiagnosticsParser (1 test)
 - Parse `%Warning-<CODE>` and `%Error` lines into structured `{severity, code, file, line, column, message}` objects
 
-### TestWaveformEngine (7 tests)
+### TestWaveformEngine (9 tests)
 - Extract VCD scope hierarchy, timescale, and wildcard-filtered signal metadata (`wave hier`)
 - Query time-windowed signal slices with state reconstruction and hex/bin/dec radix formatting (`wave slice`)
 - Search timestamps satisfying multi-signal boolean conditions (`wave find`)
@@ -29,6 +29,8 @@ All unit tests use synthetic in-memory data (`SAMPLE_VCD`, `SAMPLE_COV_DAT`). No
 - Clean UVM runs with zero-count report summaries are not flagged as failures; recorded failed builds block `sim run`
 - Parse compact VCD bodies with multiple value-change records per line (`x! 1"`) without dropping updates
 - Execute the recorded successful-build binary after reopening a project from another working directory; reject overwritten binaries via mtime check
+- Nonzero UVM report-catcher statistics (demoted/caught reports) are not failures; genuine severity records are still detected
+- Compile-input changes mark the recorded build stale and block `sim run` until rebuild; undo restores runnability
 
 ### TestCoverageAndGtkw (2 tests)
 - Parse `SystemC::Coverage-3` (`coverage.dat`) rows, compute hit/missed percentages by type, and list uncovered RTL holes
@@ -51,25 +53,27 @@ E2E tests invoke the real `verilator` and `verilator_coverage` binaries.
 ============================= test session starts ==============================
 platform linux -- Python 3.13.12, pytest-9.0.3, pluggy-1.5.0
 rootdir: verilator/agent-harness
-collected 17 items
+collected 19 items
 
 cli_anything/verilator/tests/test_core.py::TestSessionAndProject::test_create_save_open_project PASSED [  5%]
-cli_anything/verilator/tests/test_core.py::TestSessionAndProject::test_sources_defines_params_and_undo_redo PASSED [ 11%]
-cli_anything/verilator/tests/test_core.py::TestSessionAndProject::test_generate_filelist PASSED [ 17%]
-cli_anything/verilator/tests/test_core.py::TestSessionAndProject::test_waiver_rule_management PASSED [ 23%]
-cli_anything/verilator/tests/test_core.py::TestDiagnosticsParser::test_parse_verilator_warnings_and_errors PASSED [ 29%]
-cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_vcd_hierarchy PASSED [ 35%]
-cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_vcd_slice_and_radix PASSED [ 41%]
-cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_vcd_find_condition PASSED [ 47%]
-cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_vcd_check_x PASSED [ 52%]
-cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_uvm_zero_summary_not_flagged_as_failure PASSED [ 58%]
-cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_vcd_compact_multirecord_lines PASSED [ 64%]
-cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_run_uses_recorded_build_binary_across_cwd PASSED [ 70%]
-cli_anything/verilator/tests/test_core.py::TestCoverageAndGtkw::test_parse_and_summarize_coverage PASSED [ 76%]
-cli_anything/verilator/tests/test_core.py::TestCoverageAndGtkw::test_gtkw_generation PASSED [ 82%]
-cli_anything/verilator/tests/test_full_e2e.py::TestRealVerilatorPipeline::test_full_soc_fifo_verification_flow PASSED [ 88%]
+cli_anything/verilator/tests/test_core.py::TestSessionAndProject::test_sources_defines_params_and_undo_redo PASSED [ 10%]
+cli_anything/verilator/tests/test_core.py::TestSessionAndProject::test_generate_filelist PASSED [ 15%]
+cli_anything/verilator/tests/test_core.py::TestSessionAndProject::test_waiver_rule_management PASSED [ 21%]
+cli_anything/verilator/tests/test_core.py::TestDiagnosticsParser::test_parse_verilator_warnings_and_errors PASSED [ 26%]
+cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_vcd_hierarchy PASSED [ 31%]
+cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_vcd_slice_and_radix PASSED [ 36%]
+cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_vcd_find_condition PASSED [ 42%]
+cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_vcd_check_x PASSED [ 47%]
+cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_uvm_zero_summary_not_flagged_as_failure PASSED [ 52%]
+cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_vcd_compact_multirecord_lines PASSED [ 57%]
+cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_run_uses_recorded_build_binary_across_cwd PASSED [ 63%]
+cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_uvm_nonzero_catcher_stats_not_failures PASSED [ 68%]
+cli_anything/verilator/tests/test_core.py::TestWaveformEngine::test_run_rejects_stale_build_after_input_change PASSED [ 73%]
+cli_anything/verilator/tests/test_core.py::TestCoverageAndGtkw::test_parse_and_summarize_coverage PASSED [ 78%]
+cli_anything/verilator/tests/test_core.py::TestCoverageAndGtkw::test_gtkw_generation PASSED [ 84%]
+cli_anything/verilator/tests/test_full_e2e.py::TestRealVerilatorPipeline::test_full_soc_fifo_verification_flow PASSED [ 89%]
 cli_anything/verilator/tests/test_full_e2e.py::TestRealVerilatorPipeline::test_ast_analysis_tbgen_and_waiver_generation PASSED [ 94%]
 cli_anything/verilator/tests/test_full_e2e.py::TestCliSubprocess::test_cli_json_commands PASSED [100%]
 
-============================== 17 passed in 7.37s ==============================
+============================== 19 passed in 8.14s ==============================
 ```
