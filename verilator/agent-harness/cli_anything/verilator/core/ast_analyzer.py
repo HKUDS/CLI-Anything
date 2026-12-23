@@ -29,31 +29,51 @@ def _parse_loc(loc_str: str, files_map: dict[str, dict[str, str]]) -> dict[str, 
 
 
 def _build_type_map(tree: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Build a lookup map from dtype address '(O)' to resolved width, range, and keyword."""
-    type_map: dict[str, dict[str, Any]] = {}
+    """Build a lookup map from dtype address '(O)' to resolved width, range, and keyword.
+
+    Unpacked array dtypes are resolved through `refDTypep` to their element type;
+    the unpacked dimensions are kept separately from the packed element range.
+    """
+    raw: dict[str, dict[str, Any]] = {}
     for misc in tree.get("miscsp", []):
         if misc.get("type") == "TYPETABLE":
             for t in misc.get("typesp", []):
                 addr = t.get("addr")
-                if not addr:
-                    continue
-                rng = t.get("range", "")
+                if addr:
+                    raw[addr] = t
+
+    def _resolve(addr: str | None, depth: int = 0) -> dict[str, Any] | None:
+        t = raw.get(addr) if addr else None
+        if t is None or depth > 8:
+            return None
+        if t.get("type") == "UNPACKARRAYDTYPE":
+            elem = _resolve(t.get("refDTypep"), depth + 1)
+            if elem is not None:
+                return {**elem, "unpacked": t.get("declRange", "") + elem.get("unpacked", "")}
+        rng = t.get("range", "")
+        width = 1
+        if ":" in rng:
+            msb_s, lsb_s = rng.split(":", 1)
+            try:
+                width = abs(int(msb_s) - int(lsb_s)) + 1
+            except ValueError:
                 width = 1
-                if ":" in rng:
-                    msb_s, lsb_s = rng.split(":", 1)
-                    try:
-                        width = abs(int(msb_s) - int(lsb_s)) + 1
-                    except ValueError:
-                        width = 1
-                elif t.get("keyword") in ("int", "integer"):
-                    width = 32
-                type_map[addr] = {
-                    "type_kind": t.get("type"),
-                    "name": t.get("name") or t.get("keyword") or "logic",
-                    "range": f"[{rng}]" if rng else "",
-                    "width": width,
-                    "signed": bool(t.get("signed", False)),
-                }
+        elif t.get("keyword") in ("int", "integer"):
+            width = 32
+        return {
+            "type_kind": t.get("type"),
+            "name": t.get("name") or t.get("keyword") or "logic",
+            "range": f"[{rng}]" if rng else "",
+            "width": width,
+            "signed": bool(t.get("signed", False)),
+            "unpacked": "",
+        }
+
+    type_map: dict[str, dict[str, Any]] = {}
+    for addr in raw:
+        info = _resolve(addr)
+        if info is not None:
+            type_map[addr] = info
     return type_map
 
 
@@ -205,6 +225,7 @@ def list_module_ports(session: Session, module_name: str | None = None) -> dict[
                 "direction": direction,
                 "dtype": tinfo["name"],
                 "range": tinfo["range"],
+                "unpacked": tinfo.get("unpacked", ""),
                 "width": tinfo["width"],
                 "signed": tinfo["signed"],
                 "line": loc["line"],
@@ -515,7 +536,9 @@ def trace_signal_drivers_and_loads(
                     loc = _parse_loc(pin.get("loc", ""), files_map)
                     for ref in _collect_varrefs(pin.get("exprp", [])):
                         if ref.get("name") == signal_name:
-                            if ref.get("access") == "WR":
+                            access = ref.get("access", "RD")
+                            # Bidirectional (RW) pins both drive and read the net
+                            if access in ("WR", "RW"):
                                 drivers.append({
                                     "module": mod_label,
                                     "assign_type": "CELL_PIN_OUT",
@@ -526,7 +549,7 @@ def trace_signal_drivers_and_loads(
                                     "line": loc["line"],
                                     "column": loc["column"],
                                 })
-                            else:
+                            if access in ("RD", "RW"):
                                 loads.append({
                                     "module": mod_label,
                                     "kind": "cell_pin_in",
@@ -619,6 +642,7 @@ def generate_testbench_scaffold(
 
     for p in ports:
         rng = f" {p['range']}" if p["range"] else ""
+        urng = f" {p['unpacked']}" if p.get("unpacked") else ""
         pname = p["name"]
         if pname == clk_port:
             lines.append(f"    logic{rng} {pname} = 0;")
@@ -626,9 +650,10 @@ def generate_testbench_scaffold(
             init_v = "0" if rst_active_low else "1"
             lines.append(f"    logic{rng} {pname} = {init_v};")
         elif p["direction"] == "INPUT":
-            lines.append(f"    logic{rng} {pname} = '0;")
+            init_v = "'{default: '0}" if p.get("unpacked") else "'0"
+            lines.append(f"    logic{rng} {pname}{urng} = {init_v};")
         else:
-            lines.append(f"    logic{rng} {pname};")
+            lines.append(f"    logic{rng} {pname}{urng};")
 
     if clk_port:
         lines.extend([

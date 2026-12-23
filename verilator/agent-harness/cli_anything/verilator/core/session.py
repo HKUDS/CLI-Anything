@@ -158,6 +158,25 @@ class Session:
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_text(target_content, encoding="utf-8")
 
+    def _invalidate_stale_sim_artifacts(self) -> None:
+        """Drop restored last_sim artifact refs whose files were replaced by later runs."""
+        state = self.state
+        last_sim = state.get("last_sim") if isinstance(state, dict) else None
+        if not isinstance(last_sim, dict):
+            return
+        for key, mtime_key in (("trace_file", "trace_mtime_ns"), ("coverage_file", "coverage_mtime_ns")):
+            fpath = last_sim.get(key)
+            recorded = last_sim.get(mtime_key)
+            if not fpath or recorded is None:
+                continue
+            try:
+                current = Path(fpath).stat().st_mtime_ns
+            except OSError:
+                current = None
+            if current != recorded:
+                last_sim[key] = None
+                last_sim[mtime_key] = None
+
     def undo(self) -> dict[str, Any]:
         state = self.require_open()
         if not self._undo_stack:
@@ -169,6 +188,7 @@ class Session:
             prev_state.get("_waiver_contents", {}),
         )
         self.state = prev_state
+        self._invalidate_stale_sim_artifacts()
         self.modified = True
         return {
             "undone": True,
@@ -188,6 +208,7 @@ class Session:
             next_state.get("_waiver_contents", {}),
         )
         self.state = next_state
+        self._invalidate_stale_sim_artifacts()
         self.modified = True
         return {
             "redone": True,

@@ -134,11 +134,20 @@ def configure_trace(
     if fmt not in ("vcd", "fst"):
         raise ValueError(f"Unsupported trace format '{fmt}'. Choose 'vcd' or 'fst'.")
     session.snapshot(f"configure_trace(enabled={enabled}, fmt={fmt})")
+    prev = state["trace"]
+    # enable/format/depth change the Verilator compile flags; the artifact filename does not
+    compile_changed = (
+        prev.get("enabled", True) != enabled
+        or prev.get("format", "vcd") != fmt
+        or prev.get("depth", 99) != depth
+    )
     state["trace"]["enabled"] = enabled
     state["trace"]["format"] = fmt
     state["trace"]["file"] = trace_file or f"sim.{fmt}"
     state["trace"]["depth"] = depth
     state["gtkw"]["dumpfile"] = state["trace"]["file"]
+    if compile_changed:
+        _invalidate_build(state)
     return dict(state["trace"])
 
 
@@ -152,9 +161,17 @@ def configure_coverage(
     if mode not in ("all", "line", "toggle", "user"):
         raise ValueError(f"Unsupported coverage mode '{mode}'. Choose all, line, toggle, or user.")
     session.snapshot(f"configure_coverage(enabled={enabled}, mode={mode})")
+    prev = state["coverage"]
+    # enable/mode change the Verilator compile flags; the output .dat filename does not
+    compile_changed = (
+        prev.get("enabled", False) != enabled
+        or prev.get("mode", "all") != mode
+    )
     state["coverage"]["enabled"] = enabled
     state["coverage"]["mode"] = mode
     state["coverage"]["dat_file"] = dat_file
+    if compile_changed:
+        _invalidate_build(state)
     return dict(state["coverage"])
 
 

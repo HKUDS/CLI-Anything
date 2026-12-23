@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from cli_anything.verilator.core import ast_analyzer as ast_mod
 from cli_anything.verilator.core import coverage as cov_mod
 from cli_anything.verilator.core import gtkw as gtkw_mod
 from cli_anything.verilator.core import project as proj_mod
@@ -466,6 +467,122 @@ class TestWaveformEngine:
         # Undoing the input change restores the matching build record and runnability
         sess.undo()
         assert sim_mod.run_simulation(sess, cwd=str(tmp_path))["passed"] is True
+
+    def test_collector_config_invalidates_build(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        fake_bin.write_text("#!/bin/sh\necho 'BUILD_OK'\n")
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="collector_cfg", top_module="tb", work_dir=str(fake_bin_dir))
+        sess.state["last_build"] = {
+            "success": True,
+            "binary": str(fake_bin),
+            "binary_mtime_ns": fake_bin.stat().st_mtime_ns,
+            "elapsed_sec": 0.1,
+        }
+
+        # Coverage enable/mode change compile flags and must require a rebuild
+        proj_mod.configure_coverage(sess, enabled=True, mode="line")
+        with pytest.raises(RuntimeError, match="compile inputs changed"):
+            sim_mod.run_simulation(sess, cwd=str(tmp_path))
+        sess.undo()
+        proj_mod.configure_coverage(sess, enabled=True, mode="toggle")
+        with pytest.raises(RuntimeError, match="compile inputs changed"):
+            sim_mod.run_simulation(sess, cwd=str(tmp_path))
+        sess.undo()
+
+        # Trace enable/format/depth are compile-time options too
+        proj_mod.configure_trace(sess, enabled=False)
+        with pytest.raises(RuntimeError, match="compile inputs changed"):
+            sim_mod.run_simulation(sess, cwd=str(tmp_path))
+        sess.undo()
+
+        # Artifact filename changes are runtime-only and must not block the run
+        proj_mod.configure_coverage(sess, enabled=False, mode="all", dat_file="other.dat")
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="other.vcd")
+        assert sim_mod.run_simulation(sess, cwd=str(tmp_path))["passed"] is True
+
+    def test_undo_invalidates_replaced_sim_artifacts(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        vcd_body = (
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        good_vcd = tmp_path / "good.vcd"
+        good_vcd.write_text(vcd_body)
+        bad_vcd = tmp_path / "bad.vcd"
+        bad_vcd.write_text(vcd_body.replace("1!\n", "x!\n"))
+        fake_bin.write_text(f"#!/bin/sh\ncp '{good_vcd}' sim.vcd\necho 'RUN_OK'\n")
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="undo_artifacts", top_module="tb", work_dir=str(fake_bin_dir))
+        run_dir = tmp_path / "runs"
+        res_a = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert res_a["passed"] is True
+        trace_a = res_a["trace_file"]
+        assert trace_a and Path(trace_a).is_file()
+
+        # A second run replaces the waveform with different content
+        fake_bin.write_text(f"#!/bin/sh\ncp '{bad_vcd}' sim.vcd\necho 'RUN_OK'\n")
+        res_b = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert res_b["trace_file"] == trace_a
+        st = Path(trace_a).stat()
+        os.utime(trace_a, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+
+        # Undo restores the earlier successful record, but its artifact reference must
+        # be invalidated because the file now holds the later run's measurements
+        sess.undo()
+        last_sim = sess.state["last_sim"]
+        assert last_sim["passed"] is True
+        assert last_sim["trace_file"] is None
+
+
+class TestAstTracing:
+    def test_cell_pin_rw_counts_as_driver_and_load(self, tmp_path: Path, monkeypatch):
+        tree = {
+            "miscsp": [],
+            "modulesp": [
+                {
+                    "type": "MODULE",
+                    "name": "top",
+                    "origName": "top",
+                    "stmtsp": [
+                        {
+                            "type": "CELL",
+                            "origName": "u_child",
+                            "modName": "child",
+                            "pinsp": [
+                                {"name": "bus", "loc": "", "exprp": [{"type": "VARREF", "name": "bus", "access": "RW", "loc": ""}]},
+                                {"name": "din", "loc": "", "exprp": [{"type": "VARREF", "name": "din", "access": "RD", "loc": ""}]},
+                                {"name": "dout", "loc": "", "exprp": [{"type": "VARREF", "name": "dout", "access": "WR", "loc": ""}]},
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+        monkeypatch.setattr(
+            ast_mod, "generate_ast_json",
+            lambda session: (tree, {"files": {}}, tmp_path / "Vtop.tree.json"),
+        )
+        sess = Session()
+        proj_mod.create_project(sess, name="rw_trace", top_module="top")
+
+        bus = ast_mod.trace_signal_drivers_and_loads(sess, signal_name="bus")
+        assert bus["driver_count"] == 1
+        assert bus["load_count"] == 1
+        din = ast_mod.trace_signal_drivers_and_loads(sess, signal_name="din")
+        assert din["driver_count"] == 0
+        assert din["load_count"] == 1
+        dout = ast_mod.trace_signal_drivers_and_loads(sess, signal_name="dout")
+        assert dout["driver_count"] == 1
+        assert dout["load_count"] == 0
 
 
 class TestCoverageAndGtkw:

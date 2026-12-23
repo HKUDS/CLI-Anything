@@ -84,6 +84,15 @@ def parse_verilator_diagnostics(stderr_or_stdout: str) -> list[dict[str, Any]]:
     return diagnostics
 
 
+def _artifact_mtime_ns(path: Path | None) -> int | None:
+    if path is None:
+        return None
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return None
+
+
 def _build_common_args(state: dict[str, Any]) -> list[str]:
     args: list[str] = []
     for inc in state.get("include_dirs", []):
@@ -585,5 +594,7 @@ def run_simulation(
         "failure_count": len(failure_lines),
         "trace_file": result["trace_file"],
         "coverage_file": result["coverage_file"],
+        "trace_mtime_ns": _artifact_mtime_ns(fresh_trace),
+        "coverage_mtime_ns": _artifact_mtime_ns(fresh_cov),
     }
     return result

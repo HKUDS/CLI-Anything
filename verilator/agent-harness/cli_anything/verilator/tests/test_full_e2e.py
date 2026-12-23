@@ -303,6 +303,43 @@ class TestRealVerilatorPipeline:
         assert lint_after["warning_count"] == 0
         assert lint_after["passed"] is True
 
+    def test_ast_tbgen_unpacked_array_ports(self, tmp_path: Path):
+        rtl = tmp_path / "array_dut.sv"
+        rtl.write_text(
+            "module array_dut(\n"
+            "    input logic clk,\n"
+            "    input logic [7:0] lanes [0:3],\n"
+            "    output logic [7:0] dout [0:1]\n"
+            ");\n"
+            "    assign dout[0] = lanes[0];\n"
+            "    assign dout[1] = lanes[1];\n"
+            "endmodule\n"
+        )
+        sess = Session()
+        proj_mod.create_project(
+            sess, name="array_dut", top_module="array_dut", work_dir=str(tmp_path / "obj_arr")
+        )
+        proj_mod.add_sources(sess, [str(rtl)])
+
+        ports_res = ast_mod.list_module_ports(sess)
+        lanes = next(p for p in ports_res["ports"] if p["name"] == "lanes")
+        assert lanes["width"] == 8
+        assert lanes["range"] == "[7:0]"
+        assert lanes["unpacked"] == "[0:3]"
+
+        tb = ast_mod.generate_testbench_scaffold(sess)
+        assert "logic [7:0] lanes [0:3] = '{default: '0};" in tb["sv_code"]
+        assert "logic [7:0] dout [0:1];" in tb["sv_code"]
+        assert ".lanes (lanes)" in tb["sv_code"]
+
+        # The generated scaffold must actually compile against the array-ported DUT
+        tb_file = tmp_path / "tb_array_dut.sv"
+        tb_file.write_text(tb["sv_code"])
+        proj_mod.add_sources(sess, [str(tb_file)])
+        proj_mod.set_top_module(sess, "tb_array_dut")
+        lint = sim_mod.run_lint(sess)
+        assert lint["passed"] is True
+
 
 class TestCliSubprocess:
     def test_cli_json_commands(self, tmp_path: Path):
