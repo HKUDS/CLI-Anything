@@ -1039,6 +1039,44 @@ class TestWaveformEngine:
         with pytest.raises(RuntimeError, match="compile inputs changed"):
             sim_mod.run_simulation(sess, cwd=str(tmp_path))
 
+    def test_absolute_trace_path_retarget(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        vcd_body = (
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        external = tmp_path / "external"
+        external.mkdir()
+        first_target = external / "waves" / "initial.vcd"
+        # The compiled testbench dumps to an absolute path outside the run directory
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            f"mkdir -p '{external / 'waves'}'\n"
+            f"printf '%s' '{vcd_body}' > '{first_target}'\n"
+            "echo 'RUN_OK'\n"
+        )
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="abs_trace", top_module="tb", work_dir=str(fake_bin_dir))
+        _record_build(sess, fake_bin)
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file=str(first_target))
+        run_dir = tmp_path / "runs"
+        res_a = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert res_a["passed"] is True
+        assert res_a["trace_file"] == str(first_target)
+
+        # Retarget to another absolute directory in the same cwd: the compiled
+        # absolute emission directory must stay reconcilable
+        renamed = external / "debug" / "renamed.vcd"
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file=str(renamed))
+        res_b = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert res_b["passed"] is True
+        assert res_b["trace_file"] == str(renamed)
+        assert renamed.is_file()
+
     def test_previous_cwd_waveform_is_not_purged(self, tmp_path: Path):
         fake_bin_dir = tmp_path / "obj_dir"
         fake_bin_dir.mkdir(parents=True)
@@ -2402,6 +2440,46 @@ class TestAstTracing:
         tb = ast_mod.generate_testbench_scaffold(sess)
         # A packed array of structs must not be narrowed to the outer dimension
         assert "logic [35:0] requests = '0;" in tb["sv_code"]
+
+    def test_escaped_parameter_identifiers(self, tmp_path: Path, monkeypatch):
+        tree = {
+            "miscsp": [
+                {
+                    "type": "TYPETABLE",
+                    "typesp": [
+                        {"type": "BASICDTYPE", "addr": "(I)", "keyword": "int", "range": "", "signed": False},
+                    ],
+                }
+            ],
+            "modulesp": [
+                {
+                    "type": "MODULE",
+                    "name": "pdut2",
+                    "origName": "pdut2",
+                    "stmtsp": [
+                        {
+                            "type": "VAR",
+                            "origName": "input",
+                            "name": "input",
+                            "isParam": True,
+                            "varType": "GPARAM",
+                            "dtypep": "(I)",
+                            "valuep": [{"type": "CONST", "name": "32'h8"}],
+                            "loc": "",
+                        }
+                    ],
+                }
+            ],
+        }
+        monkeypatch.setattr(
+            ast_mod, "generate_ast_json",
+            lambda session: (tree, {"files": {}}, tmp_path / "Vpdut2.tree.json"),
+        )
+        sess = Session()
+        proj_mod.create_project(sess, name="param_ident", top_module="pdut2")
+        tb = ast_mod.generate_testbench_scaffold(sess)
+        # Reserved-word parameter names need escaped identifiers in named overrides
+        assert "#(.\\input (32'h8))" in tb["sv_code"]
 
     def test_unpacked_composite_port_rejected(self, tmp_path: Path, monkeypatch):
         tree = {

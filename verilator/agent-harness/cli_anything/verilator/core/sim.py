@@ -565,6 +565,21 @@ def run_simulation(
         return candidate == run_dir or run_dir in candidate.parents
 
     last_sim_state = state.get("last_sim") or {}
+    try:
+        prev_cwd = last_sim_state.get("trace_emitted_cwd")
+        same_cwd = prev_cwd is not None and Path(prev_cwd).expanduser().resolve() == run_dir
+    except OSError:
+        same_cwd = False
+
+    def _previous_path_allowed(candidate: Path) -> bool:
+        """Previous-run paths may only be touched when they belong to this run.
+
+        Same cwd: any path, because an absolute dump directory outside the cwd is
+        valid and must stay reconcilable. Different cwd: only paths inside this
+        run directory, so an earlier `--cwd` keeps its waveform.
+        """
+        return same_cwd or _within_run_dir(candidate)
+
     stale_targets: set[Path] = set()
     if trace_enabled:
         stale_targets.add(trace_target)
@@ -578,9 +593,7 @@ def run_simulation(
                 prev_emitted_p = Path(prev_emitted).expanduser().resolve()
             except OSError:
                 prev_emitted_p = None
-            # Only purge it when it belongs to this run directory: an earlier run in
-            # another --cwd must keep its waveform.
-            if prev_emitted_p is not None and _within_run_dir(prev_emitted_p):
+            if prev_emitted_p is not None and _previous_path_allowed(prev_emitted_p):
                 stale_targets.add(prev_emitted_p)
         # The scaffold's $dumpfile may point below the run directory; that parent
         # must exist before the simulator starts (relocation happens afterwards).
@@ -609,7 +622,7 @@ def run_simulation(
             prev_dir = prev_dir.parent if prev_dir.suffix else prev_dir
         except OSError:
             continue
-        if prev_dir not in trace_scan_dirs and _within_run_dir(prev_dir):
+        if prev_dir not in trace_scan_dirs and _previous_path_allowed(prev_dir):
             trace_scan_dirs.append(prev_dir)
 
     def _scan_traces() -> dict[Path, tuple[int, int]]:
@@ -751,5 +764,6 @@ def run_simulation(
         # later run can still reconcile it after the artifact was relocated.
         "trace_emitted_path": str(emitted_path) if emitted_path is not None else None,
         "trace_emitted_dir": str(emitted_dir) if emitted_dir is not None else None,
+        "trace_emitted_cwd": str(run_dir),
     }
     return result

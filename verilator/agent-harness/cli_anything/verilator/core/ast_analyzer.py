@@ -1145,7 +1145,7 @@ def generate_testbench_scaffold(
                 param_overrides.append((k, str(v)))
 
     param_clause = (
-        " #(" + ", ".join(f".{k}({v})" for k, v in param_overrides) + ")"
+        " #(" + ", ".join(f".{_sv_ident(k)}({v})" for k, v in param_overrides) + ")"
         if param_overrides
         else ""
     )
