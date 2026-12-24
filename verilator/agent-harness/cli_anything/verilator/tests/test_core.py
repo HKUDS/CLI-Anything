@@ -1651,6 +1651,124 @@ class TestAstTracing:
         assert "string response;" in tb["sv_code"]
         assert "logic request" not in tb["sv_code"]
 
+    def test_list_modules_collects_nested_cells(self, tmp_path: Path, monkeypatch):
+        tree = {
+            "miscsp": [],
+            "modulesp": [
+                {"type": "MODULE", "name": "child", "origName": "child", "addr": "(C)", "stmtsp": []},
+                {
+                    "type": "MODULE",
+                    "name": "top",
+                    "origName": "top",
+                    "addr": "(T)",
+                    "stmtsp": [
+                        {
+                            "type": "BEGIN",
+                            "stmtsp": [
+                                {"type": "CELL", "origName": "u_c", "modp": "(C)", "pinsp": []},
+                            ],
+                        }
+                    ],
+                },
+            ],
+        }
+        monkeypatch.setattr(
+            ast_mod, "generate_ast_json",
+            lambda session: (tree, {"files": {}}, tmp_path / "Vtop_nested.tree.json"),
+        )
+        sess = Session()
+        proj_mod.create_project(sess, name="nested_cells", top_module="top")
+        modules = ast_mod.list_ast_modules(sess)["modules"]
+        top_mod = next(m for m in modules if m["orig_name"] == "top")
+        # Instances inside elaborated scopes (generate blocks) must still be listed
+        assert top_mod["instances"] == [{"instance": "u_c", "module": "child"}]
+
+    def test_typedef_string_parameter_literal(self, tmp_path: Path, monkeypatch):
+        tree = {
+            "miscsp": [
+                {
+                    "type": "TYPETABLE",
+                    "typesp": [
+                        {"type": "REFDTYPE", "name": "label_t", "addr": "(R)", "refDTypep": "(S)"},
+                        {"type": "BASICDTYPE", "addr": "(S)", "keyword": "string", "range": "", "signed": False},
+                    ],
+                }
+            ],
+            "modulesp": [
+                {
+                    "type": "MODULE",
+                    "name": "pdut",
+                    "origName": "pdut",
+                    "stmtsp": [
+                        {
+                            "type": "VAR",
+                            "origName": "LABEL",
+                            "name": "LABEL",
+                            "isParam": True,
+                            "varType": "GPARAM",
+                            "dtypep": "(R)",
+                            "valuep": [{"type": "CONST", "name": '\\"hi\\"'}],
+                            "loc": "",
+                        }
+                    ],
+                }
+            ],
+        }
+        monkeypatch.setattr(
+            ast_mod, "generate_ast_json",
+            lambda session: (tree, {"files": {}}, tmp_path / "Vpdut.tree.json"),
+        )
+        sess = Session()
+        proj_mod.create_project(sess, name="pdut", top_module="pdut")
+        params = ast_mod.list_module_ports(sess)["parameters"]
+        assert params[0]["dtype"] == "label_t"
+        assert params[0]["base_dtype"] == "string"
+
+        tb = ast_mod.generate_testbench_scaffold(sess)
+        # The literal must be decoded with the resolved base dtype, not the typedef name
+        assert '.LABEL("hi")' in tb["sv_code"]
+        assert '\\"hi\\"' not in tb["sv_code"]
+
+    def test_keyword_port_identifiers(self, tmp_path: Path, monkeypatch):
+        tree = {
+            "miscsp": [
+                {
+                    "type": "TYPETABLE",
+                    "typesp": [
+                        {"type": "BASICDTYPE", "addr": "(L)", "keyword": "logic", "range": "", "signed": False},
+                    ],
+                }
+            ],
+            "modulesp": [
+                {
+                    "type": "MODULE",
+                    "name": "kdut",
+                    "origName": "kdut",
+                    "stmtsp": [
+                        {
+                            "type": "VAR",
+                            "origName": "input",
+                            "name": "input",
+                            "direction": "INPUT",
+                            "varType": "PORT",
+                            "dtypep": "(L)",
+                            "loc": "",
+                        }
+                    ],
+                }
+            ],
+        }
+        monkeypatch.setattr(
+            ast_mod, "generate_ast_json",
+            lambda session: (tree, {"files": {}}, tmp_path / "Vkdut.tree.json"),
+        )
+        sess = Session()
+        proj_mod.create_project(sess, name="kdut", top_module="kdut")
+        tb = ast_mod.generate_testbench_scaffold(sess)
+        # Reserved words need escaped identifiers even though they look simple
+        assert "logic \\input  = '0;" in tb["sv_code"]
+        assert ".\\input  (\\input )" in tb["sv_code"]
+
     def test_unpacked_composite_port_rejected(self, tmp_path: Path, monkeypatch):
         tree = {
             "miscsp": [

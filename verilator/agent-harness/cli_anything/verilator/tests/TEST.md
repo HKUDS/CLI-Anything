@@ -4,9 +4,9 @@
 
 | File | Test Classes | Test Count | Focus |
 |------|-------------|------------|-------|
-| `test_core.py` | 7 | 58 | Unit tests for project lifecycle, waivers, filelist, diagnostics parser, VCD waveform queries and parser edge cases, simulation execution integrity, AST pin/case/dtype tracing, CLI JSON error handling, coverage.dat fields, GTKWave savefile |
+| `test_core.py` | 7 | 61 | Unit tests for project lifecycle, waivers, filelist, diagnostics parser, VCD waveform queries and parser edge cases, simulation execution integrity, AST pin/case/dtype tracing, CLI JSON error handling, coverage.dat fields, GTKWave savefile |
 | `test_full_e2e.py` | 2 | 17 | E2E workflows: real Verilator 5.x FIFO simulation, VCD queries, coverage merge/annotate, `--stats`, elaborated AST (`--json-only`) port/driver/load analysis (typedef/enum/struct, instances, timing, guards, system tasks), TB generation (packed/unpacked arrays, native integral, real/real-typedef/string ports, string parameters), assertion-failure detection, `.vlt` waiver generation/regeneration, CLI subprocess and streaming JSON REPL |
-| **Total** | **9** | **75** | |
+| **Total** | **9** | **78** | |
 
 ## Unit Tests (`test_core.py`)
 
@@ -52,13 +52,16 @@ All unit tests use synthetic in-memory data (`SAMPLE_VCD`, `SAMPLE_COV_DAT`) or 
 - Pre-run artifact cleanup failures abort the run instead of publishing the previous run's files as current results
 - When the latest run produced no artifact, automatic resolution/export refuses configured-path fallback to older files (explicit overrides still work)
 
-### TestAstTracing (7 tests)
+### TestAstTracing (10 tests)
 - Bidirectional (`RW`) cell pin references count as both drivers and loads; `RD`/`WR` stay exclusive (synthetic AST, no backend)
 - One-hot `case (1'b1)` item conditions (`state[0]`, `state[1]`) count as `case_item` loads of the selector bus
 - Packed struct dtypes resolve member widths when member dtypes are available
 - Unpacked composite ports are rejected by scaffolding instead of emitting a one-bit scalar
 - Packed arrays of structs propagate unknown element widths instead of crashing, and array dtypes without a resolvable element are unsupported rather than one bit
 - String ports are declared as `string` variables and non-simple port names are emitted as escaped SystemVerilog identifiers
+- Reserved-word port names (`input`, `logic`, …) are escaped as SystemVerilog identifiers
+- Instance cells nested in elaborated scopes (generate blocks) are listed by `ast modules`
+- Parameter literals render with their resolved base dtype, so typedef'd string parameters emit valid SV literals
 
 ### TestCliJsonOutput (1 test)
 - Auto-save persistence failures emit a structured `--json` error with nonzero exit and no preceding success payload (JSON output is buffered until save succeeds)
@@ -106,6 +109,6 @@ python3 -m pytest cli_anything/verilator/tests/ -v
 
 ## Test Results
 
-Latest run: **75 passed** (58 unit + 17 e2e) — Python 3.13.12, pytest 9.0.3, Verilator 5.032.
+Latest run: **78 passed** (61 unit + 17 e2e) — Python 3.13.12, pytest 9.0.3, Verilator 5.032.
 
 Reproduce the full per-test listing with the command above.

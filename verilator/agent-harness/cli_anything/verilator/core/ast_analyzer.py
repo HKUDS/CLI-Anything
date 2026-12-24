@@ -41,10 +41,56 @@ _NATIVE_INT_WIDTHS: dict[str, int] = {
 
 _SIMPLE_ID_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]*$")
 
+# Reserved words need escaped identifiers even though they match the simple form
+_SV_KEYWORDS = frozenset(
+    """
+    accept_on alias always always_comb always_ff always_latch and assert assign assume
+    automatic before begin bind bins binsof bit break buf bufif0 bufif1 byte case casex casez
+    cell chandle checker class clocking cmos config const constraint context continue cover
+    covergroup coverpoint cross deassign default defparam design disable dist do edge else end
+    endcase endchecker endclass endclocking endconfig endfunction endgenerate endgroup
+    endinterface endmodule endpackage endprimitive endprogram endproperty endspecify endsequence
+    endtable endtask enum event eventually expect export extends extern final first_match for
+    force foreach forever fork forkjoin function generate genvar global highz0 highz1 if iff
+    ifnone ignore_bins illegal_bins implements implies import incdir include initial inout input
+    inside instance int integer interconnect interface intersect join join_any join_none large
+    let liblist library local localparam logic longint macromodule matches medium modport module
+    nand negedge nettype new nexttime nmos nor noshowcancelled not notif0 notif1 null or output
+    package packed parameter pmos posedge primitive priority program property protected pull0
+    pull1 pulldown pullup pulsestyle_ondetect pulsestyle_onevent pure rand randc randcase
+    randsequence rcmos real realtime ref reg reject_on release repeat restrict return rnmos rpmos
+    rtran rtranif0 rtranif1 s_always s_eventually s_nexttime s_until s_until_with scalared
+    sequence shortint shortreal showcancelled signed small soft solve specify specparam static
+    string strong strong0 strong1 struct super supply0 supply1 sync_accept_on sync_reject_on table
+    tagged task this throughout time timeprecision timeunit tran tranif0 tranif1 tri tri0 tri1
+    triand trior trireg type typedef union unique unique0 unsigned until until_with untyped use
+    uwire var vectored virtual void wait wait_order wand weak weak0 weak1 while wildcard wire with
+    within wor xnor xor
+    """.split()
+)
+
 
 def _sv_ident(name: str) -> str:
-    """Render a SystemVerilog identifier; non-simple names must be escaped."""
-    return name if _SIMPLE_ID_RE.match(name) else f"\\{name} "
+    """Render a SystemVerilog identifier; keywords and non-simple names must be escaped."""
+    if _SIMPLE_ID_RE.match(name) and name not in _SV_KEYWORDS:
+        return name
+    return f"\\{name} "
+
+
+def _collect_cells(
+    stmts: list[dict[str, Any]], mod_names: dict[str, str], out: list[dict[str, str]]
+) -> None:
+    """Collect instance cells, including those nested in elaborated scopes (generate blocks)."""
+    for st in stmts:
+        if st.get("type") == "CELL":
+            out.append({
+                "instance": st.get("origName") or st.get("name", ""),
+                "module": mod_names.get(st.get("modp", ""), st.get("modName", "")),
+            })
+        for key in ("stmtsp", "bodyp", "thensp", "elsesp", "itemsp"):
+            child = st.get(key)
+            if isinstance(child, list) and child:
+                _collect_cells(child, mod_names, out)
 
 
 def _unsupported_dtype(t: dict[str, Any]) -> dict[str, Any]:
@@ -265,14 +311,11 @@ def list_ast_modules(session: Session) -> dict[str, Any]:
         port_count = 0
         signal_count = 0
 
-        for stmt in m.get("stmtsp", []):
+        module_stmts = m.get("stmtsp", [])
+        _collect_cells(module_stmts, mod_names, cells)
+        for stmt in module_stmts:
             stype = stmt.get("type")
-            if stype == "CELL":
-                cells.append({
-                    "instance": stmt.get("origName") or stmt.get("name", ""),
-                    "module": mod_names.get(stmt.get("modp", ""), stmt.get("modName", "")),
-                })
-            elif stype == "VAR":
+            if stype == "VAR":
                 if stmt.get("isParam") or stmt.get("varType") in ("GPARAM", "LPARAM"):
                     val_nodes = stmt.get("valuep", [])
                     const_val = val_nodes[0].get("name") if val_nodes else None
@@ -335,6 +378,7 @@ def list_module_ports(session: Session, module_name: str | None = None) -> dict[
                 "name": var_name,
                 "var_type": stmt.get("varType", "GPARAM"),
                 "dtype": tinfo["name"],
+                "base_dtype": tinfo.get("base_dtype") or tinfo["name"],
                 "width": tinfo.get("width"),
                 "value": const_val,
                 "line": loc["line"],
@@ -878,7 +922,9 @@ def generate_testbench_scaffold(
         elif p.get("value") is not None:
             raw_v = str(p["value"])
             v_clean = raw_v.lower()
-            if p.get("dtype") == "string":
+            # Render literals with the resolved base dtype (a typedef name may hide `string`/`int`)
+            param_dtype = p.get("base_dtype") or p.get("dtype")
+            if param_dtype == "string":
                 # Verilator dumps string constants with escaped outer quotes; keep
                 # inner escapes intact so literals stay valid SystemVerilog.
                 if raw_v.startswith('\\"') and raw_v.endswith('\\"') and len(raw_v) > 3:
@@ -888,7 +934,7 @@ def generate_testbench_scaffold(
                 else:
                     body = raw_v
                 val_str = '"' + body + '"'
-            elif p.get("dtype") in ("int", "integer") and v_clean.startswith("32'sh"):
+            elif param_dtype in ("int", "integer") and v_clean.startswith("32'sh"):
                 try:
                     val_str = str(int(v_clean.split("'sh", 1)[1].replace("_", ""), 16))
                 except ValueError:
