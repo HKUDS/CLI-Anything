@@ -522,6 +522,18 @@ class TestWaveformEngine:
         proj_mod.add_waiver_file(sess, str(vlt))
         assert sim_mod.run_simulation(sess, cwd=str(tmp_path))["passed"] is True
 
+    def test_waiver_rule_escapes_config_strings(self, tmp_path: Path):
+        sess = Session()
+        proj_mod.create_project(sess, name="waiver_escape", top_module="tb")
+        vlt = tmp_path / "esc.vlt"
+        proj_mod.append_waiver_rule(
+            sess, str(vlt), "WIDTH", file_glob='a"b.sv', match='reported "ready"'
+        )
+        content = vlt.read_text()
+        # Quotes inside configuration strings must be escaped, not terminate them
+        assert '-file "a\\"b.sv"' in content
+        assert '-match "reported \\"ready\\""' in content
+
     def test_open_project_fills_missing_keys(self, tmp_path: Path):
         partial = tmp_path / "partial.json"
         partial.write_text(json.dumps({"top_module": "top", "sources": []}))
@@ -1768,6 +1780,102 @@ class TestAstTracing:
         # Reserved words need escaped identifiers even though they look simple
         assert "logic \\input  = '0;" in tb["sv_code"]
         assert ".\\input  (\\input )" in tb["sv_code"]
+
+    def test_task_call_arguments_traced(self, tmp_path: Path, monkeypatch):
+        tree = {
+            "miscsp": [],
+            "modulesp": [
+                {
+                    "type": "MODULE",
+                    "name": "tdut",
+                    "origName": "tdut",
+                    "stmtsp": [
+                        {
+                            "type": "ALWAYS",
+                            "keyword": "always_comb",
+                            "loc": "",
+                            "stmtsp": [
+                                {
+                                    "type": "TASKREF",
+                                    "name": "do_work",
+                                    "loc": "",
+                                    "pinsp": [
+                                        {
+                                            "name": "src",
+                                            "exprp": [
+                                                {"type": "VARREF", "name": "source_data", "access": "RD", "loc": ""}
+                                            ],
+                                        },
+                                        {
+                                            "name": "dst",
+                                            "exprp": [
+                                                {"type": "VARREF", "name": "sink_data", "access": "WR", "loc": ""}
+                                            ],
+                                        },
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+        monkeypatch.setattr(
+            ast_mod, "generate_ast_json",
+            lambda session: (tree, {"files": {}}, tmp_path / "Vtdut.tree.json"),
+        )
+        sess = Session()
+        proj_mod.create_project(sess, name="task_args", top_module="tdut")
+
+        src = ast_mod.trace_signal_drivers_and_loads(sess, signal_name="source_data")
+        assert src["load_count"] == 1
+        assert src["loads"][0]["kind"] == "task_arg"
+        dst = ast_mod.trace_signal_drivers_and_loads(sess, signal_name="sink_data")
+        assert dst["driver_count"] == 1
+        assert dst["drivers"][0]["assign_type"] == "TASK_ARG_OUT"
+
+    def test_dynamic_array_dtype_is_unsupported(self, tmp_path: Path, monkeypatch):
+        tree = {
+            "miscsp": [
+                {
+                    "type": "TYPETABLE",
+                    "typesp": [
+                        {"type": "DYNARRAYDTYPE", "addr": "(D)", "refDTypep": "(L)"},
+                        {"type": "BASICDTYPE", "addr": "(L)", "keyword": "logic", "range": "7:0", "signed": False},
+                    ],
+                }
+            ],
+            "modulesp": [
+                {
+                    "type": "MODULE",
+                    "name": "ddut",
+                    "origName": "ddut",
+                    "stmtsp": [
+                        {
+                            "type": "VAR",
+                            "origName": "payload",
+                            "name": "payload",
+                            "direction": "INPUT",
+                            "varType": "PORT",
+                            "dtypep": "(D)",
+                            "loc": "",
+                        }
+                    ],
+                }
+            ],
+        }
+        monkeypatch.setattr(
+            ast_mod, "generate_ast_json",
+            lambda session: (tree, {"files": {}}, tmp_path / "Vddut.tree.json"),
+        )
+        sess = Session()
+        proj_mod.create_project(sess, name="ddut", top_module="ddut")
+        ports = ast_mod.list_module_ports(sess)["ports"]
+        # A dynamic array must never degrade to a supported one-bit scalar
+        assert ports[0]["width"] is None
+        assert ports[0]["unsupported"] is True
+        with pytest.raises(ValueError, match="cannot be scaffolded"):
+            ast_mod.generate_testbench_scaffold(sess)
 
     def test_unpacked_composite_port_rejected(self, tmp_path: Path, monkeypatch):
         tree = {

@@ -255,6 +255,11 @@ def add_waiver_file(session: Session, waiver_path: str) -> dict[str, Any]:
     }
 
 
+def _config_string(value: str) -> str:
+    """Escape a value for a quoted Verilator configuration string."""
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
 def append_waiver_rule(
     session: Session,
     waiver_path: str,
@@ -271,11 +276,11 @@ def append_waiver_rule(
 
     entry_parts = [f"lint_off -rule {rule.upper()}"]
     if file_glob:
-        entry_parts.append(f'-file "{file_glob}"')
+        entry_parts.append(f'-file "{_config_string(file_glob)}"')
     if lines:
         entry_parts.append(f"-lines {lines}")
     if match:
-        entry_parts.append(f'-match "{match}"')
+        entry_parts.append(f'-match "{_config_string(match)}"')
     rule_line = " ".join(entry_parts)
 
     waiver_contents = state.setdefault("_waiver_contents", {})

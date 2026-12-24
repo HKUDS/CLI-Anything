@@ -133,6 +133,19 @@ def _build_type_map(tree: dict[str, Any]) -> dict[str, dict[str, Any]]:
         t = raw.get(addr) if addr else None
         if t is None or depth > 32:
             return None
+        kind = t.get("type")
+        if kind is not None and kind not in (
+            "BASICDTYPE",
+            "PACKARRAYDTYPE",
+            "UNPACKARRAYDTYPE",
+            "STRUCTDTYPE",
+            "UNIONDTYPE",
+            "ENUMDTYPE",
+            "REFDTYPE",
+        ):
+            # Dynamic arrays, queues, classes, ... cannot be scaffolded as packed
+            # vectors; never fall through to a one-bit scalar.
+            return _unsupported_dtype(t)
         if t.get("type") == "UNPACKARRAYDTYPE":
             elem = _resolve(t.get("refDTypep"), depth + 1)
             if elem is None:
@@ -768,6 +781,35 @@ def trace_signal_drivers_and_loads(
                             loads.append({
                                 "module": mod_label,
                                 "kind": "system_task",
+                                "process": proc_kind,
+                                "target": st.get("name") or stype,
+                                "file": loc["file"],
+                                "line": loc["line"],
+                            })
+                # Task calls carry their actual arguments in `pinsp`; classify the
+                # references by access direction so task boundaries keep fan-in/out.
+                pins = st.get("pinsp")
+                if isinstance(pins, list) and pins:
+                    for r in _collect_varrefs(pins):
+                        if r.get("name") != signal_name:
+                            continue
+                        loc = _parse_loc(st.get("loc", ""), files_map)
+                        access = r.get("access", "RD")
+                        if access in ("WR", "RW"):
+                            drivers.append({
+                                "module": mod_label,
+                                "assign_type": "TASK_ARG_OUT",
+                                "process": proc_kind,
+                                "rhs_signals": [str(st.get("name") or stype)],
+                                "guard_conditions": list(cond_stack),
+                                "file": loc["file"],
+                                "line": loc["line"],
+                                "column": loc["column"],
+                            })
+                        if access in ("RD", "RW"):
+                            loads.append({
+                                "module": mod_label,
+                                "kind": "task_arg",
                                 "process": proc_kind,
                                 "target": st.get("name") or stype,
                                 "file": loc["file"],
