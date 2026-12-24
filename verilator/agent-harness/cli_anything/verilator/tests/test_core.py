@@ -1063,6 +1063,26 @@ class TestWaveformEngine:
         assert wf.changes["!"] == [(0, "0"), (10, "1")]
         assert wf.end_time == 10
 
+    def test_vcd_comment_word_ending_in_end_token(self, tmp_path: Path):
+        # Comment text that merely ends with `$end` must not close the comment
+        vcd = tmp_path / "cmt_word.vcd"
+        vcd.write_text(
+            "$timescale 1ns $end\n"
+            "$scope module top $end\n"
+            "$var wire 1 ! a $end\n"
+            "$upscope $end\n"
+            "$enddefinitions $end\n"
+            "#0\n"
+            "0!\n"
+            "$comment backend$end #10 1!\n"
+            "$end\n"
+            "#20\n"
+            "1!\n"
+        )
+        wf = wave_mod.parse_vcd(str(vcd))
+        assert wf.timestamps == [0, 20]
+        assert wf.changes["!"] == [(0, "0"), (20, "1")]
+
     def test_vcd_ancestor_scopes_and_packed_header_commands(self, tmp_path: Path):
         # Scopes that hold only sub-scopes must survive, and non-dispatched header
         # commands ($date/$version/$comment) must not abort a packed header line

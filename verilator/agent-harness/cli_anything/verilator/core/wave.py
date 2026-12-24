@@ -39,8 +39,9 @@ _VAR_RE = re.compile(
     r"(?:\s+\[(?P<msb>-?\d+)(?::(?P<lsb>-?\d+))?\])?\s+\$end$"
 )
 _RANGE_SUFFIX_RE = re.compile(r"^(?P<base>[^\[]+)\[(?P<msb>-?\d+)(?::(?P<lsb>-?\d+))?\]$")
-# `$end` as a whole token — `$enddefinitions` must not be split at its prefix
-_END_RE = re.compile(r"\$end(?=\s|$)")
+# `$end` as a whole token — `$enddefinitions` must not be split at its prefix,
+# and comment text such as `backend$end` must not terminate a comment.
+_END_RE = re.compile(r"(?<!\S)\$end(?=\s|$)")
 
 
 def parse_vcd(vcd_path: str) -> VcdWaveform:
@@ -368,13 +369,22 @@ def list_hierarchy(
 
     # Keep header scopes that either own no signals or still have a matched
     # descendant; scopes whose signals were all filtered out by `pattern` must
-    # not reappear through this path.
+    # not reappear through this path. Ancestor membership is accumulated in one
+    # traversal so listing stays linear in the number of signal path components.
     matched_paths = {s["path"] for s in signals}
+    scopes_with_signals: set[str] = set()
+    scopes_with_matches: set[str] = set()
+    for path in wf.signals_by_path:
+        parts = path.split(".")
+        for idx in range(1, len(parts)):
+            ancestor = ".".join(parts[:idx])
+            scopes_with_signals.add(ancestor)
+            if path in matched_paths:
+                scopes_with_matches.add(ancestor)
     for sc in wf.scopes:
         if scope_prefix and not (sc == scope_prefix or sc.startswith(scope_prefix + ".")):
             continue
-        descendants = [p for p in wf.signals_by_path if p.startswith(sc + ".")]
-        if descendants and not any(p in matched_paths for p in descendants):
+        if sc in scopes_with_signals and sc not in scopes_with_matches:
             continue
         scopes.add(sc)
 

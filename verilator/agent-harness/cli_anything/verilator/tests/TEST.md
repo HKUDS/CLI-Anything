@@ -4,9 +4,9 @@
 
 | File | Test Classes | Test Count | Focus |
 |------|-------------|------------|-------|
-| `test_core.py` | 7 | 53 | Unit tests for project lifecycle, waivers, filelist, diagnostics parser, VCD waveform queries and parser edge cases, simulation execution integrity, AST pin/case/dtype tracing, CLI JSON error handling, coverage.dat fields, GTKWave savefile |
+| `test_core.py` | 7 | 54 | Unit tests for project lifecycle, waivers, filelist, diagnostics parser, VCD waveform queries and parser edge cases, simulation execution integrity, AST pin/case/dtype tracing, CLI JSON error handling, coverage.dat fields, GTKWave savefile |
 | `test_full_e2e.py` | 2 | 16 | E2E workflows: real Verilator 5.x FIFO simulation, VCD queries, coverage merge/annotate, `--stats`, elaborated AST (`--json-only`) port/driver/load analysis (typedef/enum/struct, instances, timing, guards, system tasks), TB generation (packed/unpacked arrays, native integral, real and real-typedef ports, string parameters), assertion-failure detection, `.vlt` waiver generation/regeneration, CLI subprocess and streaming JSON REPL |
-| **Total** | **9** | **69** | |
+| **Total** | **9** | **70** | |
 
 ## Unit Tests (`test_core.py`)
 
@@ -22,7 +22,7 @@ All unit tests use synthetic in-memory data (`SAMPLE_VCD`, `SAMPLE_COV_DAT`) or 
 ### TestDiagnosticsParser (1 test)
 - Parse `%Warning-<CODE>` and `%Error` lines into structured `{severity, code, file, line, column, message}` objects
 
-### TestWaveformEngine (35 tests)
+### TestWaveformEngine (36 tests)
 - Extract VCD scope hierarchy, timescale, and wildcard-filtered signal metadata (`wave hier`)
 - Query time-windowed signal slices with state reconstruction and hex/bin/dec radix formatting (`wave slice`)
 - Search timestamps satisfying multi-signal boolean conditions (`wave find`)
@@ -34,6 +34,7 @@ All unit tests use synthetic in-memory data (`SAMPLE_VCD`, `SAMPLE_COV_DAT`) or 
 - Records after `$enddefinitions` and after plain `$end` directives on the same line are tokenized, not dropped; header declarations (`$var`, `$scope`, `$timescale`) may wrap physical lines, and several header commands may share a line
 - A leading `$comment` chunk (after a wrapped id or a header `$end`) never parses its body as records or timestamps; a `$enddefinitions` without `$end` does not absorb the body and keeps same-line records
 - Packed header lines that include `$date`/`$version`/`$comment` parse fully, ancestor scopes that hold only sub-scopes survive, and a vector id code resolves after an intervening directive or comment (including `$`/`b`-leading id codes)
+- Comment text that merely ends with `$end` (e.g. `backend$end`) never terminates a comment; `wave hier` accumulates scope ancestors in a single traversal instead of rescanning every signal per scope
 - `wave hier --pattern` matches literal array-element names (`arr[0]`), scope filters do not leak sibling scopes sharing a string prefix, signal-less scopes remain discoverable, and scopes filtered out by `--pattern` are not resurrected
 - Inverted windows, empty signal lists, and `max_matches=0` return no samples/matches
 - Execute the recorded successful-build binary after reopening a project from another working directory; reject overwritten binaries via mtime check
@@ -101,6 +102,6 @@ python3 -m pytest cli_anything/verilator/tests/ -v
 
 ## Test Results
 
-Latest run: **69 passed** (53 unit + 16 e2e) — Python 3.13.12, pytest 9.0.3, Verilator 5.032.
+Latest run: **70 passed** (54 unit + 16 e2e) — Python 3.13.12, pytest 9.0.3, Verilator 5.032.
 
 Reproduce the full per-test listing with the command above.
