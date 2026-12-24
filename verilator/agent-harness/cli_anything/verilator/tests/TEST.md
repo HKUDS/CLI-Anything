@@ -5,8 +5,8 @@
 | File | Test Classes | Test Count | Focus |
 |------|-------------|------------|-------|
 | `test_core.py` | 7 | 78 | Unit tests for project lifecycle, waivers, filelist, diagnostics parser, VCD waveform queries and parser edge cases, simulation execution integrity, AST pin/case/dtype/identity tracing, CLI JSON error handling, coverage.dat fields, GTKWave savefile |
-| `test_full_e2e.py` | 2 | 19 | E2E workflows: real Verilator 5.x FIFO simulation, VCD queries, coverage merge/annotate, `--stats`, elaborated AST (`--json-only`) port/driver/load analysis (typedef/enum/struct, instances, timing, guards, system tasks), TB generation (packed/unpacked arrays, native integral, real/real-typedef/string ports, string parameters), assertion-failure detection, `.vlt` waiver generation/regeneration (all directive types preserved, activation honoured), CLI subprocess and streaming JSON REPL |
-| **Total** | **9** | **97** | |
+| `test_full_e2e.py` | 2 | 20 | E2E workflows: real Verilator 5.x FIFO simulation, VCD queries, coverage merge/annotate, `--stats`, elaborated AST (`--json-only`) port/driver/load analysis (typedef/enum/struct, instances, timing, guards, system tasks), TB generation (packed/unpacked arrays, native integral, real/real-typedef/string ports, string parameters), assertion-failure detection, `.vlt` waiver generation/regeneration (all directive types preserved, activation honoured), CLI subprocess and pure-JSON REPL |
+| **Total** | **9** | **98** | |
 
 ## Unit Tests (`test_core.py`)
 
@@ -108,12 +108,13 @@ E2E tests invoke the real `verilator` and `verilator_coverage` binaries.
 - **`test_waiver_regeneration_preserves_all_directives`**: Regeneration keeps every prior directive (`lint_on`, `coverage_off`, …) with its original relative order, appending only newly generated rules
 - **`test_waiver_activation_of_retained_suggestion`**: Regenerating with `--activate` activates a retained commented suggestion instead of deduplicating it away
 
-### TestCliSubprocess (5 tests)
+### TestCliSubprocess (6 tests)
 - Verifies `cli-anything-verilator --json` subprocess execution for `sim version` and `project new`
 - Malformed / invalid `-p` project JSON produces a structured `--json` error with nonzero exit, never a traceback
 - Click usage errors (`--timeout abc`) produce a structured `--json` error that names the option and keeps click's exit code 2
 - The explicit `--json repl` subcommand streams each command's JSON response immediately (verified before `quit` is sent)
 - A failing REPL command answers with structured JSON and the session stays alive
+- In `--json` mode the REPL writes only JSON to stdout (no banner, prompt, or goodbye)
 
 ## Running
 
@@ -124,6 +125,6 @@ python3 -m pytest cli_anything/verilator/tests/ -v
 
 ## Test Results
 
-Latest run: **97 passed** (78 unit + 19 e2e) — Python 3.13.12, pytest 9.0.3, Verilator 5.032.
+Latest run: **98 passed** (78 unit + 20 e2e) — Python 3.13.12, pytest 9.0.3, Verilator 5.032.
 
 Reproduce the full per-test listing with the command above.

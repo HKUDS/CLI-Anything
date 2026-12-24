@@ -799,6 +799,40 @@ class TestCliSubprocess:
         assert "error" in data and "type" in data
         assert "--timeout" in data["error"]
 
+    def test_cli_json_repl_stdout_is_pure_json(self, tmp_path: Path):
+        # In --json mode the REPL must not emit a banner, prompt, or goodbye
+        cmd = [sys.executable, "-m", "cli_anything.verilator", "--json", "repl"]
+        proc = subprocess.Popen(
+            cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+        )
+        try:
+            proc.stdin.write("new pure tb\n")
+            proc.stdin.flush()
+            seen = ""
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline and '"name": "pure"' not in seen:
+                ready, _, _ = select.select([proc.stdout], [], [], 1)
+                if ready:
+                    chunk = os.read(proc.stdout.fileno(), 65536)
+                    if not chunk:
+                        break
+                    seen += chunk.decode("utf-8", errors="replace")
+            assert '"name": "pure"' in seen
+            # No human decorations may precede or surround the JSON response
+            assert "❯" not in seen
+            assert "cli-anything" not in seen.lower() or seen.lstrip().startswith("{")
+            assert seen.lstrip().startswith("{")
+            proc.stdin.write("quit\n")
+            proc.stdin.flush()
+            out_rest = proc.stdout.read()
+            proc.wait(timeout=30)
+            assert "❯" not in out_rest
+            assert "Goodbye" not in out_rest
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=10)
+
     def test_cli_json_repl_error_response(self, tmp_path: Path):
         # A failing REPL command must answer with structured JSON and keep the
         # session alive for the next command

@@ -757,24 +757,39 @@ def repl() -> None:
     """Start interactive REPL session."""
     sess = get_session()
     skin = ReplSkin("verilator", version=__version__)
-    skin.print_banner()
-    pt_session = skin.create_prompt_session()
+    # In --json mode stdout must carry only JSON: no banner, no prompt, no goodbye,
+    # and command lines are read without an interactive prompt.
+    json_mode = _json_output
+    pt_session = None if json_mode else skin.create_prompt_session()
+    if not json_mode:
+        skin.print_banner()
 
     while True:
         proj_label = sess.state.get("name", "") if sess.is_open and isinstance(sess.state, dict) else ""
         try:
-            line = skin.get_input(pt_session, project_name=proj_label, modified=sess.modified)
+            if json_mode:
+                raw = sys.stdin.readline()
+                if not raw:
+                    raise EOFError
+                line = raw.strip()
+            else:
+                line = skin.get_input(pt_session, project_name=proj_label, modified=sess.modified)
         except (EOFError, KeyboardInterrupt):
-            skin.print_goodbye()
+            if not json_mode:
+                skin.print_goodbye()
             break
 
         if not line:
             continue
         if line in ("quit", "exit"):
-            skin.print_goodbye()
+            if not json_mode:
+                skin.print_goodbye()
             break
         if line == "help":
-            skin.help(REPL_HELP)
+            if json_mode:
+                emit({"commands": REPL_HELP}, "REPL help")
+            else:
+                skin.help(REPL_HELP)
             continue
 
         try:
