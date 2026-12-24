@@ -1039,6 +1039,35 @@ class TestWaveformEngine:
         with pytest.raises(RuntimeError, match="compile inputs changed"):
             sim_mod.run_simulation(sess, cwd=str(tmp_path))
 
+    def test_previous_cwd_waveform_is_not_purged(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        vcd_body = (
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        # The binary dumps to a relative path, so each --cwd gets its own waveform
+        fake_bin.write_text(f"#!/bin/sh\nprintf '%s' '{vcd_body}' > sim.vcd\necho 'RUN_OK'\n")
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="per_cwd", top_module="tb", work_dir=str(fake_bin_dir))
+        _record_build(sess, fake_bin)
+
+        run1 = tmp_path / "run1"
+        res1 = sim_mod.run_simulation(sess, cwd=str(run1))
+        assert res1["passed"] is True
+        first = run1 / "sim.vcd"
+        assert first.is_file()
+
+        run2 = tmp_path / "run2"
+        res2 = sim_mod.run_simulation(sess, cwd=str(run2))
+        assert res2["passed"] is True
+        assert (run2 / "sim.vcd").is_file()
+        # The earlier run directory's waveform must survive the second run
+        assert first.is_file()
+
     def test_trace_rename_across_directories_without_rebuild(self, tmp_path: Path):
         fake_bin_dir = tmp_path / "obj_dir"
         fake_bin_dir.mkdir(parents=True)
@@ -2047,6 +2076,10 @@ class TestAstTracing:
         assert produced["drivers"][0]["assign_type"] == "CALL_ARG_OUT"
         source = ast_mod.trace_signal_drivers_and_loads(sess, signal_name="source")
         assert source["load_count"] >= 1
+        # The assignment's fan-in must still list the call's input argument
+        result = ast_mod.trace_signal_drivers_and_loads(sess, signal_name="result")
+        assert result["driver_count"] == 1
+        assert "source" in result["drivers"][0]["rhs_signals"]
 
     def test_condition_call_writes_and_inout_arguments(self, tmp_path: Path, monkeypatch):
         # `if (decode(source, produced))` writes produced; an inout actual is both

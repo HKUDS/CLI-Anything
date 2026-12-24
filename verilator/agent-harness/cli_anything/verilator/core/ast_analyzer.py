@@ -802,14 +802,19 @@ def trace_signal_drivers_and_loads(
                     lhs_wr_refs = lhs_direct
                 lhs_rd_refs = [r for r in lhs_direct if r.get("access", "RD") in ("RD", "RW")]
                 rhs_refs = [r for r in rhs_direct if r.get("access", "RD") in ("RD", "RW")]
-                call_arg_reads = [
-                    r
-                    for r in _collect_call_refs([st.get("lhsp", []), st.get("rhsp", [])])
+                call_arg_refs = _collect_call_refs([st.get("lhsp", []), st.get("rhsp", [])])
+                call_arg_reads = [r for r in call_arg_refs if r.get("access", "RD") in ("RD", "RW")]
+                # Call-argument reads are still dependencies of the assignment, so they
+                # belong in the driver's source signals (fan-in) even though they are
+                # classified as call arguments rather than direct operand reads.
+                rhs_call_read_names = {
+                    r.get("name", "")
+                    for r in _collect_call_refs(st.get("rhsp", []))
                     if r.get("access", "RD") in ("RD", "RW")
-                ]
+                }
                 lhs_names = sorted({r.get("name", "") for r in lhs_wr_refs})
                 lhs_rd_names = sorted({r.get("name", "") for r in lhs_rd_refs})
-                rhs_names = sorted({r.get("name", "") for r in rhs_refs})
+                rhs_names = sorted({r.get("name", "") for r in rhs_refs} | rhs_call_read_names)
                 loc = _parse_loc(st.get("loc", ""), files_map)
 
                 # Verilator rewrites a single-statement if/else into an assignment

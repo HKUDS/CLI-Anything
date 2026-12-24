@@ -560,6 +560,10 @@ def run_simulation(
     cov_target = cov_cfg_p.resolve() if cov_cfg_p.is_absolute() else (run_dir / cov_cfg_p).resolve()
     default_cov = (run_dir / "coverage.dat").resolve()
 
+    def _within_run_dir(candidate: Path) -> bool:
+        """True when a path belongs to this run's directory tree."""
+        return candidate == run_dir or run_dir in candidate.parents
+
     last_sim_state = state.get("last_sim") or {}
     stale_targets: set[Path] = set()
     if trace_enabled:
@@ -574,7 +578,9 @@ def run_simulation(
                 prev_emitted_p = Path(prev_emitted).expanduser().resolve()
             except OSError:
                 prev_emitted_p = None
-            if prev_emitted_p is not None:
+            # Only purge it when it belongs to this run directory: an earlier run in
+            # another --cwd must keep its waveform.
+            if prev_emitted_p is not None and _within_run_dir(prev_emitted_p):
                 stale_targets.add(prev_emitted_p)
         # The scaffold's $dumpfile may point below the run directory; that parent
         # must exist before the simulator starts (relocation happens afterwards).
@@ -603,7 +609,7 @@ def run_simulation(
             prev_dir = prev_dir.parent if prev_dir.suffix else prev_dir
         except OSError:
             continue
-        if prev_dir not in trace_scan_dirs:
+        if prev_dir not in trace_scan_dirs and _within_run_dir(prev_dir):
             trace_scan_dirs.append(prev_dir)
 
     def _scan_traces() -> dict[Path, tuple[int, int]]:
