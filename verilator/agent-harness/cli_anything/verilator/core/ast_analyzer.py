@@ -530,6 +530,22 @@ def _format_ast_expr(node: Any) -> str:
     return ",".join(refs) if refs else "..."
 
 
+def _collect_call_refs(node: Any) -> list[dict[str, Any]]:
+    """Collect VARREFs from call arguments (`pinsp`) nested anywhere in an expression."""
+    found: list[dict[str, Any]] = []
+    if isinstance(node, dict):
+        pins = node.get("pinsp")
+        if isinstance(pins, list) and pins:
+            found.extend(_collect_varrefs(pins))
+        for v in node.values():
+            if isinstance(v, (dict, list)):
+                found.extend(_collect_call_refs(v))
+    elif isinstance(node, list):
+        for item in node:
+            found.extend(_collect_call_refs(item))
+    return found
+
+
 def _collect_varrefs(node: Any, access_filter: str | None = None) -> list[dict[str, Any]]:
     """Recursively collect VARREF nodes inside an AST subtree."""
     found: list[dict[str, Any]] = []
@@ -568,6 +584,49 @@ def trace_signal_drivers_and_loads(
     loads: list[dict[str, Any]] = []
     signal_meta: dict[str, Any] | None = None
 
+    # Match references by declaration identity when the dump provides it, so a task
+    # formal or block-local variable shadowing the traced signal is not conflated.
+    decl_addrs = {
+        st.get("addr")
+        for mod in target_modules
+        for st in mod.get("stmtsp", [])
+        if st.get("type") == "VAR"
+        and (st.get("origName") == signal_name or st.get("name") == signal_name)
+        and st.get("addr")
+    }
+
+    def _is_target(ref: dict[str, Any]) -> bool:
+        """True when a VARREF refers to the traced declaration (identity when known)."""
+        if ref.get("name") != signal_name:
+            return False
+        varp = ref.get("varp")
+        if decl_addrs and varp:
+            return varp in decl_addrs
+        return True
+
+    def _classify_call_arg_writes(
+        nodes: Any, st: dict[str, Any], mod_label: str, proc_kind: str, cond_stack: list[str]
+    ) -> None:
+        """Record writes performed through output/inout arguments of calls in expressions.
+
+        Reads inside call arguments are already collected by the surrounding
+        expression scan; only the write side needs explicit classification.
+        """
+        for ref in _collect_call_refs(nodes):
+            if not _is_target(ref) or ref.get("access", "RD") not in ("WR", "RW"):
+                continue
+            loc = _parse_loc(st.get("loc", ""), files_map)
+            drivers.append({
+                "module": mod_label,
+                "assign_type": "CALL_ARG_OUT",
+                "process": proc_kind,
+                "rhs_signals": [str(st.get("name") or st.get("type") or "call")],
+                "guard_conditions": list(cond_stack),
+                "file": loc["file"],
+                "line": loc["line"],
+                "column": loc["column"],
+            })
+
     def _walk_stmts(
         stmts: list[dict[str, Any]],
         mod_label: str,
@@ -583,7 +642,7 @@ def trace_signal_drivers_and_loads(
                     for senitem in sentree.get("sensesp", []):
                         edge_type = senitem.get("edgeType", "ANY")
                         for r in _collect_varrefs(senitem.get("sensp", []), access_filter="RD"):
-                            if r.get("name") == signal_name:
+                            if _is_target(r):
                                 loc = _parse_loc(r.get("loc") or senitem.get("loc", ""), files_map)
                                 loads.append({
                                     "module": mod_label,
@@ -603,7 +662,7 @@ def trace_signal_drivers_and_loads(
                 cond_desc = f"if({expr_str})"
                 # Check if signal is read in IF condition itself
                 for r in _collect_varrefs(st.get("condp", []), access_filter="RD"):
-                    if r.get("name") == signal_name:
+                    if _is_target(r):
                         loc = _parse_loc(st.get("loc", ""), files_map)
                         loads.append({
                             "module": mod_label,
@@ -619,7 +678,7 @@ def trace_signal_drivers_and_loads(
             elif stype == "CASE":
                 case_expr = _format_ast_expr(st.get("exprp", [])) or "..."
                 for r in _collect_varrefs(st.get("exprp", []), access_filter="RD"):
-                    if r.get("name") == signal_name:
+                    if _is_target(r):
                         loc = _parse_loc(st.get("loc", ""), files_map)
                         loads.append({
                             "module": mod_label,
@@ -633,7 +692,7 @@ def trace_signal_drivers_and_loads(
                     item_cond = _format_ast_expr(item.get("condsp", [])) or "default"
                     # One-hot case(1'b1) styles read the selector through item conditions
                     for r in _collect_varrefs(item.get("condsp", []), access_filter="RD"):
-                        if r.get("name") == signal_name:
+                        if _is_target(r):
                             loc = _parse_loc(st.get("loc", ""), files_map)
                             loads.append({
                                 "module": mod_label,
@@ -651,7 +710,7 @@ def trace_signal_drivers_and_loads(
                 loop_cond_str = _format_ast_expr(loop_cond_nodes) if loop_cond_nodes else ""
                 loop_desc = f"{stype.lower()}({loop_cond_str})" if loop_cond_str else stype.lower()
                 for r in _collect_varrefs(loop_cond_nodes, access_filter="RD"):
-                    if r.get("name") == signal_name:
+                    if _is_target(r):
                         loc = _parse_loc(st.get("loc", ""), files_map)
                         loads.append({
                             "module": mod_label,
@@ -670,7 +729,7 @@ def trace_signal_drivers_and_loads(
             elif stype == "LOOPTEST":
                 test_expr = _format_ast_expr(st.get("condp", [])) or "..."
                 for r in _collect_varrefs(st.get("condp", []), access_filter="RD"):
-                    if r.get("name") == signal_name:
+                    if _is_target(r):
                         loc = _parse_loc(st.get("loc", ""), files_map)
                         loads.append({
                             "module": mod_label,
@@ -703,7 +762,13 @@ def trace_signal_drivers_and_loads(
                     if cond_str:
                         assign_guards.append(f"cond({cond_str})")
 
-                if signal_name in lhs_names:
+                # Calls nested in the assignment expressions can write through
+                # output/inout arguments
+                _classify_call_arg_writes(
+                    [st.get("lhsp", []), st.get("rhsp", [])], st, mod_label, proc_kind, assign_guards
+                )
+
+                if any(_is_target(r) for r in lhs_wr_refs):
                     drivers.append({
                         "module": mod_label,
                         "assign_type": stype,
@@ -714,7 +779,7 @@ def trace_signal_drivers_and_loads(
                         "line": loc["line"],
                         "column": loc["column"],
                     })
-                if signal_name in rhs_names:
+                if any(_is_target(r) for r in rhs_refs):
                     loads.append({
                         "module": mod_label,
                         "kind": "assign_rhs",
@@ -724,7 +789,7 @@ def trace_signal_drivers_and_loads(
                         "file": loc["file"],
                         "line": loc["line"],
                     })
-                if signal_name in lhs_rd_names:
+                if any(_is_target(r) for r in lhs_rd_refs):
                     loads.append({
                         "module": mod_label,
                         "kind": "assign_lhs_index",
@@ -741,7 +806,7 @@ def trace_signal_drivers_and_loads(
                     pin_name = pin.get("name", "")
                     loc = _parse_loc(pin.get("loc", ""), files_map)
                     for ref in _collect_varrefs(pin.get("exprp", [])):
-                        if ref.get("name") == signal_name:
+                        if _is_target(ref):
                             access = ref.get("access", "RD")
                             # Bidirectional (RW) pins both drive and read the net
                             if access in ("WR", "RW"):
@@ -776,7 +841,7 @@ def trace_signal_drivers_and_loads(
                     if not (isinstance(expr_val, list) and expr_val):
                         continue
                     for r in _collect_varrefs(expr_val, access_filter="RD"):
-                        if r.get("name") == signal_name:
+                        if _is_target(r):
                             loc = _parse_loc(st.get("loc", ""), files_map)
                             loads.append({
                                 "module": mod_label,
@@ -786,12 +851,17 @@ def trace_signal_drivers_and_loads(
                                 "file": loc["file"],
                                 "line": loc["line"],
                             })
+                # Calls nested in these expression keys can write through output args
+                for expr_key in ("fmtp", "exprsp", "argsp", "condp"):
+                    expr_val = st.get(expr_key)
+                    if isinstance(expr_val, list) and expr_val:
+                        _classify_call_arg_writes(expr_val, st, mod_label, proc_kind, cond_stack)
                 # Task calls carry their actual arguments in `pinsp`; classify the
                 # references by access direction so task boundaries keep fan-in/out.
                 pins = st.get("pinsp")
                 if isinstance(pins, list) and pins:
                     for r in _collect_varrefs(pins):
-                        if r.get("name") != signal_name:
+                        if not _is_target(r):
                             continue
                         loc = _parse_loc(st.get("loc", ""), files_map)
                         access = r.get("access", "RD")

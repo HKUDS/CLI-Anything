@@ -416,6 +416,30 @@ class TestRealVerilatorPipeline:
         lint = sim_mod.run_lint(sess)
         assert lint["passed"] is True
 
+    def test_waiver_regeneration_preserves_all_directives(self, tmp_path: Path):
+        rtl = tmp_path / "warn3.sv"
+        rtl.write_text(
+            "module other3 (input logic [7:0] a, input logic b, output logic [7:0] y);\n"
+            "  assign y = a;\n"
+            "endmodule\n"
+        )
+        sess = Session()
+        proj_mod.create_project(sess, name="waiver_dirs", top_module="other3", work_dir=str(tmp_path / "obj_wd"))
+        proj_mod.add_sources(sess, [str(rtl)])
+        vlt = tmp_path / "dirs.vlt"
+        vlt.write_text(
+            "`verilator_config\n"
+            'lint_off -rule WIDTH -file "*.sv"\n'
+            'lint_on -rule WIDTH -file "critical.sv"\n'
+            'coverage_off -file "skip.sv"\n'
+        )
+        sim_mod.generate_lint_waiver(sess, output_vlt=str(vlt), activate_suggestions=True, attach=False)
+        content = vlt.read_text()
+        # Non-lint_off directives and their relative order must survive regeneration
+        assert 'lint_on -rule WIDTH -file "critical.sv"' in content
+        assert 'coverage_off -file "skip.sv"' in content
+        assert content.index('lint_off -rule WIDTH -file "*.sv"') < content.index("lint_on -rule WIDTH")
+
     def test_ast_string_ports(self, tmp_path: Path):
         rtl = tmp_path / "sdut.sv"
         rtl.write_text(

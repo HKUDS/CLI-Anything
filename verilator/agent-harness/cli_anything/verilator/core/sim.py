@@ -183,29 +183,28 @@ def generate_lint_waiver(
 
     shutil.move(str(tmp_p), str(out_p))
     if out_p.is_file():
-        processed: list[str] = []
+        generated_lines: list[str] = []
         for ln in out_p.read_text(encoding="utf-8").splitlines():
             stripped = ln.strip()
             if stripped.startswith("// lint_off") and activate_suggestions:
-                processed.append(stripped[3:].strip())
+                generated_lines.append(stripped[3:].strip())
             else:
-                processed.append(ln)
-        # Regeneration must not discard user-authored rules from the same file
-        if prior_content:
-            generated = {
-                ln.strip().lstrip("/ ").strip()
-                for ln in processed
-                if ln.strip().startswith(("lint_off", "// lint_off"))
-            }
-            preserved = [
+                generated_lines.append(ln)
+        if prior_content is not None:
+            # Keep every prior line verbatim (all directive types, original order) and
+            # append only generated rules that are not already present, so user
+            # directives such as `lint_on`/`coverage_off` are never dropped.
+            prior_lines = prior_content.splitlines()
+            existing = {ln.strip().lstrip("/ ").strip() for ln in prior_lines}
+            additions = [
                 ln
-                for ln in prior_content.splitlines()
-                if ln.strip().startswith(("lint_off", "// lint_off"))
-                and ln.strip().lstrip("/ ").strip() not in generated
+                for ln in generated_lines
+                if ln.strip() and ln.strip().lstrip("/ ").strip() not in existing
             ]
-            if preserved:
-                processed.extend(["", "// Preserved user rules"] + preserved)
-        out_p.write_text("\n".join(processed) + "\n", encoding="utf-8")
+            merged = prior_lines + ([""] + additions if additions else [])
+            out_p.write_text("\n".join(merged) + "\n", encoding="utf-8")
+        else:
+            out_p.write_text("\n".join(generated_lines) + "\n", encoding="utf-8")
 
     rules: list[str] = []
     if out_p.is_file():

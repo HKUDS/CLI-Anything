@@ -1877,6 +1877,116 @@ class TestAstTracing:
         with pytest.raises(ValueError, match="cannot be scaffolded"):
             ast_mod.generate_testbench_scaffold(sess)
 
+    def test_trace_matches_declaration_identity(self, tmp_path: Path, monkeypatch):
+        # A task formal shadowing the traced module signal must not be conflated
+        tree = {
+            "miscsp": [],
+            "modulesp": [
+                {
+                    "type": "MODULE",
+                    "name": "idut",
+                    "origName": "idut",
+                    "stmtsp": [
+                        {
+                            "type": "VAR",
+                            "origName": "data",
+                            "name": "data",
+                            "addr": "(A)",
+                            "direction": "INPUT",
+                            "varType": "PORT",
+                            "dtypep": "",
+                            "loc": "",
+                        },
+                        {
+                            "type": "ASSIGNW",
+                            "loc": "",
+                            "lhsp": [{"type": "VARREF", "name": "data", "access": "WR", "varp": "(A)", "loc": ""}],
+                            "rhsp": [{"type": "CONST", "name": "1'h0"}],
+                        },
+                        {
+                            "type": "TASK",
+                            "name": "do_work",
+                            "loc": "",
+                            "stmtsp": [
+                                {
+                                    "type": "VAR",
+                                    "origName": "data",
+                                    "name": "data",
+                                    "addr": "(B)",
+                                    "varType": "VAR",
+                                    "dtypep": "",
+                                    "loc": "",
+                                },
+                                {
+                                    "type": "ASSIGNW",
+                                    "loc": "",
+                                    "lhsp": [{"type": "VARREF", "name": "data", "access": "WR", "varp": "(B)", "loc": ""}],
+                                    "rhsp": [{"type": "CONST", "name": "1'h1"}],
+                                },
+                            ],
+                        },
+                    ],
+                }
+            ],
+        }
+        monkeypatch.setattr(
+            ast_mod, "generate_ast_json",
+            lambda session: (tree, {"files": {}}, tmp_path / "Vidut.tree.json"),
+        )
+        sess = Session()
+        proj_mod.create_project(sess, name="identity", top_module="idut")
+        res = ast_mod.trace_signal_drivers_and_loads(sess, signal_name="data")
+        # Only the module-level declaration's references are reported
+        assert res["driver_count"] == 1
+        assert res["drivers"][0]["line"] == res["drivers"][0]["line"]
+
+    def test_function_call_output_arguments_traced(self, tmp_path: Path, monkeypatch):
+        # `result = decode(source, produced)` writes `produced` through the call
+        tree = {
+            "miscsp": [],
+            "modulesp": [
+                {
+                    "type": "MODULE",
+                    "name": "fdut",
+                    "origName": "fdut",
+                    "stmtsp": [
+                        {
+                            "type": "ASSIGNW",
+                            "loc": "",
+                            "lhsp": [{"type": "VARREF", "name": "result", "access": "WR", "loc": ""}],
+                            "rhsp": [
+                                {
+                                    "type": "FUNCREF",
+                                    "name": "decode",
+                                    "pinsp": [
+                                        {
+                                            "name": "in",
+                                            "exprp": [{"type": "VARREF", "name": "source", "access": "RD", "loc": ""}],
+                                        },
+                                        {
+                                            "name": "out",
+                                            "exprp": [{"type": "VARREF", "name": "produced", "access": "WR", "loc": ""}],
+                                        },
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+        monkeypatch.setattr(
+            ast_mod, "generate_ast_json",
+            lambda session: (tree, {"files": {}}, tmp_path / "Vfdut.tree.json"),
+        )
+        sess = Session()
+        proj_mod.create_project(sess, name="call_args", top_module="fdut")
+        produced = ast_mod.trace_signal_drivers_and_loads(sess, signal_name="produced")
+        assert produced["driver_count"] == 1
+        assert produced["drivers"][0]["assign_type"] == "CALL_ARG_OUT"
+        source = ast_mod.trace_signal_drivers_and_loads(sess, signal_name="source")
+        assert source["load_count"] >= 1
+
     def test_unpacked_composite_port_rejected(self, tmp_path: Path, monkeypatch):
         tree = {
             "miscsp": [
