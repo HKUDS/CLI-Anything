@@ -1987,6 +1987,134 @@ class TestAstTracing:
         source = ast_mod.trace_signal_drivers_and_loads(sess, signal_name="source")
         assert source["load_count"] >= 1
 
+    def test_condition_call_writes_and_inout_arguments(self, tmp_path: Path, monkeypatch):
+        # `if (decode(source, produced))` writes produced; an inout actual is both
+        # a driver and a load; nested calls must not double-count a single write
+        tree = {
+            "miscsp": [],
+            "modulesp": [
+                {
+                    "type": "MODULE",
+                    "name": "cdut",
+                    "origName": "cdut",
+                    "stmtsp": [
+                        {
+                            "type": "ALWAYS",
+                            "keyword": "always_comb",
+                            "loc": "",
+                            "stmtsp": [
+                                {
+                                    "type": "IF",
+                                    "loc": "",
+                                    "condp": [
+                                        {
+                                            "type": "FUNCREF",
+                                            "name": "decode",
+                                            "pinsp": [
+                                                {
+                                                    "name": "in",
+                                                    "exprp": [
+                                                        {"type": "VARREF", "name": "source", "access": "RD", "loc": ""}
+                                                    ],
+                                                },
+                                                {
+                                                    "name": "out",
+                                                    "exprp": [
+                                                        {"type": "VARREF", "name": "produced", "access": "WR", "loc": ""}
+                                                    ],
+                                                },
+                                            ],
+                                        }
+                                    ],
+                                    "thensp": [],
+                                },
+                                {
+                                    "type": "ASSIGNW",
+                                    "loc": "",
+                                    "lhsp": [{"type": "VARREF", "name": "result", "access": "WR", "loc": ""}],
+                                    "rhsp": [
+                                        {
+                                            "type": "FUNCREF",
+                                            "name": "step",
+                                            "pinsp": [
+                                                {
+                                                    "name": "in",
+                                                    "exprp": [
+                                                        {"type": "VARREF", "name": "source", "access": "RD", "loc": ""}
+                                                    ],
+                                                },
+                                                {
+                                                    "name": "io",
+                                                    "exprp": [
+                                                        {"type": "VARREF", "name": "state", "access": "RW", "loc": ""}
+                                                    ],
+                                                },
+                                            ],
+                                        }
+                                    ],
+                                },
+                                {
+                                    "type": "ASSIGNW",
+                                    "loc": "",
+                                    "lhsp": [{"type": "VARREF", "name": "sink", "access": "WR", "loc": ""}],
+                                    "rhsp": [
+                                        {
+                                            "type": "FUNCREF",
+                                            "name": "outer",
+                                            "pinsp": [
+                                                {
+                                                    "name": "arg",
+                                                    "exprp": [
+                                                        {
+                                                            "type": "FUNCREF",
+                                                            "name": "inner",
+                                                            "pinsp": [
+                                                                {
+                                                                    "name": "out",
+                                                                    "exprp": [
+                                                                        {
+                                                                            "type": "VARREF",
+                                                                            "name": "nested_out",
+                                                                            "access": "WR",
+                                                                            "loc": "",
+                                                                        }
+                                                                    ],
+                                                                }
+                                                            ],
+                                                        }
+                                                    ],
+                                                }
+                                            ],
+                                        }
+                                    ],
+                                },
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+        monkeypatch.setattr(
+            ast_mod, "generate_ast_json",
+            lambda session: (tree, {"files": {}}, tmp_path / "Vcdut.tree.json"),
+        )
+        sess = Session()
+        proj_mod.create_project(sess, name="cond_calls", top_module="cdut")
+
+        # Condition-expression call writes are traced
+        produced = ast_mod.trace_signal_drivers_and_loads(sess, signal_name="produced")
+        assert produced["driver_count"] == 1
+        assert produced["drivers"][0]["assign_type"] == "CALL_ARG_OUT"
+
+        # An inout actual is both a driver and a load
+        state = ast_mod.trace_signal_drivers_and_loads(sess, signal_name="state")
+        assert state["driver_count"] == 1
+        assert state["load_count"] == 1
+
+        # A write through a nested call is counted exactly once
+        nested = ast_mod.trace_signal_drivers_and_loads(sess, signal_name="nested_out")
+        assert nested["driver_count"] == 1
+
     def test_unpacked_composite_port_rejected(self, tmp_path: Path, monkeypatch):
         tree = {
             "miscsp": [

@@ -531,18 +531,31 @@ def _format_ast_expr(node: Any) -> str:
 
 
 def _collect_call_refs(node: Any) -> list[dict[str, Any]]:
-    """Collect VARREFs from call arguments (`pinsp`) nested anywhere in an expression."""
+    """Collect VARREFs from call arguments (`pinsp`) nested anywhere in an expression.
+
+    Each reference is returned once: a nested call's arguments already appear
+    inside the enclosing call's pin subtree, so descendant pins are not re-walked
+    as separate calls.
+    """
     found: list[dict[str, Any]] = []
-    if isinstance(node, dict):
-        pins = node.get("pinsp")
-        if isinstance(pins, list) and pins:
-            found.extend(_collect_varrefs(pins))
-        for v in node.values():
-            if isinstance(v, (dict, list)):
-                found.extend(_collect_call_refs(v))
-    elif isinstance(node, list):
-        for item in node:
-            found.extend(_collect_call_refs(item))
+    seen: set[int] = set()
+
+    def _walk(n: Any) -> None:
+        if isinstance(n, dict):
+            pins = n.get("pinsp")
+            if isinstance(pins, list) and pins:
+                for ref in _collect_varrefs(pins):
+                    if id(ref) not in seen:
+                        seen.add(id(ref))
+                        found.append(ref)
+            for v in n.values():
+                if isinstance(v, (dict, list)):
+                    _walk(v)
+        elif isinstance(n, list):
+            for item in n:
+                _walk(item)
+
+    _walk(node)
     return found
 
 
@@ -672,11 +685,13 @@ def trace_signal_drivers_and_loads(
                             "file": loc["file"],
                             "line": loc["line"],
                         })
+                _classify_call_arg_writes(st.get("condp", []), st, mod_label, proc_kind, cond_stack)
                 _walk_stmts(st.get("thensp", []), mod_label, proc_kind, cond_stack + [cond_desc])
                 if st.get("elsesp"):
                     _walk_stmts(st.get("elsesp", []), mod_label, proc_kind, cond_stack + [f"else !({expr_str})"])
             elif stype == "CASE":
                 case_expr = _format_ast_expr(st.get("exprp", [])) or "..."
+                _classify_call_arg_writes(st.get("exprp", []), st, mod_label, proc_kind, cond_stack)
                 for r in _collect_varrefs(st.get("exprp", []), access_filter="RD"):
                     if _is_target(r):
                         loc = _parse_loc(st.get("loc", ""), files_map)
@@ -691,6 +706,7 @@ def trace_signal_drivers_and_loads(
                 for item in st.get("itemsp", []):
                     item_cond = _format_ast_expr(item.get("condsp", [])) or "default"
                     # One-hot case(1'b1) styles read the selector through item conditions
+                    _classify_call_arg_writes(item.get("condsp", []), st, mod_label, proc_kind, cond_stack)
                     for r in _collect_varrefs(item.get("condsp", []), access_filter="RD"):
                         if _is_target(r):
                             loc = _parse_loc(st.get("loc", ""), files_map)
@@ -709,6 +725,7 @@ def trace_signal_drivers_and_loads(
                 loop_cond_nodes = st.get("condp", []) or st.get("countp", [])
                 loop_cond_str = _format_ast_expr(loop_cond_nodes) if loop_cond_nodes else ""
                 loop_desc = f"{stype.lower()}({loop_cond_str})" if loop_cond_str else stype.lower()
+                _classify_call_arg_writes(loop_cond_nodes, st, mod_label, proc_kind, cond_stack)
                 for r in _collect_varrefs(loop_cond_nodes, access_filter="RD"):
                     if _is_target(r):
                         loc = _parse_loc(st.get("loc", ""), files_map)
@@ -728,6 +745,7 @@ def trace_signal_drivers_and_loads(
                     _walk_stmts(st.get("incsp", []), mod_label, proc_kind, new_stack)
             elif stype == "LOOPTEST":
                 test_expr = _format_ast_expr(st.get("condp", [])) or "..."
+                _classify_call_arg_writes(st.get("condp", []), st, mod_label, proc_kind, cond_stack)
                 for r in _collect_varrefs(st.get("condp", []), access_filter="RD"):
                     if _is_target(r):
                         loc = _parse_loc(st.get("loc", ""), files_map)
@@ -740,9 +758,16 @@ def trace_signal_drivers_and_loads(
                             "line": loc["line"],
                         })
             elif stype in ("ASSIGN", "ASSIGNDLY", "ASSIGNW"):
-                lhs_wr_refs = _collect_varrefs(st.get("lhsp", []), access_filter="WR") or _collect_varrefs(st.get("lhsp", []))
-                lhs_rd_refs = _collect_varrefs(st.get("lhsp", []), access_filter="RD")
-                rhs_refs = _collect_varrefs(st.get("rhsp", []), access_filter="RD") or _collect_varrefs(st.get("rhsp", []))
+                # Classify explicitly by access direction: inout (`RW`) actuals are both
+                # written and read, and write-only references must never count as loads.
+                lhs_all = _collect_varrefs(st.get("lhsp", []))
+                rhs_all = _collect_varrefs(st.get("rhsp", []))
+                lhs_wr_refs = [r for r in lhs_all if r.get("access", "RD") in ("WR", "RW")]
+                if not lhs_wr_refs and lhs_all and not any("access" in r for r in lhs_all):
+                    # Dumps without access annotations: treat LHS references as writes
+                    lhs_wr_refs = lhs_all
+                lhs_rd_refs = [r for r in lhs_all if r.get("access", "RD") in ("RD", "RW")]
+                rhs_refs = [r for r in rhs_all if r.get("access", "RD") in ("RD", "RW")]
                 lhs_names = sorted({r.get("name", "") for r in lhs_wr_refs})
                 lhs_rd_names = sorted({r.get("name", "") for r in lhs_rd_refs})
                 rhs_names = sorted({r.get("name", "") for r in rhs_refs})

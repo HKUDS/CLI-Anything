@@ -195,6 +195,13 @@ def generate_lint_waiver(
             # append only generated rules that are not already present, so user
             # directives such as `lint_on`/`coverage_off` are never dropped.
             prior_lines = prior_content.splitlines()
+            if activate_suggestions:
+                # A retained commented suggestion must not suppress its newly
+                # activated form: uncomment it so the advertised workflow takes effect
+                prior_lines = [
+                    ln.strip()[3:].strip() if ln.strip().startswith("// lint_off") else ln
+                    for ln in prior_lines
+                ]
             existing = {ln.strip().lstrip("/ ").strip() for ln in prior_lines}
             additions = [
                 ln

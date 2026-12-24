@@ -440,6 +440,28 @@ class TestRealVerilatorPipeline:
         assert 'coverage_off -file "skip.sv"' in content
         assert content.index('lint_off -rule WIDTH -file "*.sv"') < content.index("lint_on -rule WIDTH")
 
+    def test_waiver_activation_of_retained_suggestion(self, tmp_path: Path):
+        rtl = tmp_path / "warn4.sv"
+        rtl.write_text(
+            "module other4 (input logic [7:0] a, input logic b, output logic [7:0] y);\n"
+            "  assign y = a;\n"
+            "endmodule\n"
+        )
+        sess = Session()
+        proj_mod.create_project(sess, name="waiver_activate", top_module="other4", work_dir=str(tmp_path / "obj_wa"))
+        proj_mod.add_sources(sess, [str(rtl)])
+        vlt = tmp_path / "act.vlt"
+
+        # First pass keeps the generated suggestions commented
+        sim_mod.generate_lint_waiver(sess, output_vlt=str(vlt), activate_suggestions=False, attach=False)
+        assert "// lint_off" in vlt.read_text()
+
+        # Regenerating with --activate must actually activate the retained suggestion
+        sim_mod.generate_lint_waiver(sess, output_vlt=str(vlt), activate_suggestions=True, attach=False)
+        second = vlt.read_text()
+        assert "// lint_off" not in second
+        assert "lint_off -rule UNUSEDSIGNAL" in second
+
     def test_ast_string_ports(self, tmp_path: Path):
         rtl = tmp_path / "sdut.sv"
         rtl.write_text(
