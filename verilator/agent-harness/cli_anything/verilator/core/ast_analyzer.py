@@ -166,11 +166,18 @@ def _build_type_map(tree: dict[str, Any]) -> dict[str, dict[str, Any]]:
                     except ValueError:
                         count = 1
                 elem_width = elem.get("width")
+                total_width = None if elem_width is None else count * elem_width
+                elem_range = elem.get("range", "")
+                if not elem_range and total_width is not None and total_width > 1:
+                    # Composite element without a dumped packed range (e.g. a packed
+                    # struct): flatten to the full resolved width instead of
+                    # emitting a declaration narrowed to the outer dimension.
+                    return {**elem, "range": f"[{total_width - 1}:0]", "width": total_width}
                 return {
                     **elem,
-                    "range": decl + elem.get("range", ""),
+                    "range": decl + elem_range,
                     # An unknown element width (e.g. struct array) stays unknown
-                    "width": None if elem_width is None else count * elem_width,
+                    "width": total_width,
                 }
         if t.get("type") == "REFDTYPE":
             # Typedef reference: size from the target, keep the typedef name
@@ -530,6 +537,27 @@ def _format_ast_expr(node: Any) -> str:
     return ",".join(refs) if refs else "..."
 
 
+def _collect_varrefs_outside_pins(node: Any) -> list[dict[str, Any]]:
+    """Collect VARREFs in an expression, skipping call argument lists (`pinsp`).
+
+    Direct lvalue targets and operand reads must be separated from writes/reads
+    performed by calls nested in index or operand expressions.
+    """
+    found: list[dict[str, Any]] = []
+    if isinstance(node, dict):
+        if node.get("type") == "VARREF":
+            found.append(node)
+        for key, value in node.items():
+            if key == "pinsp":
+                continue
+            if isinstance(value, (dict, list)):
+                found.extend(_collect_varrefs_outside_pins(value))
+    elif isinstance(node, list):
+        for item in node:
+            found.extend(_collect_varrefs_outside_pins(item))
+    return found
+
+
 def _collect_call_refs(node: Any) -> list[dict[str, Any]]:
     """Collect VARREFs from call arguments (`pinsp`) nested anywhere in an expression.
 
@@ -764,14 +792,21 @@ def trace_signal_drivers_and_loads(
             elif stype in ("ASSIGN", "ASSIGNDLY", "ASSIGNW"):
                 # Classify explicitly by access direction: inout (`RW`) actuals are both
                 # written and read, and write-only references must never count as loads.
-                lhs_all = _collect_varrefs(st.get("lhsp", []))
-                rhs_all = _collect_varrefs(st.get("rhsp", []))
-                lhs_wr_refs = [r for r in lhs_all if r.get("access", "RD") in ("WR", "RW")]
-                if not lhs_wr_refs and lhs_all and not any("access" in r for r in lhs_all):
+                # References inside call argument lists are classified separately so a
+                # call's output write is not also reported as a direct assignment target.
+                lhs_direct = _collect_varrefs_outside_pins(st.get("lhsp", []))
+                rhs_direct = _collect_varrefs_outside_pins(st.get("rhsp", []))
+                lhs_wr_refs = [r for r in lhs_direct if r.get("access", "RD") in ("WR", "RW")]
+                if not lhs_wr_refs and lhs_direct and not any("access" in r for r in lhs_direct):
                     # Dumps without access annotations: treat LHS references as writes
-                    lhs_wr_refs = lhs_all
-                lhs_rd_refs = [r for r in lhs_all if r.get("access", "RD") in ("RD", "RW")]
-                rhs_refs = [r for r in rhs_all if r.get("access", "RD") in ("RD", "RW")]
+                    lhs_wr_refs = lhs_direct
+                lhs_rd_refs = [r for r in lhs_direct if r.get("access", "RD") in ("RD", "RW")]
+                rhs_refs = [r for r in rhs_direct if r.get("access", "RD") in ("RD", "RW")]
+                call_arg_reads = [
+                    r
+                    for r in _collect_call_refs([st.get("lhsp", []), st.get("rhsp", [])])
+                    if r.get("access", "RD") in ("RD", "RW")
+                ]
                 lhs_names = sorted({r.get("name", "") for r in lhs_wr_refs})
                 lhs_rd_names = sorted({r.get("name", "") for r in lhs_rd_refs})
                 rhs_names = sorted({r.get("name", "") for r in rhs_refs})
@@ -825,6 +860,17 @@ def trace_signal_drivers_and_loads(
                         "process": proc_kind,
                         "drives_lhs": lhs_names,
                         "guard_conditions": list(assign_guards),
+                        "file": loc["file"],
+                        "line": loc["line"],
+                    })
+                for ref in call_arg_reads:
+                    if not _is_target(ref):
+                        continue
+                    loads.append({
+                        "module": mod_label,
+                        "kind": "call_arg",
+                        "process": proc_kind,
+                        "target": str(st.get("name") or stype),
                         "file": loc["file"],
                         "line": loc["line"],
                     })

@@ -4,9 +4,9 @@
 
 | File | Test Classes | Test Count | Focus |
 |------|-------------|------------|-------|
-| `test_core.py` | 7 | 71 | Unit tests for project lifecycle, waivers, filelist, diagnostics parser, VCD waveform queries and parser edge cases, simulation execution integrity, AST pin/case/dtype/identity tracing, CLI JSON error handling, coverage.dat fields, GTKWave savefile |
+| `test_core.py` | 7 | 73 | Unit tests for project lifecycle, waivers, filelist, diagnostics parser, VCD waveform queries and parser edge cases, simulation execution integrity, AST pin/case/dtype/identity tracing, CLI JSON error handling, coverage.dat fields, GTKWave savefile |
 | `test_full_e2e.py` | 2 | 19 | E2E workflows: real Verilator 5.x FIFO simulation, VCD queries, coverage merge/annotate, `--stats`, elaborated AST (`--json-only`) port/driver/load analysis (typedef/enum/struct, instances, timing, guards, system tasks), TB generation (packed/unpacked arrays, native integral, real/real-typedef/string ports, string parameters), assertion-failure detection, `.vlt` waiver generation/regeneration (all directive types preserved, activation honoured), CLI subprocess and streaming JSON REPL |
-| **Total** | **9** | **90** | |
+| **Total** | **9** | **92** | |
 
 ## Unit Tests (`test_core.py`)
 
@@ -51,11 +51,11 @@ All unit tests use synthetic in-memory data (`SAMPLE_VCD`, `SAMPLE_COV_DAT`) or 
 - Live-session automatic resolution and GTKWave export revalidate artifact timestamps without reopen/undo
 - Trace-config renames reconcile default, custom, and nested-directory `$dumpfile` outputs via pre-run freshness snapshots; stale traces are purged, never published
 - The configured trace directory is created before the simulator starts, so a nested `$dumpfile` path works on a fresh `--cwd`
-- Retargeting the trace to another directory without rebuilding still reconciles the previously compiled `$dumpfile` path
+- Retargeting the trace to another directory without rebuilding still reconciles the previously compiled `$dumpfile` path (the previously emitted path is purged and re-detected by existence, so identical rewrites cannot tie on mtime/size)
 - Pre-run artifact cleanup failures abort the run instead of publishing the previous run's files as current results
 - When the latest run produced no artifact, automatic resolution/export refuses configured-path fallback to older files (explicit overrides still work)
 
-### TestAstTracing (17 tests)
+### TestAstTracing (19 tests)
 - Bidirectional (`RW`) cell pin references count as both drivers and loads; `RD`/`WR` stay exclusive (synthetic AST, no backend)
 - One-hot `case (1'b1)` item conditions (`state[0]`, `state[1]`) count as `case_item` loads of the selector bus
 - Packed struct dtypes resolve member widths when member dtypes are available
@@ -70,6 +70,8 @@ All unit tests use synthetic in-memory data (`SAMPLE_VCD`, `SAMPLE_COV_DAT`) or 
 - References match by declaration identity (`varp` vs `VAR.addr`), so task formals and block-locals shadowing the traced signal are not conflated
 - Writes through output/inout arguments of calls nested inside expressions (assignments and conditions) are traced as `CALL_ARG_OUT` drivers; inout actuals count as both driver and load (including in condition read scans), and nested-call writes are counted once
 - DUT and generated testbench module names are emitted as escaped SystemVerilog identifiers
+- Writes performed by calls inside index expressions are `CALL_ARG_OUT` drivers only, never also direct assignment targets
+- Packed arrays of structs flatten to their full resolved width instead of narrowing to the outer dimension
 
 ### TestCliJsonOutput (1 test)
 - Auto-save persistence failures emit a structured `--json` error with nonzero exit and no preceding success payload (JSON output is buffered until save succeeds)
@@ -119,6 +121,6 @@ python3 -m pytest cli_anything/verilator/tests/ -v
 
 ## Test Results
 
-Latest run: **90 passed** (71 unit + 19 e2e) — Python 3.13.12, pytest 9.0.3, Verilator 5.032.
+Latest run: **92 passed** (73 unit + 19 e2e) — Python 3.13.12, pytest 9.0.3, Verilator 5.032.
 
 Reproduce the full per-test listing with the command above.

@@ -560,10 +560,22 @@ def run_simulation(
     cov_target = cov_cfg_p.resolve() if cov_cfg_p.is_absolute() else (run_dir / cov_cfg_p).resolve()
     default_cov = (run_dir / "coverage.dat").resolve()
 
+    last_sim_state = state.get("last_sim") or {}
     stale_targets: set[Path] = set()
     if trace_enabled:
         stale_targets.add(trace_target)
         stale_targets.add(default_trace)
+        # Purge the path the previous run's binary actually wrote, so its rewrite is
+        # detected by existence instead of an mtime/size comparison that can tie
+        # within one coarse-clock tick for identical content.
+        prev_emitted = last_sim_state.get("trace_emitted_path")
+        if prev_emitted:
+            try:
+                prev_emitted_p = Path(prev_emitted).expanduser().resolve()
+            except OSError:
+                prev_emitted_p = None
+            if prev_emitted_p is not None:
+                stale_targets.add(prev_emitted_p)
         # The scaffold's $dumpfile may point below the run directory; that parent
         # must exist before the simulator starts (relocation happens afterwards).
         trace_target.parent.mkdir(parents=True, exist_ok=True)
@@ -579,13 +591,19 @@ def run_simulation(
             trace_scan_dirs.append(cand_dir)
     # A trace-config change without a rebuild leaves the compiled $dumpfile path
     # intact; keep its directory in the freshness scans so relocation still works.
-    prev_trace = (state.get("last_sim") or {}).get("trace_file")
-    if prev_trace:
+    for prev_path in (
+        last_sim_state.get("trace_file"),
+        last_sim_state.get("trace_emitted_path"),
+        last_sim_state.get("trace_emitted_dir"),
+    ):
+        if not prev_path:
+            continue
         try:
-            prev_dir = Path(prev_trace).expanduser().resolve().parent
+            prev_dir = Path(prev_path).expanduser().resolve()
+            prev_dir = prev_dir.parent if prev_dir.suffix else prev_dir
         except OSError:
-            prev_dir = None
-        if prev_dir is not None and prev_dir not in trace_scan_dirs:
+            continue
+        if prev_dir not in trace_scan_dirs:
             trace_scan_dirs.append(prev_dir)
 
     def _scan_traces() -> dict[Path, tuple[int, int]]:
@@ -607,8 +625,6 @@ def run_simulation(
                 found[f] = (st.st_mtime_ns, st.st_size)
         return found
 
-    pre_run_traces: dict[Path, tuple[int, int]] = _scan_traces() if trace_enabled else {}
-
     for stale_cand in stale_targets:
         if stale_cand.is_file():
             try:
@@ -620,6 +636,11 @@ def run_simulation(
                     f"Cannot remove previous simulation artifact '{stale_cand}' before the run: {exc}. "
                     "Fix permissions or choose another --cwd."
                 ) from exc
+
+    # Snapshot after the purge: purged candidates are then detected as fresh by
+    # existence, while unrelated pre-existing traces stay protected by their
+    # recorded (mtime, size) signature.
+    pre_run_traces: dict[Path, tuple[int, int]] = _scan_traces() if trace_enabled else {}
 
     t0 = time.monotonic()
     try:
@@ -675,6 +696,7 @@ def run_simulation(
     # The testbench's literal $dumpfile may still use a previous name after a
     # trace-config rename; relocate the single freshly emitted trace artifact
     # (new or modified since the pre-run snapshot) to the configured target.
+    relocated_from: Path | None = None
     if trace_enabled and not trace_target.is_file():
         fresh_traces: list[Path] = []
         for f, sig in _scan_traces().items():
@@ -683,7 +705,16 @@ def run_simulation(
                 fresh_traces.append(f)
         if len(fresh_traces) == 1:
             trace_target.parent.mkdir(parents=True, exist_ok=True)
+            relocated_from = fresh_traces[0]
             shutil.move(str(fresh_traces[0]), str(trace_target))
+
+    emitted_path: Path | None = None
+    if trace_enabled:
+        if relocated_from is not None:
+            emitted_path = relocated_from
+        elif trace_target.is_file():
+            emitted_path = trace_target
+    emitted_dir = emitted_path.parent if emitted_path is not None else None
 
     fresh_trace = trace_target if (trace_enabled and trace_target.is_file()) else None
     fresh_cov = cov_target if (cov_enabled and cov_target.is_file()) else None
@@ -710,5 +741,9 @@ def run_simulation(
         "coverage_file": result["coverage_file"],
         "trace_mtime_ns": _artifact_mtime_ns(fresh_trace),
         "coverage_mtime_ns": _artifact_mtime_ns(fresh_cov),
+        # Keep the path/directory the compiled $dumpfile actually writes to, so a
+        # later run can still reconcile it after the artifact was relocated.
+        "trace_emitted_path": str(emitted_path) if emitted_path is not None else None,
+        "trace_emitted_dir": str(emitted_dir) if emitted_dir is not None else None,
     }
     return result

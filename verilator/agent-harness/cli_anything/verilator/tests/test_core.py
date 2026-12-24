@@ -1073,6 +1073,12 @@ class TestWaveformEngine:
         assert res_b["trace_file"] == str(run_dir / "debug" / "renamed.vcd")
         assert (run_dir / "debug" / "renamed.vcd").is_file()
 
+        # A third run with no further configuration change must keep reconciling
+        # the compiled $dumpfile directory, not just the relocated destination
+        res_c = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert res_c["passed"] is True
+        assert res_c["trace_file"] == str(run_dir / "debug" / "renamed.vcd")
+
     def test_nested_trace_directory_created_before_run(self, tmp_path: Path):
         fake_bin_dir = tmp_path / "obj_dir"
         fake_bin_dir.mkdir(parents=True)
@@ -2260,6 +2266,109 @@ class TestAstTracing:
         # An inout actual in a condition is both a driver and a load
         assert res["driver_count"] == 1
         assert res["load_count"] == 1
+
+    def test_lhs_index_call_writes_not_double_counted(self, tmp_path: Path, monkeypatch):
+        # `mem[decode(produced)] = data`: produced is written by the call only
+        tree = {
+            "miscsp": [],
+            "modulesp": [
+                {
+                    "type": "MODULE",
+                    "name": "ldut",
+                    "origName": "ldut",
+                    "stmtsp": [
+                        {
+                            "type": "ASSIGNW",
+                            "loc": "",
+                            "lhsp": [
+                                {
+                                    "type": "SEL",
+                                    "fromp": [{"type": "VARREF", "name": "mem", "access": "WR", "loc": ""}],
+                                    "lsbp": [
+                                        {
+                                            "type": "FUNCREF",
+                                            "name": "decode",
+                                            "pinsp": [
+                                                {
+                                                    "name": "out",
+                                                    "exprp": [
+                                                        {"type": "VARREF", "name": "produced", "access": "WR", "loc": ""}
+                                                    ],
+                                                }
+                                            ],
+                                        }
+                                    ],
+                                }
+                            ],
+                            "rhsp": [{"type": "VARREF", "name": "data", "access": "RD", "loc": ""}],
+                        }
+                    ],
+                }
+            ],
+        }
+        monkeypatch.setattr(
+            ast_mod, "generate_ast_json",
+            lambda session: (tree, {"files": {}}, tmp_path / "Vldut.tree.json"),
+        )
+        sess = Session()
+        proj_mod.create_project(sess, name="lhs_call", top_module="ldut")
+        res = ast_mod.trace_signal_drivers_and_loads(sess, signal_name="produced")
+        assert res["driver_count"] == 1
+        assert res["drivers"][0]["assign_type"] == "CALL_ARG_OUT"
+
+    def test_packed_array_of_struct_flattens_width(self, tmp_path: Path, monkeypatch):
+        tree = {
+            "miscsp": [
+                {
+                    "type": "TYPETABLE",
+                    "typesp": [
+                        {"type": "PACKARRAYDTYPE", "addr": "(P)", "declRange": "[3:0]", "refDTypep": "(S)"},
+                        {
+                            "type": "STRUCTDTYPE",
+                            "name": "req_t",
+                            "addr": "(S)",
+                            "packed": True,
+                            "membersp": [
+                                {"type": "MEMBERDTYPE", "name": "data", "dtypep": "(D)"},
+                                {"type": "MEMBERDTYPE", "name": "valid", "dtypep": "(V)"},
+                            ],
+                        },
+                        {"type": "BASICDTYPE", "addr": "(D)", "keyword": "logic", "range": "7:0", "signed": False},
+                        {"type": "BASICDTYPE", "addr": "(V)", "keyword": "logic", "range": "", "signed": False},
+                    ],
+                }
+            ],
+            "modulesp": [
+                {
+                    "type": "MODULE",
+                    "name": "sdut2",
+                    "origName": "sdut2",
+                    "stmtsp": [
+                        {
+                            "type": "VAR",
+                            "origName": "requests",
+                            "name": "requests",
+                            "direction": "INPUT",
+                            "varType": "PORT",
+                            "dtypep": "(P)",
+                            "loc": "",
+                        }
+                    ],
+                }
+            ],
+        }
+        monkeypatch.setattr(
+            ast_mod, "generate_ast_json",
+            lambda session: (tree, {"files": {}}, tmp_path / "Vsdut2.tree.json"),
+        )
+        sess = Session()
+        proj_mod.create_project(sess, name="struct_array", top_module="sdut2")
+        port = ast_mod.list_module_ports(sess)["ports"][0]
+        assert port["width"] == 36
+        assert port["range"] == "[35:0]"
+        tb = ast_mod.generate_testbench_scaffold(sess)
+        # A packed array of structs must not be narrowed to the outer dimension
+        assert "logic [35:0] requests = '0;" in tb["sv_code"]
 
     def test_unpacked_composite_port_rejected(self, tmp_path: Path, monkeypatch):
         tree = {
