@@ -608,6 +608,10 @@ def trace_signal_drivers_and_loads(
         and st.get("addr")
     }
 
+    def _read_refs(nodes: Any) -> list[dict[str, Any]]:
+        """Read-side references: plain reads plus inout (`RW`) actuals."""
+        return [r for r in _collect_varrefs(nodes) if r.get("access", "RD") in ("RD", "RW")]
+
     def _is_target(ref: dict[str, Any]) -> bool:
         """True when a VARREF refers to the traced declaration (identity when known)."""
         if ref.get("name") != signal_name:
@@ -654,7 +658,7 @@ def trace_signal_drivers_and_loads(
                 for sentree in (st.get("sentreep") or st.get("sensesp") or []):
                     for senitem in sentree.get("sensesp", []):
                         edge_type = senitem.get("edgeType", "ANY")
-                        for r in _collect_varrefs(senitem.get("sensp", []), access_filter="RD"):
+                        for r in _read_refs(senitem.get("sensp", [])):
                             if _is_target(r):
                                 loc = _parse_loc(r.get("loc") or senitem.get("loc", ""), files_map)
                                 loads.append({
@@ -674,7 +678,7 @@ def trace_signal_drivers_and_loads(
                 expr_str = _format_ast_expr(st.get("condp", [])) or "..."
                 cond_desc = f"if({expr_str})"
                 # Check if signal is read in IF condition itself
-                for r in _collect_varrefs(st.get("condp", []), access_filter="RD"):
+                for r in _read_refs(st.get("condp", [])):
                     if _is_target(r):
                         loc = _parse_loc(st.get("loc", ""), files_map)
                         loads.append({
@@ -692,7 +696,7 @@ def trace_signal_drivers_and_loads(
             elif stype == "CASE":
                 case_expr = _format_ast_expr(st.get("exprp", [])) or "..."
                 _classify_call_arg_writes(st.get("exprp", []), st, mod_label, proc_kind, cond_stack)
-                for r in _collect_varrefs(st.get("exprp", []), access_filter="RD"):
+                for r in _read_refs(st.get("exprp", [])):
                     if _is_target(r):
                         loc = _parse_loc(st.get("loc", ""), files_map)
                         loads.append({
@@ -707,7 +711,7 @@ def trace_signal_drivers_and_loads(
                     item_cond = _format_ast_expr(item.get("condsp", [])) or "default"
                     # One-hot case(1'b1) styles read the selector through item conditions
                     _classify_call_arg_writes(item.get("condsp", []), st, mod_label, proc_kind, cond_stack)
-                    for r in _collect_varrefs(item.get("condsp", []), access_filter="RD"):
+                    for r in _read_refs(item.get("condsp", [])):
                         if _is_target(r):
                             loc = _parse_loc(st.get("loc", ""), files_map)
                             loads.append({
@@ -726,7 +730,7 @@ def trace_signal_drivers_and_loads(
                 loop_cond_str = _format_ast_expr(loop_cond_nodes) if loop_cond_nodes else ""
                 loop_desc = f"{stype.lower()}({loop_cond_str})" if loop_cond_str else stype.lower()
                 _classify_call_arg_writes(loop_cond_nodes, st, mod_label, proc_kind, cond_stack)
-                for r in _collect_varrefs(loop_cond_nodes, access_filter="RD"):
+                for r in _read_refs(loop_cond_nodes):
                     if _is_target(r):
                         loc = _parse_loc(st.get("loc", ""), files_map)
                         loads.append({
@@ -746,7 +750,7 @@ def trace_signal_drivers_and_loads(
             elif stype == "LOOPTEST":
                 test_expr = _format_ast_expr(st.get("condp", [])) or "..."
                 _classify_call_arg_writes(st.get("condp", []), st, mod_label, proc_kind, cond_stack)
-                for r in _collect_varrefs(st.get("condp", []), access_filter="RD"):
+                for r in _read_refs(st.get("condp", [])):
                     if _is_target(r):
                         loc = _parse_loc(st.get("loc", ""), files_map)
                         loads.append({
@@ -865,7 +869,7 @@ def trace_signal_drivers_and_loads(
                     expr_val = st.get(expr_key)
                     if not (isinstance(expr_val, list) and expr_val):
                         continue
-                    for r in _collect_varrefs(expr_val, access_filter="RD"):
+                    for r in _read_refs(expr_val):
                         if _is_target(r):
                             loc = _parse_loc(st.get("loc", ""), files_map)
                             loads.append({
@@ -953,6 +957,9 @@ def generate_testbench_scaffold(
     port_info = list_module_ports(session, module_name=module_name)
     dut_name = port_info["module"]
     tb_name = f"tb_{dut_name}"
+    # Module names may be escaped identifiers (e.g. `\soc.block `)
+    dut_ident = _sv_ident(dut_name)
+    tb_ident = _sv_ident(tb_name)
     ports = port_info["ports"]
 
     # Detect clock and reset ports heuristically (prefer exact/primary names over clk_en / rst_done)
@@ -982,7 +989,7 @@ def generate_testbench_scaffold(
     lines: list[str] = [
         "`timescale 1ns/1ps",
         f"// Auto-generated by cli-anything-verilator from elaborated AST of '{dut_name}'",
-        f"module {tb_name};",
+        f"module {tb_ident};",
         "",
         "    // ── Port Declarations (widths resolved by Verilator elaboration) ──",
     ]
@@ -1095,7 +1102,7 @@ def generate_testbench_scaffold(
     lines.extend([
         "",
         "    // ── DUT Instantiation ──",
-        f"    {dut_name}{param_clause} dut (",
+        f"    {dut_ident}{param_clause} dut (",
     ])
     for idx, p in enumerate(ports):
         comma = "," if idx < len(ports) - 1 else ""
@@ -1108,7 +1115,7 @@ def generate_testbench_scaffold(
         "    // ── Stimulus & Waveform Dump ──",
         "    initial begin",
         f'        $dumpfile("{resolved_vcd}");',
-        f"        $dumpvars(0, {tb_name});",
+        f"        $dumpvars(0, {tb_ident});",
     ])
     if rst_port:
         release_v = "1" if rst_active_low else "0"

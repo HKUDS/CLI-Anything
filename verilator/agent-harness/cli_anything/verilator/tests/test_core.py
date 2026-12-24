@@ -568,6 +568,27 @@ class TestWaveformEngine:
         assert res["passed"] is True
         assert res["failure_count"] == 0
 
+    def test_uvm_info_mentioning_error_keyword_not_failure(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb_kw"
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            "echo 'UVM_INFO @ 0: reporter [CFG] Using ERROR: as the diagnostic prefix'\n"
+            "echo 'UVM_WARNING @ 0: reporter [CFG] ASSERTION FAILED text is informational'\n"
+            "echo '--- UVM Report Summary ---'\n"
+            "echo 'UVM_ERROR :    0'\n"
+            "echo 'UVM_FATAL :    0'\n"
+        )
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="uvm_kw", top_module="tb_kw", work_dir=str(fake_bin_dir))
+        res = sim_mod.run_simulation(sess, cwd=str(tmp_path))
+        # Informational UVM records never fail a run, whatever their message text
+        assert res["passed"] is True
+        assert res["failure_count"] == 0
+
     def test_verilator_error_diagnostic_still_fails(self, tmp_path: Path):
         fake_bin_dir = tmp_path / "obj_dir"
         fake_bin_dir.mkdir(parents=True)
@@ -1017,6 +1038,40 @@ class TestWaveformEngine:
         proj_mod.set_parameter(sess, "WIDTH", "16")
         with pytest.raises(RuntimeError, match="compile inputs changed"):
             sim_mod.run_simulation(sess, cwd=str(tmp_path))
+
+    def test_trace_rename_across_directories_without_rebuild(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        vcd_body = (
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        # The compiled testbench keeps dumping to waves/initial.vcd
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            "mkdir -p waves\n"
+            f"printf '%s' '{vcd_body}' > waves/initial.vcd\n"
+            "echo 'RUN_OK'\n"
+        )
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="cross_dir", top_module="tb", work_dir=str(fake_bin_dir))
+        _record_build(sess, fake_bin)
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="waves/initial.vcd")
+        run_dir = tmp_path / "runs"
+        res_a = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert res_a["passed"] is True
+        assert res_a["trace_file"] == str(run_dir / "waves" / "initial.vcd")
+
+        # Retarget the trace to another directory without rebuilding: the still
+        # compiled $dumpfile path must still be reconciled
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="debug/renamed.vcd")
+        res_b = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert res_b["passed"] is True
+        assert res_b["trace_file"] == str(run_dir / "debug" / "renamed.vcd")
+        assert (run_dir / "debug" / "renamed.vcd").is_file()
 
     def test_nested_trace_directory_created_before_run(self, tmp_path: Path):
         fake_bin_dir = tmp_path / "obj_dir"
@@ -2114,6 +2169,97 @@ class TestAstTracing:
         # A write through a nested call is counted exactly once
         nested = ast_mod.trace_signal_drivers_and_loads(sess, signal_name="nested_out")
         assert nested["driver_count"] == 1
+
+    def test_escaped_module_identifiers(self, tmp_path: Path, monkeypatch):
+        tree = {
+            "miscsp": [
+                {
+                    "type": "TYPETABLE",
+                    "typesp": [
+                        {"type": "BASICDTYPE", "addr": "(L)", "keyword": "logic", "range": "", "signed": False},
+                    ],
+                }
+            ],
+            "modulesp": [
+                {
+                    "type": "MODULE",
+                    "name": "soc.block",
+                    "origName": "soc.block",
+                    "stmtsp": [
+                        {
+                            "type": "VAR",
+                            "origName": "clk",
+                            "name": "clk",
+                            "direction": "INPUT",
+                            "varType": "PORT",
+                            "dtypep": "(L)",
+                            "loc": "",
+                        }
+                    ],
+                }
+            ],
+        }
+        monkeypatch.setattr(
+            ast_mod, "generate_ast_json",
+            lambda session: (tree, {"files": {}}, tmp_path / "Vsoc.tree.json"),
+        )
+        sess = Session()
+        proj_mod.create_project(sess, name="soc", top_module="soc.block")
+        tb = ast_mod.generate_testbench_scaffold(sess)
+        # Escaped DUT and testbench module identifiers everywhere they are referenced
+        assert "module \\tb_soc.block ;" in tb["sv_code"]
+        assert "\\soc.block  dut (" in tb["sv_code"]
+        assert "$dumpvars(0, \\tb_soc.block );" in tb["sv_code"]
+
+    def test_condition_inout_actual_counts_as_load(self, tmp_path: Path, monkeypatch):
+        tree = {
+            "miscsp": [],
+            "modulesp": [
+                {
+                    "type": "MODULE",
+                    "name": "idut2",
+                    "origName": "idut2",
+                    "stmtsp": [
+                        {
+                            "type": "ALWAYS",
+                            "keyword": "always_comb",
+                            "loc": "",
+                            "stmtsp": [
+                                {
+                                    "type": "IF",
+                                    "loc": "",
+                                    "condp": [
+                                        {
+                                            "type": "FUNCREF",
+                                            "name": "step",
+                                            "pinsp": [
+                                                {
+                                                    "name": "io",
+                                                    "exprp": [
+                                                        {"type": "VARREF", "name": "cond_state", "access": "RW", "loc": ""}
+                                                    ],
+                                                }
+                                            ],
+                                        }
+                                    ],
+                                    "thensp": [],
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+        monkeypatch.setattr(
+            ast_mod, "generate_ast_json",
+            lambda session: (tree, {"files": {}}, tmp_path / "Vidut2.tree.json"),
+        )
+        sess = Session()
+        proj_mod.create_project(sess, name="cond_inout", top_module="idut2")
+        res = ast_mod.trace_signal_drivers_and_loads(sess, signal_name="cond_state")
+        # An inout actual in a condition is both a driver and a load
+        assert res["driver_count"] == 1
+        assert res["load_count"] == 1
 
     def test_unpacked_composite_port_rejected(self, tmp_path: Path, monkeypatch):
         tree = {

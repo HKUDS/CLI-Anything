@@ -4,9 +4,9 @@
 
 | File | Test Classes | Test Count | Focus |
 |------|-------------|------------|-------|
-| `test_core.py` | 7 | 67 | Unit tests for project lifecycle, waivers, filelist, diagnostics parser, VCD waveform queries and parser edge cases, simulation execution integrity, AST pin/case/dtype/identity tracing, CLI JSON error handling, coverage.dat fields, GTKWave savefile |
+| `test_core.py` | 7 | 71 | Unit tests for project lifecycle, waivers, filelist, diagnostics parser, VCD waveform queries and parser edge cases, simulation execution integrity, AST pin/case/dtype/identity tracing, CLI JSON error handling, coverage.dat fields, GTKWave savefile |
 | `test_full_e2e.py` | 2 | 19 | E2E workflows: real Verilator 5.x FIFO simulation, VCD queries, coverage merge/annotate, `--stats`, elaborated AST (`--json-only`) port/driver/load analysis (typedef/enum/struct, instances, timing, guards, system tasks), TB generation (packed/unpacked arrays, native integral, real/real-typedef/string ports, string parameters), assertion-failure detection, `.vlt` waiver generation/regeneration (all directive types preserved, activation honoured), CLI subprocess and streaming JSON REPL |
-| **Total** | **9** | **86** | |
+| **Total** | **9** | **90** | |
 
 ## Unit Tests (`test_core.py`)
 
@@ -22,7 +22,7 @@ All unit tests use synthetic in-memory data (`SAMPLE_VCD`, `SAMPLE_COV_DAT`) or 
 ### TestDiagnosticsParser (1 test)
 - Parse `%Warning-<CODE>` and `%Error` lines into structured `{severity, code, file, line, column, message}` objects
 
-### TestWaveformEngine (40 tests)
+### TestWaveformEngine (42 tests)
 - Extract VCD scope hierarchy, timescale, and wildcard-filtered signal metadata (`wave hier`)
 - Query time-windowed signal slices with state reconstruction and hex/bin/dec radix formatting (`wave slice`)
 - Search timestamps satisfying multi-signal boolean conditions (`wave find`)
@@ -31,6 +31,7 @@ All unit tests use synthetic in-memory data (`SAMPLE_VCD`, `SAMPLE_COV_DAT`) or 
 - Nonzero UVM report-catcher statistics (demoted/caught reports) are not failures; genuine severity records are still detected
 - UVM severity matches at record headers only — UVM_INFO messages mentioning UVM_ERROR/UVM_FATAL do not fail passing runs
 - System-task names (`$error`/`$fatal`) inside informational text are not failures, while Verilator `%Error` diagnostics still are
+- Informational UVM records (`UVM_INFO`/`UVM_WARNING`) never fail a run, whatever their message text contains
 - Parse compact VCD bodies: multiple records per line (`x! 1"`), multiple timestamps per line (`#0 0! #10 1!`), values inside one-line `$dumpvars ... $end`, inline `$comment ... $end` blocks, wrapped vector records with single- or multi-character id codes, and records following a multiline comment terminator
 - Records after `$enddefinitions` and after plain `$end` directives on the same line are tokenized, not dropped; header declarations (`$var`, `$scope`, `$timescale`) may wrap physical lines, and several header commands may share a line
 - A leading `$comment` chunk (after a wrapped id or a header `$end`) never parses its body as records or timestamps; a `$enddefinitions` without `$end` does not absorb the body and keeps same-line records
@@ -50,10 +51,11 @@ All unit tests use synthetic in-memory data (`SAMPLE_VCD`, `SAMPLE_COV_DAT`) or 
 - Live-session automatic resolution and GTKWave export revalidate artifact timestamps without reopen/undo
 - Trace-config renames reconcile default, custom, and nested-directory `$dumpfile` outputs via pre-run freshness snapshots; stale traces are purged, never published
 - The configured trace directory is created before the simulator starts, so a nested `$dumpfile` path works on a fresh `--cwd`
+- Retargeting the trace to another directory without rebuilding still reconciles the previously compiled `$dumpfile` path
 - Pre-run artifact cleanup failures abort the run instead of publishing the previous run's files as current results
 - When the latest run produced no artifact, automatic resolution/export refuses configured-path fallback to older files (explicit overrides still work)
 
-### TestAstTracing (15 tests)
+### TestAstTracing (17 tests)
 - Bidirectional (`RW`) cell pin references count as both drivers and loads; `RD`/`WR` stay exclusive (synthetic AST, no backend)
 - One-hot `case (1'b1)` item conditions (`state[0]`, `state[1]`) count as `case_item` loads of the selector bus
 - Packed struct dtypes resolve member widths when member dtypes are available
@@ -66,7 +68,8 @@ All unit tests use synthetic in-memory data (`SAMPLE_VCD`, `SAMPLE_COV_DAT`) or 
 - Task-call arguments (`TASKREF.pinsp`) are traced as loads/drivers by access direction
 - Unhandled dtype kinds (dynamic arrays, queues, classes) are flagged unsupported instead of degrading to a one-bit scalar
 - References match by declaration identity (`varp` vs `VAR.addr`), so task formals and block-locals shadowing the traced signal are not conflated
-- Writes through output/inout arguments of calls nested inside expressions (assignments and conditions) are traced as `CALL_ARG_OUT` drivers; inout actuals count as both driver and load, and nested-call writes are counted once
+- Writes through output/inout arguments of calls nested inside expressions (assignments and conditions) are traced as `CALL_ARG_OUT` drivers; inout actuals count as both driver and load (including in condition read scans), and nested-call writes are counted once
+- DUT and generated testbench module names are emitted as escaped SystemVerilog identifiers
 
 ### TestCliJsonOutput (1 test)
 - Auto-save persistence failures emit a structured `--json` error with nonzero exit and no preceding success payload (JSON output is buffered until save succeeds)
@@ -116,6 +119,6 @@ python3 -m pytest cli_anything/verilator/tests/ -v
 
 ## Test Results
 
-Latest run: **86 passed** (67 unit + 19 e2e) — Python 3.13.12, pytest 9.0.3, Verilator 5.032.
+Latest run: **90 passed** (71 unit + 19 e2e) — Python 3.13.12, pytest 9.0.3, Verilator 5.032.
 
 Reproduce the full per-test listing with the command above.

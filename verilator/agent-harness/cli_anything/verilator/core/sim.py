@@ -27,6 +27,10 @@ _UVM_SUMMARY_ZERO_RE = re.compile(
     r"^\s*UVM_(?:ERROR|FATAL)(?:\s+reports)?\s*:\s*0\s*$",
     re.IGNORECASE,
 )
+# Informational UVM records (INFO/WARNING) are never failures; their message text
+# must not be matched by the generic keyword alternatives.
+_UVM_INFO_RE = re.compile(r"^\s*UVM_(?:INFO|WARNING)\b", re.IGNORECASE)
+
 # Report-catcher statistics (demoted/caught reports) are intentional suppressions,
 # not failures, regardless of their count.
 _UVM_CATCHER_RE = re.compile(
@@ -573,6 +577,16 @@ def run_simulation(
     for cand_dir in (run_dir, trace_target.parent, default_trace.parent):
         if cand_dir not in trace_scan_dirs:
             trace_scan_dirs.append(cand_dir)
+    # A trace-config change without a rebuild leaves the compiled $dumpfile path
+    # intact; keep its directory in the freshness scans so relocation still works.
+    prev_trace = (state.get("last_sim") or {}).get("trace_file")
+    if prev_trace:
+        try:
+            prev_dir = Path(prev_trace).expanduser().resolve().parent
+        except OSError:
+            prev_dir = None
+        if prev_dir is not None and prev_dir not in trace_scan_dirs:
+            trace_scan_dirs.append(prev_dir)
 
     def _scan_traces() -> dict[Path, tuple[int, int]]:
         found: dict[Path, tuple[int, int]] = {}
@@ -643,7 +657,7 @@ def run_simulation(
 
     failure_lines: list[dict[str, Any]] = []
     for idx, line in enumerate(lines, start=1):
-        if _UVM_SUMMARY_ZERO_RE.match(line) or _UVM_CATCHER_RE.match(line):
+        if _UVM_SUMMARY_ZERO_RE.match(line) or _UVM_CATCHER_RE.match(line) or _UVM_INFO_RE.match(line):
             continue
         if _SIM_FAIL_RE.search(line):
             tm = _TIME_RE.search(line)
