@@ -554,6 +554,9 @@ def run_simulation(
     if trace_enabled:
         stale_targets.add(trace_target)
         stale_targets.add(default_trace)
+        # The scaffold's $dumpfile may point below the run directory; that parent
+        # must exist before the simulator starts (relocation happens afterwards).
+        trace_target.parent.mkdir(parents=True, exist_ok=True)
     if cov_enabled:
         stale_targets.add(cov_target)
         stale_targets.add(default_cov)

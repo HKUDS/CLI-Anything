@@ -4,9 +4,9 @@
 
 | File | Test Classes | Test Count | Focus |
 |------|-------------|------------|-------|
-| `test_core.py` | 7 | 57 | Unit tests for project lifecycle, waivers, filelist, diagnostics parser, VCD waveform queries and parser edge cases, simulation execution integrity, AST pin/case/dtype tracing, CLI JSON error handling, coverage.dat fields, GTKWave savefile |
+| `test_core.py` | 7 | 58 | Unit tests for project lifecycle, waivers, filelist, diagnostics parser, VCD waveform queries and parser edge cases, simulation execution integrity, AST pin/case/dtype tracing, CLI JSON error handling, coverage.dat fields, GTKWave savefile |
 | `test_full_e2e.py` | 2 | 17 | E2E workflows: real Verilator 5.x FIFO simulation, VCD queries, coverage merge/annotate, `--stats`, elaborated AST (`--json-only`) port/driver/load analysis (typedef/enum/struct, instances, timing, guards, system tasks), TB generation (packed/unpacked arrays, native integral, real/real-typedef/string ports, string parameters), assertion-failure detection, `.vlt` waiver generation/regeneration, CLI subprocess and streaming JSON REPL |
-| **Total** | **9** | **74** | |
+| **Total** | **9** | **75** | |
 
 ## Unit Tests (`test_core.py`)
 
@@ -22,7 +22,7 @@ All unit tests use synthetic in-memory data (`SAMPLE_VCD`, `SAMPLE_COV_DAT`) or 
 ### TestDiagnosticsParser (1 test)
 - Parse `%Warning-<CODE>` and `%Error` lines into structured `{severity, code, file, line, column, message}` objects
 
-### TestWaveformEngine (38 tests)
+### TestWaveformEngine (39 tests)
 - Extract VCD scope hierarchy, timescale, and wildcard-filtered signal metadata (`wave hier`)
 - Query time-windowed signal slices with state reconstruction and hex/bin/dec radix formatting (`wave slice`)
 - Search timestamps satisfying multi-signal boolean conditions (`wave find`)
@@ -48,6 +48,7 @@ All unit tests use synthetic in-memory data (`SAMPLE_VCD`, `SAMPLE_COV_DAT`) or 
 - Reopening a saved project validates artifact mtimes and rejects measurements overwritten by another project's run in a shared directory
 - Live-session automatic resolution and GTKWave export revalidate artifact timestamps without reopen/undo
 - Trace-config renames reconcile default, custom, and nested-directory `$dumpfile` outputs via pre-run freshness snapshots; stale traces are purged, never published
+- The configured trace directory is created before the simulator starts, so a nested `$dumpfile` path works on a fresh `--cwd`
 - Pre-run artifact cleanup failures abort the run instead of publishing the previous run's files as current results
 - When the latest run produced no artifact, automatic resolution/export refuses configured-path fallback to older files (explicit overrides still work)
 
@@ -105,6 +106,6 @@ python3 -m pytest cli_anything/verilator/tests/ -v
 
 ## Test Results
 
-Latest run: **74 passed** (57 unit + 17 e2e) — Python 3.13.12, pytest 9.0.3, Verilator 5.032.
+Latest run: **75 passed** (58 unit + 17 e2e) — Python 3.13.12, pytest 9.0.3, Verilator 5.032.
 
 Reproduce the full per-test listing with the command above.

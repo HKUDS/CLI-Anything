@@ -1006,6 +1006,39 @@ class TestWaveformEngine:
         with pytest.raises(RuntimeError, match="compile inputs changed"):
             sim_mod.run_simulation(sess, cwd=str(tmp_path))
 
+    def test_nested_trace_directory_created_before_run(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        vcd_body = (
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        # The testbench writes to the configured nested path and fails if the
+        # directory does not exist yet
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            "if [ ! -d waves ]; then echo 'MISSING_TRACE_DIR'; exit 3; fi\n"
+            f"printf '%s' '{vcd_body}' > waves/sim.vcd\n"
+            "echo 'RUN_OK'\n"
+        )
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="nested_dir", top_module="tb", work_dir=str(fake_bin_dir))
+        sess.state["last_build"] = {
+            "success": True,
+            "binary": str(fake_bin),
+            "binary_mtime_ns": fake_bin.stat().st_mtime_ns,
+            "elapsed_sec": 0.1,
+        }
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="waves/sim.vcd")
+        run_dir = tmp_path / "fresh_runs"
+        res = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert res["passed"] is True
+        assert res["trace_file"] == str(run_dir / "waves" / "sim.vcd")
+        assert (run_dir / "waves" / "sim.vcd").is_file()
+
     def test_trace_rename_relocates_nested_output(self, tmp_path: Path):
         fake_bin_dir = tmp_path / "obj_dir"
         fake_bin_dir.mkdir(parents=True)
