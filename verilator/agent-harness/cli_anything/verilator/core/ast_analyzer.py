@@ -1014,8 +1014,13 @@ def generate_testbench_scaffold(
     ports = port_info["ports"]
 
     # Detect clock and reset ports heuristically (prefer exact/primary names over clk_en / rst_done)
-    in_one_bit = [p["name"] for p in ports if p["direction"] == "INPUT" and p.get("width", 1) == 1]
-    in_all = [p["name"] for p in ports if p["direction"] == "INPUT"]
+    # Unpacked arrays can never be scalar clock/reset control ports
+    in_one_bit = [
+        p["name"]
+        for p in ports
+        if p["direction"] == "INPUT" and p.get("width", 1) == 1 and not p.get("unpacked")
+    ]
+    in_all = [p["name"] for p in ports if p["direction"] == "INPUT" and not p.get("unpacked")]
     clk_candidates = in_one_bit or in_all
     clk_port = (
         next((n for n in clk_candidates if n.lower() in ("clk", "clock", "i_clk", "clk_i", "aclk", "pclk", "hclk", "s_axi_aclk")), None)

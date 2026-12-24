@@ -560,10 +560,6 @@ def run_simulation(
     cov_target = cov_cfg_p.resolve() if cov_cfg_p.is_absolute() else (run_dir / cov_cfg_p).resolve()
     default_cov = (run_dir / "coverage.dat").resolve()
 
-    def _within_run_dir(candidate: Path) -> bool:
-        """True when a path belongs to this run's directory tree."""
-        return candidate == run_dir or run_dir in candidate.parents
-
     last_sim_state = state.get("last_sim") or {}
     try:
         prev_cwd = last_sim_state.get("trace_emitted_cwd")
@@ -572,13 +568,13 @@ def run_simulation(
         same_cwd = False
 
     def _previous_path_allowed(candidate: Path) -> bool:
-        """Previous-run paths may only be touched when they belong to this run.
+        """Previous-run trace paths may only be touched by the same run directory.
 
-        Same cwd: any path, because an absolute dump directory outside the cwd is
-        valid and must stay reconcilable. Different cwd: only paths inside this
-        run directory, so an earlier `--cwd` keeps its waveform.
+        Emission provenance decides, not directory ancestry: a sibling, parent, or
+        child `--cwd` keeps its waveform, while the same cwd may still reconcile an
+        absolute dump directory outside it.
         """
-        return same_cwd or _within_run_dir(candidate)
+        return same_cwd
 
     stale_targets: set[Path] = set()
     if trace_enabled:

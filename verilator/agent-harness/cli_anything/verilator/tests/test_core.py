@@ -1077,6 +1077,34 @@ class TestWaveformEngine:
         assert res_b["trace_file"] == str(renamed)
         assert renamed.is_file()
 
+    def test_child_run_waveform_is_not_purged_by_parent_cwd(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        vcd_body = (
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        fake_bin.write_text(f"#!/bin/sh\nprintf '%s' '{vcd_body}' > sim.vcd\necho 'RUN_OK'\n")
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="child_cwd", top_module="tb", work_dir=str(fake_bin_dir))
+        _record_build(sess, fake_bin)
+
+        child = tmp_path / "runs" / "seed1"
+        res1 = sim_mod.run_simulation(sess, cwd=str(child))
+        assert res1["passed"] is True
+        child_vcd = child / "sim.vcd"
+        assert child_vcd.is_file()
+
+        parent = tmp_path / "runs"
+        res2 = sim_mod.run_simulation(sess, cwd=str(parent))
+        assert res2["passed"] is True
+        assert (parent / "sim.vcd").is_file()
+        # The child run directory's waveform must survive a run in its parent
+        assert child_vcd.is_file()
+
     def test_previous_cwd_waveform_is_not_purged(self, tmp_path: Path):
         fake_bin_dir = tmp_path / "obj_dir"
         fake_bin_dir.mkdir(parents=True)
@@ -2440,6 +2468,57 @@ class TestAstTracing:
         tb = ast_mod.generate_testbench_scaffold(sess)
         # A packed array of structs must not be narrowed to the outer dimension
         assert "logic [35:0] requests = '0;" in tb["sv_code"]
+
+    def test_array_ports_are_not_scalar_clock_or_reset(self, tmp_path: Path, monkeypatch):
+        tree = {
+            "miscsp": [
+                {
+                    "type": "TYPETABLE",
+                    "typesp": [
+                        {"type": "UNPACKARRAYDTYPE", "addr": "(U)", "declRange": "[0:1]", "refDTypep": "(L)"},
+                        {"type": "BASICDTYPE", "addr": "(L)", "keyword": "logic", "range": "", "signed": False},
+                    ],
+                }
+            ],
+            "modulesp": [
+                {
+                    "type": "MODULE",
+                    "name": "adut3",
+                    "origName": "adut3",
+                    "stmtsp": [
+                        {
+                            "type": "VAR",
+                            "origName": "clk",
+                            "name": "clk",
+                            "direction": "INPUT",
+                            "varType": "PORT",
+                            "dtypep": "(U)",
+                            "loc": "",
+                        },
+                        {
+                            "type": "VAR",
+                            "origName": "rst_n",
+                            "name": "rst_n",
+                            "direction": "INPUT",
+                            "varType": "PORT",
+                            "dtypep": "(U)",
+                            "loc": "",
+                        },
+                    ],
+                }
+            ],
+        }
+        monkeypatch.setattr(
+            ast_mod, "generate_ast_json",
+            lambda session: (tree, {"files": {}}, tmp_path / "Vadut3.tree.json"),
+        )
+        sess = Session()
+        proj_mod.create_project(sess, name="array_clk", top_module="adut3")
+        tb = ast_mod.generate_testbench_scaffold(sess)
+        # Unpacked arrays must keep their dimensions and never become scalar controls
+        assert "logic clk [0:1] = '{default: '0};" in tb["sv_code"]
+        assert "logic rst_n [0:1] = '{default: '0};" in tb["sv_code"]
+        assert "always #5" not in tb["sv_code"]
 
     def test_escaped_parameter_identifiers(self, tmp_path: Path, monkeypatch):
         tree = {
