@@ -39,6 +39,14 @@ _NATIVE_INT_WIDTHS: dict[str, int] = {
 }
 
 
+_SIMPLE_ID_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]*$")
+
+
+def _sv_ident(name: str) -> str:
+    """Render a SystemVerilog identifier; non-simple names must be escaped."""
+    return name if _SIMPLE_ID_RE.match(name) else f"\\{name} "
+
+
 def _unsupported_dtype(t: dict[str, Any]) -> dict[str, Any]:
     """Type info for dtypes whose width cannot be resolved from the AST dump."""
     return {
@@ -800,22 +808,33 @@ def generate_testbench_scaffold(
 
     for p in ports:
         pname = p["name"]
+        ident = _sv_ident(pname)
         if p.get("unsupported"):
             raise ValueError(
                 f"Port '{pname}' uses dtype '{p.get('dtype')}' which cannot be scaffolded as a "
                 "packed vector. Declare it with a typedef or connect it manually."
             )
-        real_dtype = p.get("base_dtype") or p.get("dtype")
-        if real_dtype in ("real", "realtime", "shortreal"):
+        base_dtype = p.get("base_dtype") or p.get("dtype")
+        if base_dtype in ("real", "realtime", "shortreal"):
             # Real-valued ports keep their base dtype (a typedef name may be out of
             # scope in the scaffold); a logic declaration cannot represent
             # fractional stimulus or observations.
             urng = f" {p['unpacked']}" if p.get("unpacked") else ""
             if p["direction"] == "INPUT":
                 init_v = "'{default: 0.0}" if p.get("unpacked") else "0.0"
-                lines.append(f"    {real_dtype} {pname}{urng} = {init_v};")
+                lines.append(f"    {base_dtype} {ident}{urng} = {init_v};")
             else:
-                lines.append(f"    {real_dtype} {pname}{urng};")
+                lines.append(f"    {base_dtype} {ident}{urng};")
+            continue
+        if base_dtype == "string":
+            # String ports need a string variable; a one-bit logic connection can
+            # neither supply nor observe string values.
+            urng = f" {p['unpacked']}" if p.get("unpacked") else ""
+            if p["direction"] == "INPUT":
+                init_v = "'{default: \"\"}" if p.get("unpacked") else '""'
+                lines.append(f"    string {ident}{urng} = {init_v};")
+            else:
+                lines.append(f"    string {ident}{urng};")
             continue
         rng = p["range"]
         if not rng and p.get("width", 1) > 1:
@@ -825,21 +844,23 @@ def generate_testbench_scaffold(
         rng_s = f" {rng}" if rng else ""
         urng = f" {p['unpacked']}" if p.get("unpacked") else ""
         if pname == clk_port:
-            lines.append(f"    logic{rng_s} {pname} = 0;")
+            lines.append(f"    logic{rng_s} {ident} = 0;")
         elif pname == rst_port:
             init_v = "0" if rst_active_low else "1"
-            lines.append(f"    logic{rng_s} {pname} = {init_v};")
+            lines.append(f"    logic{rng_s} {ident} = {init_v};")
         elif p["direction"] == "INPUT":
             init_v = "'{default: '0}" if p.get("unpacked") else "'0"
-            lines.append(f"    logic{rng_s} {pname}{urng} = {init_v};")
+            lines.append(f"    logic{rng_s} {ident}{urng} = {init_v};")
         else:
-            lines.append(f"    logic{rng_s} {pname}{urng};")
+            lines.append(f"    logic{rng_s} {ident}{urng};")
 
+    clk_ident = _sv_ident(clk_port) if clk_port else None
+    rst_ident = _sv_ident(rst_port) if rst_port else None
     if clk_port:
         lines.extend([
             "",
             "    // ── Clock Generation (100 MHz / 10ns period) ──",
-            f"    always #5 {clk_port} = ~{clk_port};",
+            f"    always #5 {clk_ident} = ~{clk_ident};",
         ])
 
     proj_params = state.get("parameters", {})
@@ -895,7 +916,8 @@ def generate_testbench_scaffold(
     ])
     for idx, p in enumerate(ports):
         comma = "," if idx < len(ports) - 1 else ""
-        lines.append(f"        .{p['name']} ({p['name']}){comma}")
+        ident = _sv_ident(p["name"])
+        lines.append(f"        .{ident} ({ident}){comma}")
     lines.append("    );")
 
     lines.extend([
@@ -907,9 +929,9 @@ def generate_testbench_scaffold(
     ])
     if rst_port:
         release_v = "1" if rst_active_low else "0"
-        lines.append(f"        #20 {rst_port} = {release_v};")
+        lines.append(f"        #20 {rst_ident} = {release_v};")
     if clk_port:
-        lines.append(f"        repeat (10) @(posedge {clk_port});")
+        lines.append(f"        repeat (10) @(posedge {clk_ident});")
     else:
         lines.append("        #100;")
     lines.extend([

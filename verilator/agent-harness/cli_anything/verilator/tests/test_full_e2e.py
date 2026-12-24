@@ -416,6 +416,30 @@ class TestRealVerilatorPipeline:
         lint = sim_mod.run_lint(sess)
         assert lint["passed"] is True
 
+    def test_ast_string_ports(self, tmp_path: Path):
+        rtl = tmp_path / "sdut.sv"
+        rtl.write_text(
+            "module sdut (input string request, output string response, input logic clk);\n"
+            "  assign response = request;\n"
+            "endmodule\n"
+        )
+        sess = Session()
+        proj_mod.create_project(sess, name="sdut", top_module="sdut", work_dir=str(tmp_path / "obj_s"))
+        proj_mod.add_sources(sess, [str(rtl)])
+
+        tb = ast_mod.generate_testbench_scaffold(sess)
+        # String ports need string variables, not one-bit logic connections
+        assert 'string request = "";' in tb["sv_code"]
+        assert "string response;" in tb["sv_code"]
+        assert "logic request" not in tb["sv_code"]
+
+        tb_file = tmp_path / "tb_sdut.sv"
+        tb_file.write_text(tb["sv_code"])
+        proj_mod.add_sources(sess, [str(tb_file)])
+        proj_mod.set_top_module(sess, "tb_sdut")
+        lint = sim_mod.run_lint(sess)
+        assert lint["passed"] is True
+
     def test_ast_real_typedef_ports(self, tmp_path: Path):
         rtl = tmp_path / "real_td.sv"
         rtl.write_text(

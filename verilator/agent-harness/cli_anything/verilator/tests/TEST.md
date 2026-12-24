@@ -4,9 +4,9 @@
 
 | File | Test Classes | Test Count | Focus |
 |------|-------------|------------|-------|
-| `test_core.py` | 7 | 54 | Unit tests for project lifecycle, waivers, filelist, diagnostics parser, VCD waveform queries and parser edge cases, simulation execution integrity, AST pin/case/dtype tracing, CLI JSON error handling, coverage.dat fields, GTKWave savefile |
-| `test_full_e2e.py` | 2 | 16 | E2E workflows: real Verilator 5.x FIFO simulation, VCD queries, coverage merge/annotate, `--stats`, elaborated AST (`--json-only`) port/driver/load analysis (typedef/enum/struct, instances, timing, guards, system tasks), TB generation (packed/unpacked arrays, native integral, real and real-typedef ports, string parameters), assertion-failure detection, `.vlt` waiver generation/regeneration, CLI subprocess and streaming JSON REPL |
-| **Total** | **9** | **70** | |
+| `test_core.py` | 7 | 57 | Unit tests for project lifecycle, waivers, filelist, diagnostics parser, VCD waveform queries and parser edge cases, simulation execution integrity, AST pin/case/dtype tracing, CLI JSON error handling, coverage.dat fields, GTKWave savefile |
+| `test_full_e2e.py` | 2 | 17 | E2E workflows: real Verilator 5.x FIFO simulation, VCD queries, coverage merge/annotate, `--stats`, elaborated AST (`--json-only`) port/driver/load analysis (typedef/enum/struct, instances, timing, guards, system tasks), TB generation (packed/unpacked arrays, native integral, real/real-typedef/string ports, string parameters), assertion-failure detection, `.vlt` waiver generation/regeneration, CLI subprocess and streaming JSON REPL |
+| **Total** | **9** | **74** | |
 
 ## Unit Tests (`test_core.py`)
 
@@ -22,7 +22,7 @@ All unit tests use synthetic in-memory data (`SAMPLE_VCD`, `SAMPLE_COV_DAT`) or 
 ### TestDiagnosticsParser (1 test)
 - Parse `%Warning-<CODE>` and `%Error` lines into structured `{severity, code, file, line, column, message}` objects
 
-### TestWaveformEngine (36 tests)
+### TestWaveformEngine (38 tests)
 - Extract VCD scope hierarchy, timescale, and wildcard-filtered signal metadata (`wave hier`)
 - Query time-windowed signal slices with state reconstruction and hex/bin/dec radix formatting (`wave slice`)
 - Search timestamps satisfying multi-signal boolean conditions (`wave find`)
@@ -30,6 +30,7 @@ All unit tests use synthetic in-memory data (`SAMPLE_VCD`, `SAMPLE_COV_DAT`) or 
 - Clean UVM runs with zero-count report summaries are not flagged as failures; recorded failed builds block `sim run`
 - Nonzero UVM report-catcher statistics (demoted/caught reports) are not failures; genuine severity records are still detected
 - UVM severity matches at record headers only — UVM_INFO messages mentioning UVM_ERROR/UVM_FATAL do not fail passing runs
+- System-task names (`$error`/`$fatal`) inside informational text are not failures, while Verilator `%Error` diagnostics still are
 - Parse compact VCD bodies: multiple records per line (`x! 1"`), multiple timestamps per line (`#0 0! #10 1!`), values inside one-line `$dumpvars ... $end`, inline `$comment ... $end` blocks, wrapped vector records with single- or multi-character id codes, and records following a multiline comment terminator
 - Records after `$enddefinitions` and after plain `$end` directives on the same line are tokenized, not dropped; header declarations (`$var`, `$scope`, `$timescale`) may wrap physical lines, and several header commands may share a line
 - A leading `$comment` chunk (after a wrapped id or a header `$end`) never parses its body as records or timestamps; a `$enddefinitions` without `$end` does not absorb the body and keeps same-line records
@@ -50,12 +51,13 @@ All unit tests use synthetic in-memory data (`SAMPLE_VCD`, `SAMPLE_COV_DAT`) or 
 - Pre-run artifact cleanup failures abort the run instead of publishing the previous run's files as current results
 - When the latest run produced no artifact, automatic resolution/export refuses configured-path fallback to older files (explicit overrides still work)
 
-### TestAstTracing (6 tests)
+### TestAstTracing (7 tests)
 - Bidirectional (`RW`) cell pin references count as both drivers and loads; `RD`/`WR` stay exclusive (synthetic AST, no backend)
 - One-hot `case (1'b1)` item conditions (`state[0]`, `state[1]`) count as `case_item` loads of the selector bus
 - Packed struct dtypes resolve member widths when member dtypes are available
 - Unpacked composite ports are rejected by scaffolding instead of emitting a one-bit scalar
 - Packed arrays of structs propagate unknown element widths instead of crashing, and array dtypes without a resolvable element are unsupported rather than one bit
+- String ports are declared as `string` variables and non-simple port names are emitted as escaped SystemVerilog identifiers
 
 ### TestCliJsonOutput (1 test)
 - Auto-save persistence failures emit a structured `--json` error with nonzero exit and no preceding success payload (JSON output is buffered until save succeeds)
@@ -73,7 +75,7 @@ All unit tests use synthetic in-memory data (`SAMPLE_VCD`, `SAMPLE_COV_DAT`) or 
 
 E2E tests invoke the real `verilator` and `verilator_coverage` binaries.
 
-### TestRealVerilatorPipeline (11 tests)
+### TestRealVerilatorPipeline (12 tests)
 - **`test_full_soc_fifo_verification_flow`**: Full SoC FIFO verification: lint, build, run, VCD hierarchy/slice/find/check-x queries, coverage merge/annotate, `--stats`, and `cov summary`
 - **`test_ast_analysis_tbgen_and_waiver_generation`**: Runs `verilator --json-only` with `-GWIDTH=16`, verifies elaborated port widths (`[15:0]`), traces signal fan-in drivers and fan-out loads (`ast trace`), auto-generates a SystemVerilog testbench scaffold (`ast tbgen`), and validates automatic `.vlt` waiver creation via `verilator --waiver-output`
 - **`test_ast_typedef_enum_struct_ports`**: Typedef'd ports resolve through `REFDTYPE` (vector and unpacked-array typedefs), enums report their base width as unsupported for scaffolding, and struct ports with undumped member dtypes report unknown width instead of one bit
@@ -85,6 +87,7 @@ E2E tests invoke the real `verilator` and `verilator_coverage` binaries.
 - **`test_waiver_failure_and_undo_restore`**: A failed waiver generation leaves the session untouched, undo restores a hand-written file the session never mirrored, and undo removes a waiver file that generation created
 - **`test_ast_tbgen_unpacked_array_ports`**: Resolves unpacked array port dtypes (`logic [7:0] lanes [0:3]`), multidimensional packed ports (`logic [1:0][7:0]`), all native integral port widths (`byte`/`shortint`/`int`/`longint`/`time`), and real-valued ports including real arrays; lints the generated testbench against the DUT
 - **`test_ast_real_typedef_ports`**: Typedef'd real ports (`typedef real voltage_t`) resolve to the base `real` keyword (never a one-bit `logic` connection), including real-array typedefs, and the scaffold lints clean
+- **`test_ast_string_ports`**: String ports are declared as `string` variables with an empty-string initializer and the generated scaffold lints clean against the DUT
 
 ### TestCliSubprocess (5 tests)
 - Verifies `cli-anything-verilator --json` subprocess execution for `sim version` and `project new`
@@ -102,6 +105,6 @@ python3 -m pytest cli_anything/verilator/tests/ -v
 
 ## Test Results
 
-Latest run: **70 passed** (54 unit + 16 e2e) — Python 3.13.12, pytest 9.0.3, Verilator 5.032.
+Latest run: **74 passed** (57 unit + 17 e2e) — Python 3.13.12, pytest 9.0.3, Verilator 5.032.
 
 Reproduce the full per-test listing with the command above.

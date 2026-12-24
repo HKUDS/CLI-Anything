@@ -36,8 +36,11 @@ _UVM_CATCHER_RE = re.compile(
 # UVM severity is matched at the record header (line start), never inside arbitrary
 # report message text (e.g. UVM_INFO mentioning UVM_ERROR). Zero-count summary rows
 # are exempted by _UVM_SUMMARY_ZERO_RE before this pattern is applied.
+# System-task names ($error/$fatal) are deliberately NOT matched: Verilator reports
+# them as `%Error` diagnostics (and aborts), so matching the bare task name would
+# only turn informational text such as "stop action set to $fatal" into a failure.
 _SIM_FAIL_RE = re.compile(
-    r"(?:^\s*UVM_(?:ERROR|FATAL)\b|%Error|\$error|\$fatal|ASSERTION FAILED|(?<!UVM_)\bERROR:)",
+    r"(?:^\s*UVM_(?:ERROR|FATAL)\b|%Error|ASSERTION FAILED|(?<!UVM_)\bERROR:)",
     re.IGNORECASE,
 )
 _TIME_RE = re.compile(r"(?:\[\s*(\d+)\s*\]|@\s*(\d+)\s*(?:ns|ps|fs|us)?|time[=:\s]+(\d+))", re.IGNORECASE)

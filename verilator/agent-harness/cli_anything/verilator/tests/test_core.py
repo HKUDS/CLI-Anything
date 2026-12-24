@@ -535,6 +535,44 @@ class TestWaveformEngine:
         assert state["waivers"] == []
         assert proj_mod.get_project_info(sess)["top_module"] == "top"
 
+    def test_info_message_mentioning_task_names_not_failure(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb_tasks"
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            "echo 'UVM_INFO @ 0: reporter [CFG] Setting the stop action to $fatal'\n"
+            "echo 'UVM_INFO @ 0: reporter [CFG] Action for $error is UVM_NO_ACTION'\n"
+            "echo '--- UVM Report Summary ---'\n"
+            "echo 'UVM_ERROR :    0'\n"
+            "echo 'UVM_FATAL :    0'\n"
+        )
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="uvm_tasks", top_module="tb_tasks", work_dir=str(fake_bin_dir))
+        res = sim_mod.run_simulation(sess, cwd=str(tmp_path))
+        # System-task names inside informational text are not diagnostics
+        assert res["passed"] is True
+        assert res["failure_count"] == 0
+
+    def test_verilator_error_diagnostic_still_fails(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb_err"
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            "echo '[0] %Error: tb_err.sv:4: Assertion failed in tb_err: boom error'\n"
+            "exit 1\n"
+        )
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="verilator_err", top_module="tb_err", work_dir=str(fake_bin_dir))
+        res = sim_mod.run_simulation(sess, cwd=str(tmp_path))
+        assert res["passed"] is False
+        assert res["failure_count"] >= 1
+
     def test_uvm_info_mentioning_error_not_failure(self, tmp_path: Path):
         fake_bin_dir = tmp_path / "obj_dir"
         fake_bin_dir.mkdir(parents=True)
@@ -1515,6 +1553,70 @@ class TestAstTracing:
         assert ports["packed_lanes"]["unsupported"] is True
         assert ports["unpacked_lanes"]["width"] is None
         assert ports["unpacked_lanes"]["unsupported"] is True
+
+    def test_escaped_identifiers_and_string_ports(self, tmp_path: Path, monkeypatch):
+        tree = {
+            "miscsp": [
+                {
+                    "type": "TYPETABLE",
+                    "typesp": [
+                        {"type": "BASICDTYPE", "addr": "(L)", "keyword": "logic", "range": "", "signed": False},
+                        {"type": "BASICDTYPE", "addr": "(S)", "keyword": "string", "range": "", "signed": False},
+                    ],
+                }
+            ],
+            "modulesp": [
+                {
+                    "type": "MODULE",
+                    "name": "edut",
+                    "origName": "edut",
+                    "stmtsp": [
+                        {
+                            "type": "VAR",
+                            "origName": "data.in",
+                            "name": "data.in",
+                            "direction": "INPUT",
+                            "varType": "PORT",
+                            "dtypep": "(L)",
+                            "loc": "",
+                        },
+                        {
+                            "type": "VAR",
+                            "origName": "request",
+                            "name": "request",
+                            "direction": "INPUT",
+                            "varType": "PORT",
+                            "dtypep": "(S)",
+                            "loc": "",
+                        },
+                        {
+                            "type": "VAR",
+                            "origName": "response",
+                            "name": "response",
+                            "direction": "OUTPUT",
+                            "varType": "PORT",
+                            "dtypep": "(S)",
+                            "loc": "",
+                        },
+                    ],
+                }
+            ],
+        }
+        monkeypatch.setattr(
+            ast_mod, "generate_ast_json",
+            lambda session: (tree, {"files": {}}, tmp_path / "Vedut.tree.json"),
+        )
+        sess = Session()
+        proj_mod.create_project(sess, name="edut", top_module="edut")
+
+        tb = ast_mod.generate_testbench_scaffold(sess)
+        # Non-simple identifiers must be escaped (with the terminating space)
+        assert "logic \\data.in  = '0;" in tb["sv_code"]
+        assert ".\\data.in  (\\data.in )" in tb["sv_code"]
+        # String ports get string variables, not one-bit logic
+        assert 'string request = "";' in tb["sv_code"]
+        assert "string response;" in tb["sv_code"]
+        assert "logic request" not in tb["sv_code"]
 
     def test_unpacked_composite_port_rejected(self, tmp_path: Path, monkeypatch):
         tree = {
