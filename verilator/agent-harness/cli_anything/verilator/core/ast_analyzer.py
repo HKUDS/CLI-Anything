@@ -110,7 +110,13 @@ def _build_type_map(tree: dict[str, Any]) -> dict[str, dict[str, Any]]:
             inner = _resolve(t.get("refDTypep") or t.get("dtypep"), depth + 1)
             if inner is None:
                 return _unsupported_dtype(t)
-            return {**inner, "name": t.get("name") or inner.get("name", "logic")}
+            return {
+                **inner,
+                "name": t.get("name") or inner.get("name", "logic"),
+                # Keep the resolved keyword so declarations can use a legal base
+                # type even when the typedef itself is out of scope (e.g. `real`).
+                "base_dtype": inner.get("base_dtype") or inner.get("name", "logic"),
+            }
         if t.get("type") == "ENUMDTYPE":
             # Enum values are packed vectors of the base type, but a scaffold cannot
             # legally connect a plain vector to an enum port without a cast.
@@ -330,6 +336,7 @@ def list_module_ports(session: Session, module_name: str | None = None) -> dict[
                 "name": var_name,
                 "direction": direction,
                 "dtype": tinfo["name"],
+                "base_dtype": tinfo.get("base_dtype") or tinfo["name"],
                 "range": tinfo["range"],
                 "unpacked": tinfo.get("unpacked", ""),
                 "width": tinfo.get("width"),
@@ -798,15 +805,17 @@ def generate_testbench_scaffold(
                 f"Port '{pname}' uses dtype '{p.get('dtype')}' which cannot be scaffolded as a "
                 "packed vector. Declare it with a typedef or connect it manually."
             )
-        if p.get("dtype") in ("real", "realtime", "shortreal"):
-            # Real-valued ports keep their dtype; a logic declaration cannot
-            # represent fractional stimulus or observations.
+        real_dtype = p.get("base_dtype") or p.get("dtype")
+        if real_dtype in ("real", "realtime", "shortreal"):
+            # Real-valued ports keep their base dtype (a typedef name may be out of
+            # scope in the scaffold); a logic declaration cannot represent
+            # fractional stimulus or observations.
             urng = f" {p['unpacked']}" if p.get("unpacked") else ""
             if p["direction"] == "INPUT":
                 init_v = "'{default: 0.0}" if p.get("unpacked") else "0.0"
-                lines.append(f"    {p['dtype']} {pname}{urng} = {init_v};")
+                lines.append(f"    {real_dtype} {pname}{urng} = {init_v};")
             else:
-                lines.append(f"    {p['dtype']} {pname}{urng};")
+                lines.append(f"    {real_dtype} {pname}{urng};")
             continue
         rng = p["range"]
         if not rng and p.get("width", 1) > 1:

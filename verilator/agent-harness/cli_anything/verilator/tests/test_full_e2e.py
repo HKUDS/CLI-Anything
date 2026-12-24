@@ -416,6 +416,44 @@ class TestRealVerilatorPipeline:
         lint = sim_mod.run_lint(sess)
         assert lint["passed"] is True
 
+    def test_ast_real_typedef_ports(self, tmp_path: Path):
+        rtl = tmp_path / "real_td.sv"
+        rtl.write_text(
+            "typedef real voltage_t;\n"
+            "typedef real samples_t [0:3];\n"
+            "module rtdut (\n"
+            "    input voltage_t vin,\n"
+            "    output voltage_t vout,\n"
+            "    input samples_t samples,\n"
+            "    output logic [7:0] q\n"
+            ");\n"
+            "    assign vout = vin;\n"
+            "    assign q = 8'd0;\n"
+            "endmodule\n"
+        )
+        sess = Session()
+        proj_mod.create_project(sess, name="rtdut", top_module="rtdut", work_dir=str(tmp_path / "obj_rt"))
+        proj_mod.add_sources(sess, [str(rtl)])
+
+        ports = {p["name"]: p for p in ast_mod.list_module_ports(sess)["ports"]}
+        assert ports["vin"]["dtype"] == "voltage_t"
+        assert ports["vin"]["base_dtype"] == "real"
+
+        tb = ast_mod.generate_testbench_scaffold(sess)
+        # A typedef'd real port must be declared with the base `real` keyword,
+        # never collapsed to a one-bit logic connection
+        assert "real vin = 0.0;" in tb["sv_code"]
+        assert "real vout;" in tb["sv_code"]
+        assert "real samples [0:3] = '{default: 0.0};" in tb["sv_code"]
+        assert "logic vin" not in tb["sv_code"]
+
+        tb_file = tmp_path / "tb_rtdut.sv"
+        tb_file.write_text(tb["sv_code"])
+        proj_mod.add_sources(sess, [str(tb_file)])
+        proj_mod.set_top_module(sess, "tb_rtdut")
+        lint = sim_mod.run_lint(sess)
+        assert lint["passed"] is True
+
     def test_ast_string_parameter_with_inner_quote(self, tmp_path: Path):
         rtl = tmp_path / "quoted.sv"
         rtl.write_text(
