@@ -3318,6 +3318,77 @@ class TestTraceProvenance:
         assert r3["trace_file"] == str(run_dir / "debug" / "renamed.vcd")
 
 
+class TestCoverageProvenance:
+    def test_plusarg_switch_off_default_keeps_first_dataset(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        src_cov = tmp_path / "src.dat"
+        src_cov.write_text(
+            "# SystemC::Coverage-3\n"
+            "C '\x01f\x02dut.sv\x01l\x021\x01type\x02line\x01page\x02v_line/dut\x01h\x02top.dut' 5\n"
+        )
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            "out=\"\"\n"
+            "for a in \"$@\"; do\n"
+            "  case \"$a\" in\n"
+            "    +COVFILE=*) out=\"${a#+COVFILE=}\" ;;\n"
+            "  esac\n"
+            "done\n"
+            "if [ -n \"$out\" ] && [ \"$out\" != \"none\" ]; then\n"
+            f"  cp '{src_cov}' \"$out\"\n"
+            "fi\n"
+            "echo 'RUN_OK'\n"
+        )
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="covplusarg", top_module="tb", work_dir=str(fake_bin_dir))
+        # Enable coverage before recording the build: enabling it is a compile-input change
+        proj_mod.configure_coverage(sess, enabled=True, mode="all", dat_file="coverage.dat")
+        _record_build(sess, fake_bin)
+        run_dir = tmp_path / "runs"
+        r1 = sim_mod.run_simulation(sess, cwd=str(run_dir), plusargs=["+COVFILE=coverage.dat"])
+        assert r1["passed"] is True
+        assert r1["coverage_file"] == str(run_dir / "coverage.dat")
+
+        # The plusarg moves the dataset off the default name: the first dataset is an archive
+        proj_mod.configure_coverage(sess, enabled=True, mode="all", dat_file="seed2.dat")
+        r2 = sim_mod.run_simulation(sess, cwd=str(run_dir), plusargs=["+COVFILE=seed2.dat"])
+        assert r2["passed"] is True
+        assert r2["coverage_file"] == str(run_dir / "seed2.dat")
+        assert (run_dir / "coverage.dat").is_file(), "default-dataset cleanup must respect invocation provenance"
+
+        # A run that writes no dataset must neither delete nor publish the earlier one
+        proj_mod.configure_coverage(sess, enabled=True, mode="all", dat_file="seed3.dat")
+        r3 = sim_mod.run_simulation(sess, cwd=str(run_dir), plusargs=["+COVFILE=none"])
+        assert r3["passed"] is True
+        assert r3["coverage_file"] is None
+        assert (run_dir / "coverage.dat").is_file()
+        assert (run_dir / "seed2.dat").is_file()
+
+
+class TestRunOutputCapture:
+    def test_non_utf8_simulator_output_still_yields_a_result(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        # A testbench printing arbitrary character data (e.g. UART bytes) emits
+        # non-UTF-8 output, which must not abort result collection
+        fake_bin.write_text("#!/bin/sh\nprintf 'UART: \\377\\n'\necho 'RUN_OK'\n")
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="rawbytes", top_module="tb", work_dir=str(fake_bin_dir))
+        _record_build(sess, fake_bin)
+        res = sim_mod.run_simulation(sess, cwd=str(tmp_path / "runs"))
+        assert res["passed"] is True
+        assert res["returncode"] == 0
+        assert any("RUN_OK" in line for line in res["stdout_lines"])
+        assert sess.state["last_sim"]["passed"] is True
+
+
 class TestAstEnumTypeScope:
     def test_only_package_qualified_enum_types_are_offered_as_casts(self):
         tree = {

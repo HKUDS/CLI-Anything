@@ -66,7 +66,7 @@ def find_verilator_coverage() -> str:
 
 def get_verilator_version() -> dict[str, str]:
     exe = find_verilator()
-    proc = subprocess.run([exe, "--version"], capture_output=True, text=True, check=True)
+    proc = _run_capture([exe, "--version"], check=True)
     raw = proc.stdout.strip()
     parts = raw.split()
     return {
@@ -102,6 +102,25 @@ def _artifact_mtime_ns(path: Path | None) -> int | None:
         return path.stat().st_mtime_ns
     except OSError:
         return None
+
+
+def _run_capture(
+    cmd: list[str],
+    *,
+    cwd: str | None = None,
+    timeout: int | None = None,
+    check: bool = False,
+) -> subprocess.CompletedProcess[str]:
+    """Run a command, capturing bytes and decoding them tolerantly.
+
+    Simulator and tool output may contain arbitrary bytes (e.g. `$write("%c", 8'hff)`
+    for UART data); strict text decoding would raise UnicodeDecodeError before the
+    return code or artifacts are analysed, losing the result of a successful run.
+    """
+    proc = subprocess.run(cmd, cwd=cwd, capture_output=True, timeout=timeout, check=check)
+    stdout = (proc.stdout or b"").decode("utf-8", errors="replace")
+    stderr = (proc.stderr or b"").decode("utf-8", errors="replace")
+    return subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
 
 
 def _build_common_args(state: dict[str, Any]) -> list[str]:
@@ -166,7 +185,7 @@ def generate_lint_waiver(
 
     prior_content = out_p.read_text(encoding="utf-8") if out_p.is_file() else None
 
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    proc = _run_capture(cmd)
     if proc.returncode != 0 or not tmp_p.is_file():
         if tmp_p.is_file():
             tmp_p.unlink()
@@ -279,7 +298,7 @@ def collect_design_stats(session: Session) -> dict[str, Any]:
     if stats_file.is_file():
         stats_file.unlink()
 
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    proc = _run_capture(cmd)
     if proc.returncode != 0:
         raise RuntimeError(
             f"Verilator stats collection failed (exit {proc.returncode}): {proc.stderr.strip()}"
@@ -370,7 +389,7 @@ def run_lint(
         cmd.extend(extra_flags)
     cmd.extend(_build_common_args(state))
 
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    proc = _run_capture(cmd)
     combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
     diags = parse_verilator_diagnostics(combined)
     errors = [d for d in diags if d["severity"] == "error"]
@@ -453,7 +472,7 @@ def build_simulation(
     cmd.extend(_build_common_args(state))
 
     t0 = time.monotonic()
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    proc = _run_capture(cmd)
     elapsed = round(time.monotonic() - t0, 3)
 
     combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
@@ -584,6 +603,15 @@ def run_simulation(
     prev_invocation = last_sim_state.get("trace_emitted_invocation")
     same_invocation = prev_invocation is not None and prev_invocation == invocation_sig
 
+    # Coverage emission provenance mirrors the trace side: a testbench may select its
+    # coverage filename through a plusarg, so the default dataset name is only purged
+    # when this build and invocation are known to recreate it — otherwise a previous
+    # run's dataset (needed by `cov merge`) would be deleted without being rewritten.
+    cov_prev_build = last_sim_state.get("cov_emitted_build")
+    cov_prev_invocation = last_sim_state.get("cov_emitted_invocation")
+    cov_same_build = bool(build_sig) and cov_prev_build == build_sig
+    cov_same_invocation = cov_prev_invocation is not None and cov_prev_invocation == invocation_sig
+
     def _preserved_provenance() -> dict[str, Any]:
         """Carry emission provenance forward when this run produced no usable output."""
         if not (trace_enabled and same_build):
@@ -596,6 +624,17 @@ def run_simulation(
             "trace_emitted_rel",
             "trace_emitted_invocation",
         ):
+            val = last_sim_state.get(key)
+            if val is not None:
+                carried[key] = val
+        return carried
+
+    def _preserved_cov_provenance() -> dict[str, Any]:
+        """Carry coverage emission provenance forward when this run produced no dataset."""
+        if not (cov_enabled and cov_same_build):
+            return {}
+        carried: dict[str, Any] = {"cov_emitted_build": build_sig}
+        for key in ("cov_emitted_path", "cov_emitted_invocation"):
             val = last_sim_state.get(key)
             if val is not None:
                 carried[key] = val
@@ -670,7 +709,10 @@ def run_simulation(
         trace_target.parent.mkdir(parents=True, exist_ok=True)
     if cov_enabled:
         stale_targets.add(cov_target)
-        stale_targets.add(default_cov)
+        # The default dataset name is purged only when this build and invocation are
+        # known to recreate it; otherwise freshness validation protects the file.
+        if cov_same_build and cov_same_invocation:
+            stale_targets.add(default_cov)
 
     # Trace artifacts may be emitted below the run directory (e.g. `waves/out.vcd`),
     # so freshness scans cover the run root plus the configured/default target dirs.
@@ -735,15 +777,18 @@ def run_simulation(
     # recorded (mtime, size) signature.
     pre_run_traces: dict[Path, tuple[int, int]] = _scan_traces() if trace_enabled else {}
 
+    pre_run_cov: dict[Path, tuple[int, int]] = {}
+    if cov_enabled:
+        for cov_cand in (cov_target, default_cov):
+            try:
+                cov_st = cov_cand.stat()
+            except OSError:
+                continue
+            pre_run_cov[cov_cand] = (cov_st.st_mtime_ns, cov_st.st_size)
+
     t0 = time.monotonic()
     try:
-        proc = subprocess.run(
-            cmd,
-            cwd=str(run_dir),
-            capture_output=True,
-            text=True,
-            timeout=timeout_sec,
-        )
+        proc = _run_capture(cmd, cwd=str(run_dir), timeout=timeout_sec)
     except subprocess.TimeoutExpired as exc:
         elapsed = round(time.monotonic() - t0, 3)
         for partial_cand in stale_targets:
@@ -763,6 +808,7 @@ def run_simulation(
             # A timeout must not erase where the compiled $dumpfile writes: the next
             # successful run still has to reconcile a retargeted --file.
             **_preserved_provenance(),
+            **_preserved_cov_provenance(),
         }
         raise RuntimeError(
             f"Simulation timed out after {timeout_sec}s: {' '.join(cmd)}"
@@ -785,9 +831,42 @@ def run_simulation(
                 "text": line.strip(),
             })
 
+    # The compiled coverage output may still use the default name after a
+    # `coverage-config --dat-file` retarget; relocate it only when this run proves it
+    # wrote the file (purged candidates are absent from the snapshot, unpurged ones
+    # must show a changed signature), so a previous run's dataset is never published.
+    cov_relocated_from: Path | None = None
     if cov_enabled and not cov_target.is_file() and default_cov.is_file():
-        cov_target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(default_cov), str(cov_target))
+        try:
+            cov_post = default_cov.stat()
+            cov_sig: tuple[int, int] | None = (cov_post.st_mtime_ns, cov_post.st_size)
+        except OSError:
+            cov_sig = None
+        prev_cov_sig = pre_run_cov.get(default_cov)
+        if cov_sig is not None and (prev_cov_sig is None or cov_sig != prev_cov_sig):
+            cov_target.parent.mkdir(parents=True, exist_ok=True)
+            cov_relocated_from = default_cov
+            shutil.move(str(default_cov), str(cov_target))
+
+    cov_emitted_path: Path | None = None
+    cov_emitted_build: str | None = None
+    cov_emitted_invocation: str | None = None
+    if cov_enabled:
+        if cov_relocated_from is not None:
+            cov_emitted_path = cov_relocated_from
+        elif cov_target.is_file():
+            cov_emitted_path = cov_target
+        if cov_emitted_path is not None:
+            cov_emitted_build = build_sig
+            cov_emitted_invocation = invocation_sig
+        elif cov_same_build:
+            # This run produced no dataset: keep what the same compiled binary taught us
+            # so a later run can still reconcile its coverage output name.
+            prev_cov_path = last_sim_state.get("cov_emitted_path")
+            if prev_cov_path:
+                cov_emitted_path = Path(prev_cov_path)
+                cov_emitted_build = build_sig
+                cov_emitted_invocation = last_sim_state.get("cov_emitted_invocation")
 
     # The testbench's literal $dumpfile may still use a previous name after a
     # trace-config rename; relocate the single freshly emitted trace artifact
@@ -913,5 +992,8 @@ def run_simulation(
         "trace_emitted_rel": emitted_rel,
         "trace_emitted_build": emitted_build,
         "trace_emitted_invocation": emitted_invocation,
+        "cov_emitted_path": str(cov_emitted_path) if cov_emitted_path is not None else None,
+        "cov_emitted_build": cov_emitted_build,
+        "cov_emitted_invocation": cov_emitted_invocation,
     }
     return result

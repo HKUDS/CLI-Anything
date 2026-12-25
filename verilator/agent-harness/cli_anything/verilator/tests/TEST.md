@@ -4,9 +4,9 @@
 
 | File | Test Classes | Test Count | Focus |
 |------|-------------|------------|-------|
-| `test_core.py` | 12 | 96 | Unit tests for project lifecycle, waivers, filelist, diagnostics parser, VCD waveform queries and parser edge cases, simulation execution integrity (including trace emission provenance, build-identity and invocation gating, declared relativity, cross-cwd scanning/relocation, and timeout preservation), AST pin/case/dtype/declaration-identity tracing, clock/reset inference filtering, enum parameter casts with scope-safe type references and chandle/event ports, scaffold string-literal escaping, CLI JSON error handling, coverage.dat fields, GTKWave savefile |
+| `test_core.py` | 14 | 98 | Unit tests for project lifecycle, waivers, filelist, diagnostics parser, VCD waveform queries and parser edge cases, simulation execution integrity (including trace and coverage emission provenance, build-identity and invocation gating, declared relativity, cross-cwd scanning/relocation, timeout preservation, and non-UTF-8 output capture), AST pin/case/dtype/declaration-identity tracing, clock/reset inference filtering, enum parameter casts with scope-safe type references and chandle/event ports, scaffold string-literal escaping, CLI JSON error handling, coverage.dat fields, GTKWave savefile |
 | `test_full_e2e.py` | 4 | 23 | E2E workflows: real Verilator 5.x FIFO simulation, VCD queries, coverage merge/annotate, `--stats`, elaborated AST (`--json-only`) port/driver/load analysis (typedef/enum/struct, instances, timing, guards, system tasks), TB generation (packed/unpacked arrays, native integral, real/real-typedef/string ports, string parameters, escaped identifiers and dumpfile literals, collision-free instance naming, package enum parameter casts), assertion-failure detection, `.vlt` waiver generation/regeneration (all directive types preserved, activation honoured), CLI subprocess and pure-JSON REPL |
-| **Total** | **16** | **119** | |
+| **Total** | **18** | **121** | |
 
 ## Unit Tests (`test_core.py`)
 
@@ -95,6 +95,12 @@ All unit tests use synthetic in-memory data (`SAMPLE_VCD`, `SAMPLE_COV_DAT`) or 
 ### TestAstClockInference (1 test)
 - Non-integral input ports (`real`, `string`, …), unsupported dtypes, unknown widths, and unpacked arrays are excluded from clock/reset inference, so no bitwise clock stimulus is generated for them
 
+### TestCoverageProvenance (1 test)
+- A plusarg that moves the coverage dataset off the default name leaves the earlier default-named dataset intact, and a run that writes no dataset neither deletes nor publishes the previous one
+
+### TestRunOutputCapture (1 test)
+- Non-UTF-8 simulator output (e.g. `$write("%c", 8'hff)` UART bytes) still yields a run result instead of aborting result collection
+
 ### TestAstEnumTypeScope (2 tests)
 - Only package-qualified enum type references are offered for casts; a typedef declared inside the DUT module yields no reference (synthetic typetable, no backend)
 - A parameter whose enum type is not visible in the scaffold is rejected with a clear error instead of emitting an out-of-scope cast
@@ -160,6 +166,6 @@ python3 -m pytest cli_anything/verilator/tests/ -v
 
 ## Test Results
 
-Latest run: **119 passed** (96 unit + 23 e2e) — Python 3.13.12, pytest 9.0.3, Verilator 5.032.
+Latest run: **121 passed** (98 unit + 23 e2e) — Python 3.13.12, pytest 9.0.3, Verilator 5.032.
 
 Reproduce the full per-test listing with the command above.
