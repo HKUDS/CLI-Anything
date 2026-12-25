@@ -628,7 +628,12 @@ def run_simulation(
     stale_targets: set[Path] = set()
     if trace_enabled:
         stale_targets.add(trace_target)
-        stale_targets.add(default_trace)
+        # The format-default name is purged only when the runtime invocation matches the
+        # recorded one: a plusarg-selected $dumpfile may have moved off the default path,
+        # and this execution would not recreate the earlier waveform. When the invocation
+        # differs, the pre-run freshness snapshot protects the file instead.
+        if same_invocation:
+            stale_targets.add(default_trace)
         # A rebased path is only *assumed* to be written by this execution, so it is
         # never purged — cleanup must not delete a waveform the run will not recreate.
         # Its parent must exist before the simulator opens its $dumpfile, though.

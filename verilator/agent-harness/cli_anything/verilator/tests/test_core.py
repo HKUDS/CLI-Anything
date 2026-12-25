@@ -3165,6 +3165,51 @@ class TestTraceProvenance:
         assert r2["trace_file"] == str(run_dir / "seed2.vcd")
         assert (run_dir / "seed1.vcd").is_file(), "a changed invocation must not purge the prior archive"
 
+    def test_plusarg_switch_off_default_keeps_first_waveform(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        vcd_body = (
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        src_vcd = tmp_path / "src.vcd"
+        src_vcd.write_text(vcd_body)
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            "out=\"\"\n"
+            "for a in \"$@\"; do\n"
+            "  case \"$a\" in\n"
+            "    +DUMPFILE=*) out=\"${a#+DUMPFILE=}\" ;;\n"
+            "  esac\n"
+            "done\n"
+            f"cp '{src_vcd}' \"$out\"\n"
+            "echo 'RUN_OK'\n"
+        )
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="plusargdef", top_module="tb", work_dir=str(fake_bin_dir))
+        sess.state["last_build"] = {
+            "success": True,
+            "binary": str(fake_bin),
+            "binary_mtime_ns": fake_bin.stat().st_mtime_ns,
+            "elapsed_sec": 0.1,
+        }
+        run_dir = tmp_path / "runs"
+        # Run 1 writes the format-default name through a plusarg
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="sim.vcd")
+        r1 = sim_mod.run_simulation(sess, cwd=str(run_dir), plusargs=["+DUMPFILE=sim.vcd"])
+        assert r1["passed"] is True
+        assert r1["trace_file"] == str(run_dir / "sim.vcd")
+
+        # Run 2 moves the dump off the default path; the first waveform is an archive
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="seed2.vcd")
+        r2 = sim_mod.run_simulation(sess, cwd=str(run_dir), plusargs=["+DUMPFILE=seed2.vcd"])
+        assert r2["passed"] is True
+        assert r2["trace_file"] == str(run_dir / "seed2.vcd")
+        assert (run_dir / "sim.vcd").is_file(), "default-path cleanup must respect invocation provenance"
+
     def test_timeout_preserves_emission_provenance(self, tmp_path: Path):
         fake_bin_dir = tmp_path / "obj_dir"
         fake_bin_dir.mkdir(parents=True)
