@@ -595,23 +595,17 @@ def run_simulation(
         build_sig = f"{last_build_state.get('binary')}:{last_build_state.get('binary_mtime_ns')}"
     same_build = bool(build_sig) and last_sim_state.get("trace_emitted_build") == build_sig
 
-    # Runtime invocation provenance: a testbench may pick its $dumpfile through a
-    # plusarg, so the same build and cwd do not guarantee the next execution
-    # recreates the previous path. Historical emission paths are only purged when
-    # the invocation matches, so per-run waveform archives survive.
+    # Runtime invocation identity is recorded with each emission so a later run can tell
+    # which command line produced it. Nothing is deleted on that basis: a testbench may
+    # pick artifact names from runtime data, so matching build, cwd and invocation still
+    # does not prove an earlier path will be recreated.
     invocation_sig = f"seed={seed!r};plusargs={list(plusargs or [])!r}"
-    prev_invocation = last_sim_state.get("trace_emitted_invocation")
-    same_invocation = prev_invocation is not None and prev_invocation == invocation_sig
 
-    # Coverage emission provenance mirrors the trace side: a testbench may select its
-    # coverage filename through a plusarg, so the default dataset name is only purged
-    # when this build and invocation are known to recreate it — otherwise a previous
-    # run's dataset (needed by `cov merge`) would be deleted without being rewritten.
+    # Coverage emission provenance mirrors the trace side; historical datasets are never
+    # purged (a previous run's dataset is an input for `cov merge`).
     cov_prev_build = last_sim_state.get("cov_emitted_build")
-    cov_prev_invocation = last_sim_state.get("cov_emitted_invocation")
     cov_prev_cwd = last_sim_state.get("cov_emitted_cwd")
     cov_same_build = bool(build_sig) and cov_prev_build == build_sig
-    cov_same_invocation = cov_prev_invocation is not None and cov_prev_invocation == invocation_sig
     try:
         # Directory ancestry proves nothing: a child `--cwd` dataset is not recreated by a
         # run in its parent, so historical coverage paths need an exact cwd match.
@@ -652,24 +646,12 @@ def run_simulation(
                 carried[key] = val
         return carried
 
-    def _previous_path_allowed(candidate: Path) -> bool:
-        """Previous-run trace paths may only be *purged* by this build in this run directory.
-
-        Emission provenance decides, not directory ancestry: a sibling, parent, or
-        child `--cwd` keeps its waveform, while the same cwd may still reconcile an
-        absolute dump directory outside it. Build identity must match as well: a
-        rebuilt binary writes a different $dumpfile path and would not recreate the
-        older build's waveform, so deleting it would lose data silently.
-        """
-        return same_cwd and same_build
-
     def _previous_dir_scannable(candidate: Path) -> bool:
         """Freshness *scans* may cover this build's emission directories in any `--cwd`.
 
         Scanning is read-only until a file proves freshly written by this run, so an
-        absolute `$dumpfile` stays reconcilable after a `--cwd` change; purging stays
-        restricted to the current run directory (see `_previous_path_allowed`). An
-        older build's directories are never scanned: its binary is not the one running.
+        absolute `$dumpfile` stays reconcilable after a `--cwd` change. An older
+        build's directories are never scanned: its binary is not the one running.
         """
         return same_build and (same_cwd or candidate.is_absolute())
 
@@ -680,47 +662,26 @@ def run_simulation(
     rebased_emitted: Path | None = None
     if prev_rel:
         try:
-            cand = (run_dir / str(prev_rel)).resolve()
-            if cand.is_relative_to(run_dir):
-                rebased_emitted = cand
+            # `..` components are preserved: the compiled relative path may point outside
+            # the run directory, and rebasing it stays scan-only.
+            rebased_emitted = (run_dir / str(prev_rel)).resolve()
         except OSError:
             rebased_emitted = None
 
     prev_emitted_p: Path | None = None
-    stale_targets: set[Path] = set()
     if trace_enabled:
-        stale_targets.add(trace_target)
-        # The format-default name is purged only when this build *and* the runtime
-        # invocation match the recorded ones: a rebuilt binary may emit a different
-        # $dumpfile path and a plusarg-selected one may have moved off the default path,
-        # so this execution would not recreate the earlier waveform. Otherwise the
-        # pre-run freshness snapshot protects the file instead.
-        # … and the recorded emission must actually *be* the default path: a build that
-        # writes a custom $dumpfile never recreates the default name, so purging it would
-        # delete an older build's or run's waveform that this execution cannot rewrite.
         prev_emitted_raw = last_sim_state.get("trace_emitted_path")
         if prev_emitted_raw:
             try:
                 prev_emitted_p = Path(prev_emitted_raw).expanduser().resolve()
             except OSError:
                 prev_emitted_p = None
-        if (
-            same_build
-            and same_invocation
-            and same_cwd
-            and prev_emitted_p is not None
-            and prev_emitted_p == default_trace
-        ):
-            stale_targets.add(default_trace)
-        # A rebased path is only *assumed* to be written by this execution, so it is
-        # never purged — cleanup must not delete a waveform the run will not recreate.
-        # Its parent must exist before the simulator opens its $dumpfile, though.
+        # Nothing is ever deleted before a run: a testbench may pick artifact names from
+        # runtime data (counters, input files, plusargs), so no combination of build,
+        # cwd, invocation and recorded path proves this execution recreates an earlier
+        # file. Freshness signatures alone decide what this run produced.
         if rebased_emitted is not None:
             rebased_emitted.parent.mkdir(parents=True, exist_ok=True)
-        # Historical emission paths are never purged: a testbench may derive artifact
-        # names from a run counter or runtime input, so matching build/cwd/invocation
-        # does not prove this execution recreates the previous path. Their rewrites are
-        # discovered by the freshness signature instead (mtime, ctime, size, inode).
         # The scaffold's $dumpfile may point below the run directory; that parent
         # must exist before the simulator starts (relocation happens afterwards).
         trace_target.parent.mkdir(parents=True, exist_ok=True)
@@ -728,7 +689,6 @@ def run_simulation(
     prev_cov_emitted_p: Path | None = None
     cov_rebased: Path | None = None
     if cov_enabled:
-        stale_targets.add(cov_target)
         # A nested --dat-file target (e.g. `reports/coverage.dat`) needs its parent
         # before the simulator writes it; post-run relocation only creates it afterwards.
         cov_target.parent.mkdir(parents=True, exist_ok=True)
@@ -738,21 +698,6 @@ def run_simulation(
                 prev_cov_emitted_p = Path(str(prev_cov_raw)).expanduser().resolve()
             except OSError:
                 prev_cov_emitted_p = None
-        # The default dataset name is purged only when this build, invocation and cwd
-        # are known to recreate it *at that path*; otherwise freshness validation
-        # protects it.
-        if (
-            cov_same_build
-            and cov_same_invocation
-            and cov_same_cwd
-            and prev_cov_emitted_p is not None
-            and prev_cov_emitted_p == default_cov
-        ):
-            stale_targets.add(default_cov)
-        # This build's recorded emission path is rewritten by this run even when it is
-        # not the configured target; purge it only for the exact same cwd, so its
-        # rewrite is detected by existence (an mtime/size tie cannot hide it) while a
-        # child or sibling `--cwd` dataset stays untouched.
         if prev_cov_emitted_p is not None and cov_same_build:
             # Historical coverage emissions are never purged (a testbench may derive the
             # dataset name from a run counter or runtime input); their rewrites are
@@ -769,9 +714,8 @@ def run_simulation(
         prev_cov_rel = last_sim_state.get("cov_emitted_rel") if cov_same_build else None
         if prev_cov_rel:
             try:
-                cov_cand = (run_dir / str(prev_cov_rel)).resolve()
-                if cov_cand.is_relative_to(run_dir):
-                    cov_rebased = cov_cand
+                # `..` components are preserved; rebasing stays scan-only.
+                cov_rebased = (run_dir / str(prev_cov_rel)).resolve()
             except OSError:
                 cov_rebased = None
         if cov_rebased is not None:
@@ -810,7 +754,9 @@ def run_simulation(
     # extension: configuration accepts any waveform name, so a retarget without a
     # rebuild must still reconcile an already published `waves/trace.dump`. Arbitrary
     # directory discovery keeps the .vcd/.fst suffix filter.
-    known_trace_paths: set[Path] = {p for p in (prev_emitted_p, rebased_emitted) if p is not None}
+    known_trace_paths: set[Path] = {
+        p for p in (prev_emitted_p, rebased_emitted, trace_target, default_trace) if p is not None
+    }
 
     def _scan_traces() -> dict[Path, tuple[int, ...]]:
         found: dict[Path, tuple[int, ...]] = {}
@@ -843,21 +789,9 @@ def run_simulation(
                 found[real] = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
         return found
 
-    for stale_cand in stale_targets:
-        if stale_cand.is_file():
-            try:
-                stale_cand.unlink()
-            except OSError as exc:
-                # Publishing existence-only artifacts after a failed cleanup would
-                # report a previous run's files as this run's results.
-                raise RuntimeError(
-                    f"Cannot remove previous simulation artifact '{stale_cand}' before the run: {exc}. "
-                    "Fix permissions or choose another --cwd."
-                ) from exc
-
-    # Snapshot after the purge: purged candidates are then detected as fresh by
-    # existence, while unrelated pre-existing traces stay protected by their
-    # recorded (mtime, size) signature.
+    # Nothing is deleted before the run. The snapshot records what already existed, so
+    # only files this run actually wrote (new, or with a changed signature) count as
+    # this run's artifacts.
     pre_run_traces: dict[Path, tuple[int, ...]] = _scan_traces() if trace_enabled else {}
 
     pre_run_cov: dict[Path, tuple[int, ...]] = {}
@@ -874,17 +808,23 @@ def run_simulation(
                 cov_st.st_ino,
             )
 
+    def _is_fresh(path: Path, snapshot: dict[Path, tuple[int, ...]]) -> bool:
+        """True when this run produced `path`: it is new or its signature changed."""
+        try:
+            st = path.stat()
+        except OSError:
+            return False
+        cur = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+        prev = snapshot.get(path)
+        return prev is None or cur != prev
+
     t0 = time.monotonic()
     try:
         proc = _run_capture(cmd, cwd=str(run_dir), timeout=timeout_sec)
     except subprocess.TimeoutExpired as exc:
         elapsed = round(time.monotonic() - t0, 3)
-        for partial_cand in stale_targets:
-            if partial_cand.is_file():
-                try:
-                    partial_cand.unlink()
-                except OSError:
-                    pass
+        # Partial artifacts are left on disk (never deleted); they are simply not
+        # published, and a later run's freshness check will not mistake them for its own.
         session.snapshot(f"sim_run(timeout={timeout_sec}s)")
         state["last_sim"] = {
             "passed": False,
@@ -924,7 +864,7 @@ def run_simulation(
     # wrote the file (purged candidates are absent from the snapshot, unpurged ones
     # must show a changed signature), so a previous run's dataset is never published.
     cov_relocated_from: Path | None = None
-    if cov_enabled and not cov_target.is_file():
+    if cov_enabled and not _is_fresh(cov_target, pre_run_cov):
         fresh_cov: list[Path] = []
         for cov_cand in cov_scan_paths:
             if cov_cand == cov_target or not cov_cand.is_file():
@@ -950,7 +890,7 @@ def run_simulation(
     if cov_enabled:
         if cov_relocated_from is not None:
             cov_emitted_path = cov_relocated_from
-        elif cov_target.is_file():
+        elif _is_fresh(cov_target, pre_run_cov):
             cov_emitted_path = cov_target
         if cov_emitted_path is not None:
             cov_emitted_build = build_sig
@@ -991,7 +931,7 @@ def run_simulation(
                 cov_emitted_rel = None
             elif not declared_cov_absolute:
                 try:
-                    cov_emitted_rel = str(cov_emitted_path.relative_to(run_dir))
+                    cov_emitted_rel = os.path.relpath(cov_emitted_path, run_dir)
                 except ValueError:
                     cov_emitted_rel = None
         elif cov_same_build:
@@ -1009,7 +949,7 @@ def run_simulation(
     # trace-config rename; relocate the single freshly emitted trace artifact
     # (new or modified since the pre-run snapshot) to the configured target.
     relocated_from: Path | None = None
-    if trace_enabled and not trace_target.is_file():
+    if trace_enabled and not _is_fresh(trace_target, pre_run_traces):
         fresh_traces: list[Path] = []
         for f, sig in _scan_traces().items():
             prev = pre_run_traces.get(f)
@@ -1024,7 +964,7 @@ def run_simulation(
     if trace_enabled:
         if relocated_from is not None:
             emitted_path = relocated_from
-        elif trace_target.is_file():
+        elif _is_fresh(trace_target, pre_run_traces):
             emitted_path = trace_target
 
     # Provenance describes where the *compiled* $dumpfile writes, so it is guarded by
@@ -1079,7 +1019,7 @@ def run_simulation(
             emitted_rel = None
         elif not declared_absolute:
             try:
-                emitted_rel = str(emitted_path.relative_to(run_dir))
+                emitted_rel = os.path.relpath(emitted_path, run_dir)
             except ValueError:
                 emitted_rel = None
     elif trace_enabled and same_build:
@@ -1096,8 +1036,8 @@ def run_simulation(
             emitted_rel = last_sim_state.get("trace_emitted_rel")
             emitted_invocation = last_sim_state.get("trace_emitted_invocation")
 
-    fresh_trace = trace_target if (trace_enabled and trace_target.is_file()) else None
-    fresh_cov = cov_target if (cov_enabled and cov_target.is_file()) else None
+    fresh_trace = trace_target if (trace_enabled and _is_fresh(trace_target, pre_run_traces)) else None
+    fresh_cov = cov_target if (cov_enabled and _is_fresh(cov_target, pre_run_cov)) else None
 
     passed = proc.returncode == 0 and len(failure_lines) == 0
     result = {

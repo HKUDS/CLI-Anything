@@ -791,13 +791,13 @@ class TestWaveformEngine:
         assert (run_dir / "renamed.vcd").is_file()
         assert not (run_dir / "sim.vcd").exists()
 
-        # Same build, same invocation: a pre-existing default trace is purged (existence
-        # proves freshness) and never published when the run writes nothing
+        # Same build, same invocation: a pre-existing default trace is never deleted and
+        # never published when the run writes nothing
         (run_dir / "emit").unlink()
         (run_dir / "sim.vcd").write_text(vcd_body)
         res2 = sim_mod.run_simulation(sess, cwd=str(run_dir))
         assert res2["trace_file"] is None
-        assert not (run_dir / "sim.vcd").exists()
+        assert (run_dir / "sim.vcd").is_file(), "a pre-existing waveform must not be deleted"
 
         # A rebuilt binary may emit a different $dumpfile path: the older build's default
         # waveform must survive untouched and must not be published as this run's output
@@ -848,32 +848,103 @@ class TestWaveformEngine:
         assert r2["trace_file"] == str(run_dir / "rebuilt.vcd")
         assert (run_dir / "sim.vcd").is_file(), "a previous build's waveform must survive a rebuild"
 
-    def test_run_rejects_uncleanable_stale_artifacts(self, tmp_path: Path, monkeypatch):
+    def test_default_artifacts_survive_runtime_filename_change(self, tmp_path: Path):
         fake_bin_dir = tmp_path / "obj_dir"
         fake_bin_dir.mkdir(parents=True)
         fake_bin = fake_bin_dir / "Vtb"
-        fake_bin.write_text("#!/bin/sh\necho 'RUN_OK'\n")
+        src_vcd = tmp_path / "src.vcd"
+        src_vcd.write_text(
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        src_cov = tmp_path / "src.dat"
+        src_cov.write_text(
+            "# SystemC::Coverage-3\n"
+            "C '\x01f\x02dut.sv\x01l\x021\x01type\x02line\x01page\x02v_line/dut\x01h\x02top.dut' 5\n"
+        )
+        # The testbench selects filenames from runtime data: the default names first,
+        # different ones afterwards, with an unchanged command line
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            "if [ -f \"$PWD/second\" ]; then\n"
+            f"  cp '{src_vcd}' other.vcd\n"
+            f"  cp '{src_cov}' other.dat\n"
+            "else\n"
+            f"  cp '{src_vcd}' sim.vcd\n"
+            f"  cp '{src_cov}' coverage.dat\n"
+            "fi\n"
+            "echo 'RUN_OK'\n"
+        )
         fake_bin.chmod(0o755)
 
         sess = Session()
-        proj_mod.create_project(sess, name="uncleanable", top_module="tb", work_dir=str(fake_bin_dir))
-        run_dir = tmp_path / "runs"
-        run_dir.mkdir()
-        stale_vcd = run_dir / "sim.vcd"
-        stale_vcd.write_text("$enddefinitions $end\n")
+        proj_mod.create_project(sess, name="runtime_names", top_module="tb", work_dir=str(fake_bin_dir))
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd")
+        proj_mod.configure_coverage(sess, enabled=True, mode="all")
+        _record_build(sess, fake_bin)
+        run_dir = tmp_path / "runtime_runs"
+        res1 = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert res1["passed"] is True
+        assert res1["trace_file"] == str(run_dir / "sim.vcd")
+        assert res1["coverage_file"] == str(run_dir / "coverage.dat")
 
-        # Simulate an unprivileged run in a read-only directory: unlink fails, so the
-        # run must surface the cleanup failure instead of publishing the stale file
-        orig_unlink = Path.unlink
+        # Retarget and let the testbench pick different filenames: the earlier default
+        # artifacts must survive and must not be published as this run's output
+        (run_dir / "second").write_text("")
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="published.vcd")
+        proj_mod.configure_coverage(sess, enabled=True, mode="all", dat_file="published.dat")
+        res2 = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert res2["passed"] is True
+        assert (run_dir / "sim.vcd").is_file(), "the default waveform was deleted"
+        assert (run_dir / "coverage.dat").is_file(), "the default dataset was deleted"
+        assert res2["trace_file"] == str(run_dir / "published.vcd")
+        # Counter-style dataset names are not discovered by the coverage candidate list
+        assert res2["coverage_file"] is None
 
-        def guarded_unlink(self, *args, **kwargs):
-            if self.resolve() == stale_vcd.resolve():
-                raise PermissionError(13, "Permission denied")
-            return orig_unlink(self, *args, **kwargs)
+    def test_relative_parent_emission_rebases_across_cwd(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        src_vcd = tmp_path / "src.vcd"
+        src_vcd.write_text(
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        src_cov = tmp_path / "src.dat"
+        src_cov.write_text(
+            "# SystemC::Coverage-3\n"
+            "C '\x01f\x02dut.sv\x01l\x021\x01type\x02line\x01page\x02v_line/dut\x01h\x02top.dut' 5\n"
+        )
+        # The compiled output paths escape the run directory
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            f"cp '{src_vcd}' ../compiled.vcd\n"
+            f"cp '{src_cov}' ../compiled.dat\n"
+            "echo 'RUN_OK'\n"
+        )
+        fake_bin.chmod(0o755)
 
-        monkeypatch.setattr(Path, "unlink", guarded_unlink)
-        with pytest.raises(RuntimeError, match="Cannot remove previous simulation artifact"):
-            sim_mod.run_simulation(sess, cwd=str(run_dir))
+        sess = Session()
+        proj_mod.create_project(sess, name="parent_rel", top_module="tb", work_dir=str(fake_bin_dir))
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="../compiled.vcd")
+        proj_mod.configure_coverage(sess, enabled=True, mode="all", dat_file="../compiled.dat")
+        _record_build(sess, fake_bin)
+
+        run1 = tmp_path / "seed1" / "run"
+        res1 = sim_mod.run_simulation(sess, cwd=str(run1))
+        assert res1["passed"] is True
+        assert res1["trace_file"] == str(tmp_path / "seed1" / "compiled.vcd")
+        assert res1["coverage_file"] == str(tmp_path / "seed1" / "compiled.dat")
+
+        # Retarget and run in another seed directory: the learned relative path (with its
+        # `..` components) must be rebased so the fresh artifacts under seed2 are found
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="published.vcd")
+        proj_mod.configure_coverage(sess, enabled=True, mode="all", dat_file="published.dat")
+        run2 = tmp_path / "seed2" / "run"
+        res2 = sim_mod.run_simulation(sess, cwd=str(run2))
+        assert res2["passed"] is True
+        assert res2["trace_file"] == str(run2 / "published.vcd")
+        assert res2["coverage_file"] == str(run2 / "published.dat")
 
     def test_open_project_invalidates_replaced_artifacts(self, tmp_path: Path, monkeypatch):
         from cli_anything.verilator import verilator_cli
