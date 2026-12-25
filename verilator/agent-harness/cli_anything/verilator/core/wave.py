@@ -217,7 +217,16 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
                         # records into a malformed declaration. The cap bounds malformed
                         # input without limiting legitimately wrapped declarations, which
                         # may span several physical lines.
-                        if cont >= 32 or (nxt.startswith("#") and nxt[1:2].isdigit()):
+                        # A header comment may span lines and its body can contain
+                        # anything (including `#999`), so the body escape must not fire
+                        # while a `$comment` is still open.
+                        comment_at = line.rfind("$comment")
+                        open_comment = comment_at != -1 and _END_RE.search(
+                            line, comment_at + len("$comment")
+                        ) is None
+                        if cont >= 32 or (
+                            not open_comment and nxt.startswith("#") and nxt[1:2].isdigit()
+                        ):
                             body_line = nxt
                             break
                         line = (line + " " + nxt).strip()

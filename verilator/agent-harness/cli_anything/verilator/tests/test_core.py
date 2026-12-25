@@ -19,10 +19,12 @@ from cli_anything.verilator.core.session import Session
 
 def _record_build(sess: Session, binary: Path) -> None:
     """Record a successful build artifact for the fake binary under test."""
+    st = binary.stat()
     sess.state["last_build"] = {
         "success": True,
         "binary": str(binary),
-        "binary_mtime_ns": binary.stat().st_mtime_ns,
+        "binary_mtime_ns": st.st_mtime_ns,
+        "binary_signature": [st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino],
         "elapsed_sec": 0.1,
     }
 
@@ -1126,6 +1128,90 @@ class TestWaveformEngine:
         res = sim_mod.run_simulation(sess, cwd=str(run_dir))
         assert res["passed"] is True
         assert res["trace_file"] == str(run_dir / "published" / "wave.vcd")
+
+    def test_binary_identity_uses_full_signature(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        fake_bin.write_text("#!/bin/sh\necho 'BUILD_A'\n")
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="bin_sig", top_module="tb", work_dir=str(fake_bin_dir))
+        _record_build(sess, fake_bin)
+        run_dir = tmp_path / "bin_runs"
+        res = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert res["passed"] is True
+        assert "BUILD_A" in res["stdout_lines"]
+
+        # A timestamp-preserving replacement (e.g. a build-cache restore) must not be
+        # accepted as the recorded build
+        st = fake_bin.stat()
+        fake_bin.write_text("#!/bin/sh\necho 'BUILD_B_DIFFERENT'\n")
+        fake_bin.chmod(0o755)
+        os.utime(fake_bin, ns=(st.st_atime_ns, st.st_mtime_ns))
+        with pytest.raises(RuntimeError, match="does not match the active project state"):
+            sim_mod.run_simulation(sess, cwd=str(run_dir))
+
+    def test_build_candidate_directory_failure_does_not_block_run(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        src_vcd = tmp_path / "src.vcd"
+        src_vcd.write_text(
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        tb_src = tmp_path / "tb.sv"
+        tb_src.write_text(
+            "module tb;\n"
+            '  // $dumpfile("blocker/inner/x.vcd");\n'
+            '  initial $dumpfile("sim.vcd");\n'
+            "endmodule\n"
+        )
+        fake_bin.write_text(f"#!/bin/sh\ncp '{src_vcd}' sim.vcd\necho 'RUN_OK'\n")
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="cand_fail", top_module="tb", work_dir=str(fake_bin_dir))
+        sess.state["sources"] = [str(tb_src)]
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="sim.vcd")
+        sess.state["last_build"] = {
+            "success": True,
+            "binary": str(fake_bin),
+            "binary_mtime_ns": fake_bin.stat().st_mtime_ns,
+            "elapsed_sec": 0.1,
+            "artifact_candidates": sim_mod._build_artifact_candidates(sess.state),
+        }
+        run_dir = tmp_path / "cand_fail_runs"
+        run_dir.mkdir(parents=True)
+        # The candidate's parent chain is blocked by a regular file
+        (run_dir / "blocker").write_text("not a directory")
+
+        res = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert res["passed"] is True
+        assert res["trace_file"] == str(run_dir / "sim.vcd")
+
+    def test_header_comment_body_is_not_treated_as_body(self, tmp_path: Path):
+        # A multiline header comment may contain anything, including a `#999` line
+        vcd = tmp_path / "hdr_comment.vcd"
+        vcd.write_text(
+            "$timescale 1ns $end\n"
+            "$scope module top $end $comment\n"
+            "#999 not a timestamp\n"
+            "more text $end\n"
+            "$var wire 1 ! flag $end\n"
+            "$upscope $end\n"
+            "$enddefinitions $end\n"
+            "#0\n"
+            "0!\n"
+            "#10\n"
+            "1!\n"
+        )
+        hier = wave_mod.list_hierarchy(str(vcd))
+        assert hier["signal_count"] == 1
+        at_10 = wave_mod.query_slice(str(vcd), ["flag"], start_time=10, end_time=10)
+        assert at_10["samples"][0]["values"]["top.flag"] == "0x1"
 
     def test_open_project_invalidates_replaced_artifacts(self, tmp_path: Path, monkeypatch):
         from cli_anything.verilator import verilator_cli
@@ -3769,7 +3855,7 @@ class TestTraceProvenance:
         )
         st = fake_bin.stat()
         os.utime(fake_bin, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
-        sess.state["last_build"]["binary_mtime_ns"] = fake_bin.stat().st_mtime_ns
+        _record_build(sess, fake_bin)
         proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="debug/new.vcd")
 
         r2 = sim_mod.run_simulation(sess, cwd=str(run_dir))

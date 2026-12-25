@@ -543,17 +543,19 @@ def build_simulation(
         "stderr": proc.stderr.strip() if proc.returncode != 0 else "",
     }
     bin_mtime_ns = None
+    bin_signature: list[int] | None = None
     if build_ok:
-        try:
-            bin_mtime_ns = binary_path.stat().st_mtime_ns
-        except OSError:
-            bin_mtime_ns = None
+        bin_mtime_ns = _artifact_mtime_ns(binary_path)
+        bin_signature = _artifact_signature(binary_path)
 
     session.snapshot(f"build({top})")
     state["last_build"] = {
         "success": result["success"],
         "binary": result["binary"],
         "binary_mtime_ns": bin_mtime_ns,
+        # A fuller identity (mtime, ctime, size, inode) so a timestamp-preserving
+        # replacement — e.g. a build-cache restore — is not accepted as this build.
+        "binary_signature": bin_signature,
         "elapsed_sec": elapsed,
         # What the compiled sources write, so a retarget before the first run can still
         # discover the artifacts (scan-only fallbacks).
@@ -598,15 +600,32 @@ def run_simulation(
             f"Compiled simulation binary not found at {binary_path}. Run 'sim build' first."
         )
 
-    if isinstance(last_build, dict) and last_build.get("binary_mtime_ns") is not None:
-        try:
-            cur_mtime_ns = binary_path.stat().st_mtime_ns
-        except OSError:
-            cur_mtime_ns = None
-        if cur_mtime_ns != last_build["binary_mtime_ns"]:
-            raise RuntimeError(
-                f"Simulation binary '{binary_path}' does not match the active project state (overwritten by another build). Run 'sim build' first."
-            )
+    if isinstance(last_build, dict):
+        recorded_sig = last_build.get("binary_signature")
+        recorded_mtime = last_build.get("binary_mtime_ns")
+        if recorded_sig is not None or recorded_mtime is not None:
+            try:
+                bin_st = binary_path.stat()
+                cur_sig: list[int] | None = [
+                    bin_st.st_mtime_ns,
+                    bin_st.st_ctime_ns,
+                    bin_st.st_size,
+                    bin_st.st_ino,
+                ]
+                cur_mtime: int | None = bin_st.st_mtime_ns
+            except OSError:
+                cur_sig = None
+                cur_mtime = None
+            # The full signature decides: a timestamp-preserving replacement keeps mtime
+            # but changes ctime, size or inode. Older build records fall back to mtime.
+            if recorded_sig is not None:
+                mismatch = cur_sig is None or list(recorded_sig) != cur_sig
+            else:
+                mismatch = cur_mtime != recorded_mtime
+            if mismatch:
+                raise RuntimeError(
+                    f"Simulation binary '{binary_path}' does not match the active project state (overwritten by another build). Run 'sim build' first."
+                )
 
     cmd = [str(binary_path)]
     if seed is not None:
@@ -760,14 +779,23 @@ def run_simulation(
             )
         except OSError:
             continue
-    # The compiled binary opens these paths itself, so their parents must exist before
-    # the run — as for the configured and rebased paths.
+    # The compiled binary may open these paths itself, so their parents are created
+    # before the run — as for the configured and rebased paths. They are scan-only
+    # fallbacks, though: a `$dumpfile` literal found in a comment or an inactive branch
+    # can point at a path the binary never opens, so a creation failure must not block
+    # an otherwise valid run.
     if trace_enabled:
         for build_cand in build_trace_cands:
-            build_cand.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                build_cand.parent.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                pass
     if cov_enabled:
         for build_cov in build_cov_cands:
-            build_cov.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                build_cov.parent.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                pass
 
     cov_scan_paths: list[Path] = [cov_target, default_cov]
     prev_cov_emitted_p: Path | None = None
