@@ -81,6 +81,10 @@ def _sv_ident(name: str) -> str:
 _MANGLED_NAME_RE = re.compile(r"__[0-9a-fA-F]{2}")
 
 
+# Dtypes that cannot carry bitwise clock/reset stimulus.
+_NON_INTEGRAL_DTYPES = frozenset({"real", "realtime", "shortreal", "string", "chandle", "event"})
+
+
 def _decl_source_name(stmt: dict[str, Any]) -> str:
     """Original source name of a declaration node.
 
@@ -1035,14 +1039,20 @@ def generate_testbench_scaffold(
     tb_ident = _sv_ident(tb_name)
     ports = port_info["ports"]
 
-    # Detect clock and reset ports heuristically (prefer exact/primary names over clk_en / rst_done)
-    # Unpacked arrays can never be scalar clock/reset control ports
-    in_one_bit = [
-        p["name"]
-        for p in ports
-        if p["direction"] == "INPUT" and p.get("width", 1) == 1 and not p.get("unpacked")
-    ]
-    in_all = [p["name"] for p in ports if p["direction"] == "INPUT" and not p.get("unpacked")]
+    # Detect clock and reset ports heuristically (prefer exact/primary names over clk_en / rst_done).
+    # Clock stimulus toggles with `~`, so only scalar integral inputs qualify: unpacked arrays,
+    # unsupported dtypes, unknown widths, and non-integral dtypes (real, string, chandle, event)
+    # can never be clock/reset control ports.
+    def _control_capable(p: dict[str, Any]) -> bool:
+        if p["direction"] != "INPUT" or p.get("unpacked") or p.get("unsupported"):
+            return False
+        if p.get("width") is None:
+            return False
+        dtype = str(p.get("base_dtype") or p.get("dtype") or "").lower()
+        return dtype not in _NON_INTEGRAL_DTYPES
+
+    in_one_bit = [p["name"] for p in ports if _control_capable(p) and p.get("width", 1) == 1]
+    in_all = [p["name"] for p in ports if _control_capable(p)]
     clk_candidates = in_one_bit or in_all
     clk_port = (
         next((n for n in clk_candidates if n.lower() in ("clk", "clock", "i_clk", "clk_i", "aclk", "pclk", "hclk", "s_axi_aclk")), None)

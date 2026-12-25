@@ -729,7 +729,32 @@ def run_simulation(
             emitted_path = relocated_from
         elif trace_target.is_file():
             emitted_path = trace_target
-    emitted_dir = emitted_path.parent if emitted_path is not None else None
+
+    # Provenance describes where the *compiled* $dumpfile writes, so it is guarded by
+    # build identity: it survives runs that emit nothing (a later run can still
+    # reconcile the path) and is dropped after a rebuild.
+    last_build_state = state.get("last_build")
+    build_sig: str | None = None
+    if isinstance(last_build_state, dict) and last_build_state.get("binary"):
+        build_sig = f"{last_build_state.get('binary')}:{last_build_state.get('binary_mtime_ns')}"
+
+    emitted_dir: Path | None = None
+    emitted_cwd = str(run_dir)
+    emitted_build: str | None = None
+    if emitted_path is not None:
+        emitted_dir = emitted_path.parent
+        emitted_build = build_sig
+    elif trace_enabled and build_sig and last_sim_state.get("trace_emitted_build") == build_sig:
+        # This run produced no waveform: keep the provenance learned from the same
+        # compiled binary so a later run can still reconcile its $dumpfile path.
+        prev_path = last_sim_state.get("trace_emitted_path")
+        prev_dir = last_sim_state.get("trace_emitted_dir")
+        prev_cwd = last_sim_state.get("trace_emitted_cwd")
+        if prev_path:
+            emitted_path = Path(prev_path)
+            emitted_dir = Path(prev_dir) if prev_dir else emitted_path.parent
+            emitted_cwd = prev_cwd or str(run_dir)
+            emitted_build = build_sig
 
     fresh_trace = trace_target if (trace_enabled and trace_target.is_file()) else None
     fresh_cov = cov_target if (cov_enabled and cov_target.is_file()) else None
@@ -760,6 +785,7 @@ def run_simulation(
         # later run can still reconcile it after the artifact was relocated.
         "trace_emitted_path": str(emitted_path) if emitted_path is not None else None,
         "trace_emitted_dir": str(emitted_dir) if emitted_dir is not None else None,
-        "trace_emitted_cwd": str(run_dir),
+        "trace_emitted_cwd": emitted_cwd,
+        "trace_emitted_build": emitted_build,
     }
     return result

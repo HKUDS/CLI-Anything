@@ -2802,3 +2802,99 @@ class TestAstDeclarationIdentity:
         by_internal = ast_mod.trace_signal_drivers_and_loads(sess, signal_name="escaped__02ename")
         assert by_internal["driver_count"] == 1
         assert by_internal["load_count"] == 1
+
+
+class TestTraceProvenance:
+    def test_provenance_survives_run_without_waveform(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        vcd_body = (
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        src_vcd = tmp_path / "src.vcd"
+        src_vcd.write_text(vcd_body)
+        # The compiled $dumpfile writes waves/initial.vcd; a marker suppresses output
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            "if [ -f suppress ]; then echo 'RUN_OK'; exit 0; fi\n"
+            "mkdir -p waves\n"
+            f"cp '{src_vcd}' waves/initial.vcd\n"
+            "echo 'RUN_OK'\n"
+        )
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="prov", top_module="tb", work_dir=str(fake_bin_dir))
+        sess.state["last_build"] = {
+            "success": True,
+            "binary": str(fake_bin),
+            "binary_mtime_ns": fake_bin.stat().st_mtime_ns,
+            "elapsed_sec": 0.1,
+        }
+        run_dir = tmp_path / "runs"
+
+        # Run 1: the configured target matches the compiled $dumpfile path
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="waves/initial.vcd")
+        r1 = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert r1["passed"] is True
+        assert r1["trace_file"] == str(run_dir / "waves" / "initial.vcd")
+
+        # Retargeting the published filename is runtime-only (no rebuild)
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="debug/renamed.vcd")
+
+        # Run 2 produces no waveform at all
+        (run_dir / "suppress").write_text("")
+        r2 = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert r2["passed"] is True
+        assert r2["trace_file"] is None
+
+        # Run 3 emits again; preserved provenance must still reconcile the output
+        (run_dir / "suppress").unlink()
+        r3 = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert r3["passed"] is True
+        assert r3["trace_file"] == str(run_dir / "debug" / "renamed.vcd")
+        assert (run_dir / "debug" / "renamed.vcd").is_file()
+
+
+class TestAstClockInference:
+    def test_non_integral_ports_excluded_from_clock_inference(self, monkeypatch):
+        def port(name, direction, dtype, width, rng=""):
+            return {
+                "name": name,
+                "direction": direction,
+                "dtype": dtype,
+                "base_dtype": dtype,
+                "range": rng,
+                "unpacked": "",
+                "width": width,
+                "signed": False,
+                "unsupported": False,
+                "line": 1,
+            }
+
+        ports = [
+            port("clock_period", "INPUT", "real", 1),
+            port("data", "INPUT", "logic", 8, "[7:0]"),
+            port("o", "OUTPUT", "logic", 1),
+        ]
+        port_info = {"module": "dut", "ports": ports, "parameters": []}
+        monkeypatch.setattr(ast_mod, "list_module_ports", lambda session, module_name=None: port_info)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="clkfilter", top_module="dut")
+
+        # No integral clock candidate exists: no bitwise clock stimulus may be emitted
+        tb = ast_mod.generate_testbench_scaffold(sess)
+        assert tb["clock_port"] is None
+        assert "always #5" not in tb["sv_code"]
+        assert "~clock_period" not in tb["sv_code"]
+        assert "real clock_period = 0.0;" in tb["sv_code"]
+
+        # With an integral clock present, the real port is still never selected
+        ports.append(port("clk", "INPUT", "logic", 1))
+        tb2 = ast_mod.generate_testbench_scaffold(sess)
+        assert tb2["clock_port"] == "clk"
+        assert "always #5 clk = ~clk;" in tb2["sv_code"]
+        assert "~clock_period" not in tb2["sv_code"]
