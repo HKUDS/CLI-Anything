@@ -1334,6 +1334,113 @@ class TestWaveformEngine:
         assert res2["trace_file"] == str(run_dir / "published" / "wave.vcd")
         assert (run_dir / "published" / "wave.vcd").is_file()
 
+    def test_default_trace_purge_requires_same_cwd(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        src_vcd = tmp_path / "src.vcd"
+        src_vcd.write_text(
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        # The compiled $dumpfile is relative and escapes the run directory
+        fake_bin.write_text(f"#!/bin/sh\ncp '{src_vcd}' ../sim.vcd\necho 'RUN_OK'\n")
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="escape_default", top_module="tb", work_dir=str(fake_bin_dir))
+        sess.state["last_build"] = {
+            "success": True,
+            "binary": str(fake_bin),
+            "binary_mtime_ns": fake_bin.stat().st_mtime_ns,
+            "elapsed_sec": 0.1,
+        }
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="../sim.vcd")
+        runs = tmp_path / "runs"
+        res1 = sim_mod.run_simulation(sess, cwd=str(runs / "seed1"))
+        assert res1["passed"] is True
+        published = runs / "sim.vcd"
+        assert res1["trace_file"] == str(published)
+        assert published.is_file()
+
+        # Retarget and run from the parent directory: the earlier emission now equals
+        # this run's default name, but the binary writes one level higher again, so
+        # the earlier waveform must not be purged
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="published.vcd")
+        res2 = sim_mod.run_simulation(sess, cwd=str(runs))
+        assert res2["passed"] is True
+        assert published.is_file(), "an earlier --cwd waveform was deleted by a later run"
+
+    def test_absolute_coverage_emission_scanned_across_cwd(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        run1 = tmp_path / "run1"
+        run1.mkdir()
+        abs_dat = run1 / "compiled.dat"
+        counter = tmp_path / "counter"
+        template = tmp_path / "template.dat"
+        template.write_text(
+            "# SystemC::Coverage-3\n"
+            "C '\x01f\x02dut.sv\x01l\x021\x01type\x02line\x01page\x02v_line/dut\x01h\x02top.dut' 5\n"
+        )
+        # Same binary for both runs; the appended marker grows so the freshness
+        # signature of the absolute dataset changes between runs
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            f"n=$(cat '{counter}' 2>/dev/null || echo 0)\n"
+            "n=$((n+1))\n"
+            f"echo \"$n\" > '{counter}'\n"
+            f"cat '{template}' > '{abs_dat}'\n"
+            f"printf '# run %s\\n' \"$n\" >> '{abs_dat}'\n"
+            "echo 'RUN_OK'\n"
+        )
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="abs_cov", top_module="tb", work_dir=str(fake_bin_dir))
+        proj_mod.configure_coverage(sess, enabled=True, mode="all", dat_file=str(abs_dat))
+        sess.state["last_build"] = {
+            "success": True,
+            "binary": str(fake_bin),
+            "binary_mtime_ns": fake_bin.stat().st_mtime_ns,
+            "elapsed_sec": 0.1,
+        }
+        res1 = sim_mod.run_simulation(sess, cwd=str(run1))
+        assert res1["passed"] is True
+        assert res1["coverage_file"] == str(abs_dat)
+
+        # Retarget to a relative nested name and run from another directory: the
+        # absolute emission must stay in the freshness scans even though it is not
+        # eligible for purging in this cwd
+        proj_mod.configure_coverage(sess, enabled=True, mode="all", dat_file="reports/published.dat")
+        run2 = tmp_path / "run2"
+        res2 = sim_mod.run_simulation(sess, cwd=str(run2))
+        assert res2["passed"] is True
+        assert res2["coverage_file"] == str(run2 / "reports" / "published.dat")
+        assert (run2 / "reports" / "published.dat").is_file()
+
+    def test_var_id_code_can_be_end_token(self, tmp_path: Path):
+        # A legal VCD id code may be any printable non-whitespace token, including `$end`
+        vcd = tmp_path / "end_id.vcd"
+        vcd.write_text(
+            "$timescale 1ns $end\n"
+            "$scope module top $end\n"
+            "$var wire 1 $end flag $end\n"
+            "$upscope $end\n"
+            "$enddefinitions $end\n"
+            "#0\n"
+            "0$end\n"
+            "#10\n"
+            "1$end\n"
+        )
+        hier = wave_mod.list_hierarchy(str(vcd))
+        assert hier["signal_count"] == 1
+        at_0 = wave_mod.query_slice(str(vcd), ["flag"], start_time=0, end_time=0)
+        assert at_0["samples"][0]["values"]["top.flag"] == "0x0"
+        at_10 = wave_mod.query_slice(str(vcd), ["flag"], start_time=10, end_time=10)
+        assert at_10["samples"][0]["values"]["top.flag"] == "0x1"
+
     def test_trace_rename_relocates_nested_output(self, tmp_path: Path):
         fake_bin_dir = tmp_path / "obj_dir"
         fake_bin_dir.mkdir(parents=True)

@@ -707,6 +707,7 @@ def run_simulation(
         if (
             same_build
             and same_invocation
+            and same_cwd
             and prev_emitted_p is not None
             and prev_emitted_p == default_trace
         ):
@@ -757,15 +758,17 @@ def run_simulation(
         # not the configured target; purge it only for the exact same cwd, so its
         # rewrite is detected by existence (an mtime/size tie cannot hide it) while a
         # child or sibling `--cwd` dataset stays untouched.
-        if (
-            prev_cov_emitted_p is not None
-            and cov_same_build
-            and cov_same_invocation
-            and cov_same_cwd
-        ):
-            stale_targets.add(prev_cov_emitted_p)
-            if prev_cov_emitted_p not in cov_scan_paths:
-                cov_scan_paths.append(prev_cov_emitted_p)
+        if prev_cov_emitted_p is not None and cov_same_build:
+            # Purging stays restricted to the exact same cwd and invocation, so this
+            # execution is known to recreate the dataset at that path. Scanning is
+            # read-only until a file proves it was rewritten, so this build's *absolute*
+            # emission stays reconcilable after a `--cwd` change — mirroring the
+            # trace-side `_previous_dir_scannable` gate.
+            if cov_same_invocation and cov_same_cwd:
+                stale_targets.add(prev_cov_emitted_p)
+            if cov_same_cwd or prev_cov_emitted_p.is_absolute():
+                if prev_cov_emitted_p not in cov_scan_paths:
+                    cov_scan_paths.append(prev_cov_emitted_p)
         # Relative provenance is rebased into the active run directory: the compiled
         # binary writes the same relative path in any --cwd. A rebased path is only
         # *assumed* to be written by this execution, so it is scanned but never purged.

@@ -42,6 +42,25 @@ _RANGE_SUFFIX_RE = re.compile(r"^(?P<base>[^\[]+)\[(?P<msb>-?\d+)(?::(?P<lsb>-?\
 # `$end` as a whole token — `$enddefinitions` must not be split at its prefix,
 # and comment text such as `backend$end` must not terminate a comment.
 _END_RE = re.compile(r"(?<!\S)\$end(?=\s|$)")
+# `$var <type> <width> <id_code> <reference> $end`: an id code may be any printable
+# non-whitespace token, including `$end` itself.
+_VAR_FIELDS_RE = re.compile(r"^\$var\s+\S+\s+\S+\s+\S+", re.IGNORECASE)
+
+
+def _find_command_end(text: str) -> "re.Match[str] | None":
+    """Locate a header command's closing `$end`.
+
+    For `$var` the terminator is searched only after the mandatory fields, so an id
+    code that is itself the token `$end` cannot be mistaken for the terminator. When
+    nothing follows those fields the first `$end` token is used instead, so a
+    malformed or wrapped declaration can never absorb the body.
+    """
+    fields = _VAR_FIELDS_RE.match(text)
+    if fields is not None:
+        after = _END_RE.search(text, fields.end())
+        if after is not None:
+            return after
+    return _END_RE.search(text)
 
 
 def parse_vcd(vcd_path: str) -> VcdWaveform:
@@ -164,12 +183,12 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
                 # $end; `$enddefinitions` is self-terminating so a missing $end can
                 # never absorb the body.
                 while in_header and line:
-                    while _END_RE.search(line) is None and not line.startswith("$enddefinitions"):
+                    while _find_command_end(line) is None and not line.startswith("$enddefinitions"):
                         nxt_line = next(fh, "")
                         if not nxt_line:
                             break
                         line = (line + " " + nxt_line.strip()).strip()
-                    end_m = _END_RE.search(line)
+                    end_m = _find_command_end(line)
                     if end_m is None:
                         cmd_text, remainder = line.strip(), ""
                         if cmd_text.startswith("$enddefinitions"):
