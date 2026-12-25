@@ -602,7 +602,7 @@ def run_simulation(
         return carried
 
     def _previous_path_allowed(candidate: Path) -> bool:
-        """Previous-run trace paths may only be touched by this build in this run directory.
+        """Previous-run trace paths may only be *purged* by this build in this run directory.
 
         Emission provenance decides, not directory ancestry: a sibling, parent, or
         child `--cwd` keeps its waveform, while the same cwd may still reconcile an
@@ -611,6 +611,16 @@ def run_simulation(
         older build's waveform, so deleting it would lose data silently.
         """
         return same_cwd and same_build
+
+    def _previous_dir_scannable(candidate: Path) -> bool:
+        """Freshness *scans* may cover this build's emission directories in any `--cwd`.
+
+        Scanning is read-only until a file proves freshly written by this run, so an
+        absolute `$dumpfile` stays reconcilable after a `--cwd` change; purging stays
+        restricted to the current run directory (see `_previous_path_allowed`). An
+        older build's directories are never scanned: its binary is not the one running.
+        """
+        return same_build and (same_cwd or candidate.is_absolute())
 
     # Relative emission provenance is rebased into the current run directory: the
     # compiled binary writes the same relative path in any --cwd, and the rebased
@@ -628,11 +638,12 @@ def run_simulation(
     stale_targets: set[Path] = set()
     if trace_enabled:
         stale_targets.add(trace_target)
-        # The format-default name is purged only when the runtime invocation matches the
-        # recorded one: a plusarg-selected $dumpfile may have moved off the default path,
-        # and this execution would not recreate the earlier waveform. When the invocation
-        # differs, the pre-run freshness snapshot protects the file instead.
-        if same_invocation:
+        # The format-default name is purged only when this build *and* the runtime
+        # invocation match the recorded ones: a rebuilt binary may emit a different
+        # $dumpfile path and a plusarg-selected one may have moved off the default path,
+        # so this execution would not recreate the earlier waveform. Otherwise the
+        # pre-run freshness snapshot protects the file instead.
+        if same_build and same_invocation:
             stale_targets.add(default_trace)
         # A rebased path is only *assumed* to be written by this execution, so it is
         # never purged — cleanup must not delete a waveform the run will not recreate.
@@ -681,7 +692,7 @@ def run_simulation(
             prev_dir = prev_dir.parent if prev_dir.suffix else prev_dir
         except OSError:
             continue
-        if prev_dir not in trace_scan_dirs and _previous_path_allowed(prev_dir):
+        if prev_dir not in trace_scan_dirs and _previous_dir_scannable(prev_dir):
             trace_scan_dirs.append(prev_dir)
     if rebased_emitted is not None:
         rebased_dir = rebased_emitted.parent

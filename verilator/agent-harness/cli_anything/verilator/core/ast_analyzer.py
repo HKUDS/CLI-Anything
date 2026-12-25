@@ -233,11 +233,13 @@ def _build_type_map(tree: dict[str, Any]) -> dict[str, dict[str, Any]]:
                 # type even when the typedef itself is out of scope (e.g. `real`).
                 "base_dtype": inner.get("base_dtype") or inner.get("name", "logic"),
             }
-            if inner.get("enum_type"):
-                # Enum casts need a type reference that is visible in the scaffold:
-                # prefer an already-qualified enum name, else qualify the typedef with
-                # its package.
-                inner_enum = str(inner.get("enum_type"))
+            if inner.get("type_kind") == "ENUMDTYPE" or inner.get("enum_type"):
+                # Enum casts need a type reference that is visible in the scaffold.
+                # Only a package-qualified name is guaranteed in scope: a typedef
+                # declared inside the DUT module is not visible from the testbench, so
+                # an unqualified reference is left unset and the parameter is rejected
+                # instead of emitting an out-of-scope cast.
+                inner_enum = str(inner.get("enum_type") or "")
                 ref_name = t.get("name")
                 pkg = pkg_names.get(t.get("classOrPackagep") or "", "")
                 if "::" in inner_enum:
@@ -245,7 +247,7 @@ def _build_type_map(tree: dict[str, Any]) -> dict[str, dict[str, Any]]:
                 elif pkg and ref_name:
                     resolved["enum_type"] = f"{pkg}::{ref_name}"
                 else:
-                    resolved["enum_type"] = ref_name or inner_enum
+                    resolved["enum_type"] = None
             return resolved
         if t.get("type") == "ENUMDTYPE":
             # Enum values are packed vectors of the base type, but a scaffold cannot
@@ -257,7 +259,10 @@ def _build_type_map(tree: dict[str, Any]) -> dict[str, dict[str, Any]]:
                 **inner,
                 "type_kind": "ENUMDTYPE",
                 "name": t.get("name") or inner.get("name", "logic"),
-                "enum_type": t.get("name") or None,
+                # Only a package-qualified enum name is visible in the scaffold; an
+                # inline or module-local enum type cannot be referenced from the
+                # testbench, so no cast reference is offered.
+                "enum_type": t.get("name") if "::" in str(t.get("name") or "") else None,
                 "unsupported": True,
             }
         if t.get("type") in ("STRUCTDTYPE", "UNIONDTYPE"):

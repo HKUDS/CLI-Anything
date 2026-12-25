@@ -769,33 +769,84 @@ class TestWaveformEngine:
         )
         src_vcd = tmp_path / "src.vcd"
         src_vcd.write_text(vcd_body)
-        # The testbench still dumps the default literal name after a trace-config rename
-        fake_bin.write_text(f"#!/bin/sh\ncp '{src_vcd}' sim.vcd\necho 'RUN_OK'\n")
+        # The testbench still dumps the default literal name after a trace-config rename;
+        # a marker file lets later runs emit nothing without changing the binary.
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            f"if [ -f \"$PWD/emit\" ]; then cp '{src_vcd}' sim.vcd; fi\n"
+            "echo 'RUN_OK'\n"
+        )
         fake_bin.chmod(0o755)
 
         sess = Session()
         proj_mod.create_project(sess, name="trace_rename", top_module="tb", work_dir=str(fake_bin_dir))
-        sess.state["last_build"] = {
-            "success": True,
-            "binary": str(fake_bin),
-            "binary_mtime_ns": fake_bin.stat().st_mtime_ns,
-            "elapsed_sec": 0.1,
-        }
+        _record_build(sess, fake_bin)
         proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="renamed.vcd")
         run_dir = tmp_path / "runs"
+        run_dir.mkdir(parents=True)
+        (run_dir / "emit").write_text("")
         res = sim_mod.run_simulation(sess, cwd=str(run_dir))
         assert res["passed"] is True
         assert res["trace_file"] == str(run_dir / "renamed.vcd")
         assert (run_dir / "renamed.vcd").is_file()
         assert not (run_dir / "sim.vcd").exists()
 
-        # A pre-existing default trace must be purged, not published, when the run writes nothing
-        fake_bin.write_text("#!/bin/sh\necho 'RUN_OK'\n")
-        sess.state["last_build"]["binary_mtime_ns"] = fake_bin.stat().st_mtime_ns
+        # Same build, same invocation: a pre-existing default trace is purged (existence
+        # proves freshness) and never published when the run writes nothing
+        (run_dir / "emit").unlink()
         (run_dir / "sim.vcd").write_text(vcd_body)
         res2 = sim_mod.run_simulation(sess, cwd=str(run_dir))
         assert res2["trace_file"] is None
         assert not (run_dir / "sim.vcd").exists()
+
+        # A rebuilt binary may emit a different $dumpfile path: the older build's default
+        # waveform must survive untouched and must not be published as this run's output
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            f"if [ -f \"$PWD/emit\" ]; then cp '{src_vcd}' rebuilt.vcd; fi\n"
+            "echo 'RUN_OK'\n"
+        )
+        st = fake_bin.stat()
+        os.utime(fake_bin, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+        _record_build(sess, fake_bin)
+        (run_dir / "sim.vcd").write_text(vcd_body)
+        res3 = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert res3["passed"] is True
+        assert res3["trace_file"] is None
+        assert (run_dir / "sim.vcd").is_file(), "an older build's waveform must survive a rebuild"
+
+    def test_rebuild_retarget_keeps_previous_build_default_waveform(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        vcd_body = (
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        src_vcd = tmp_path / "src.vcd"
+        src_vcd.write_text(vcd_body)
+
+        # First build emits the format-default name
+        fake_bin.write_text(f"#!/bin/sh\ncp '{src_vcd}' sim.vcd\necho 'RUN_OK'\n")
+        fake_bin.chmod(0o755)
+        sess = Session()
+        proj_mod.create_project(sess, name="rebuild_retarget", top_module="tb", work_dir=str(fake_bin_dir))
+        _record_build(sess, fake_bin)
+        run_dir = tmp_path / "runs"
+        r1 = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert r1["passed"] is True
+        assert r1["trace_file"] == str(run_dir / "sim.vcd")
+
+        # Rebuild to emit a different $dumpfile, then retarget --file to it
+        fake_bin.write_text(f"#!/bin/sh\ncp '{src_vcd}' rebuilt.vcd\necho 'RUN_OK'\n")
+        st = fake_bin.stat()
+        os.utime(fake_bin, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+        _record_build(sess, fake_bin)
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="rebuilt.vcd")
+        r2 = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert r2["passed"] is True
+        assert r2["trace_file"] == str(run_dir / "rebuilt.vcd")
+        assert (run_dir / "sim.vcd").is_file(), "a previous build's waveform must survive a rebuild"
 
     def test_run_rejects_uncleanable_stale_artifacts(self, tmp_path: Path, monkeypatch):
         fake_bin_dir = tmp_path / "obj_dir"
@@ -2934,7 +2985,7 @@ class TestTraceProvenance:
         # The earlier run's waveform in the other cwd is never touched
         assert (run1 / "waves" / "initial.vcd").is_file()
 
-    def test_absolute_provenance_is_not_rebased(self, tmp_path: Path):
+    def test_absolute_provenance_is_relocated_not_rebased(self, tmp_path: Path):
         fake_bin_dir = tmp_path / "obj_dir"
         fake_bin_dir.mkdir(parents=True)
         fake_bin = fake_bin_dir / "Vtb"
@@ -2944,12 +2995,18 @@ class TestTraceProvenance:
         )
         src_vcd = tmp_path / "src.vcd"
         src_vcd.write_text(vcd_body)
+        # Different content per run directory so freshness never ties on (mtime, size)
+        src2_vcd = tmp_path / "src2.vcd"
+        src2_vcd.write_text(vcd_body.replace("1!\n", "x!\n") + "#20\n0!\n")
         # The compiled $dumpfile is an ABSOLUTE path inside the first run directory
         abs_target = tmp_path / "run1" / "waves" / "initial.vcd"
         fake_bin.write_text(
             "#!/bin/sh\n"
             f"mkdir -p '{abs_target.parent}'\n"
-            f"cp '{src_vcd}' '{abs_target}'\n"
+            "case \"$PWD\" in\n"
+            f"  *run2*) cp '{src2_vcd}' '{abs_target}' ;;\n"
+            f"  *) cp '{src_vcd}' '{abs_target}' ;;\n"
+            "esac\n"
             "echo 'RUN_OK'\n"
         )
         fake_bin.chmod(0o755)
@@ -2975,8 +3032,13 @@ class TestTraceProvenance:
         stale.write_text(vcd_body)
         r2 = sim_mod.run_simulation(sess, cwd=str(run2))
         assert r2["passed"] is True
-        assert stale.is_file(), "an absolute dump path must never be rebased into another cwd"
-        assert abs_target.is_file()
+        # The compiled absolute path is never *rebased* (no path is assumed in the new
+        # cwd) and unrelated waveforms there are never purged or relocated …
+        assert stale.is_file(), "an unrelated pre-existing waveform must survive"
+        # … but the artifact this run actually rewrote is reconciled to the new target
+        assert r2["trace_file"] == str(run2 / "debug" / "renamed.vcd")
+        assert (run2 / "debug" / "renamed.vcd").is_file()
+        assert not abs_target.exists(), "the rewritten absolute artifact is relocated, not copied"
 
     def test_rebased_emission_parent_is_created(self, tmp_path: Path):
         fake_bin_dir = tmp_path / "obj_dir"
@@ -3254,6 +3316,82 @@ class TestTraceProvenance:
         r3 = sim_mod.run_simulation(sess, cwd=str(run_dir))
         assert r3["passed"] is True
         assert r3["trace_file"] == str(run_dir / "debug" / "renamed.vcd")
+
+
+class TestAstEnumTypeScope:
+    def test_only_package_qualified_enum_types_are_offered_as_casts(self):
+        tree = {
+            "miscsp": [
+                {
+                    "type": "TYPETABLE",
+                    "typesp": [
+                        {"type": "BASICDTYPE", "addr": "(B)", "keyword": "logic", "range": "1:0"},
+                        {"type": "ENUMDTYPE", "addr": "(E)", "name": "mode_t", "refDTypep": "(B)"},
+                        # typedef declared inside the DUT module: not visible in a scaffold
+                        {"type": "REFDTYPE", "addr": "(R1)", "name": "mode_t", "refDTypep": "(E)"},
+                        # same typedef declared in a package: visible
+                        {
+                            "type": "REFDTYPE",
+                            "addr": "(R2)",
+                            "name": "mode_t",
+                            "refDTypep": "(E)",
+                            "classOrPackagep": "(P)",
+                        },
+                        {"type": "ENUMDTYPE", "addr": "(E2)", "name": "p::mode_t", "refDTypep": "(B)"},
+                    ],
+                }
+            ],
+            "packagesp": [{"type": "PACKAGE", "addr": "(P)", "origName": "p"}],
+        }
+        type_map = ast_mod._build_type_map(tree)
+        # A DUT-local typedef cannot be referenced from the testbench: no cast is offered
+        assert type_map["(R1)"]["enum_type"] is None
+        assert type_map["(R1)"]["unsupported"] is True
+        # Package-scoped typedefs stay renderable, qualified by their package
+        assert type_map["(R2)"]["enum_type"] == "p::mode_t"
+        # Inline enum names are only usable when the dump already qualifies them
+        assert type_map["(E)"]["enum_type"] is None
+        assert type_map["(E2)"]["enum_type"] == "p::mode_t"
+
+    def test_local_enum_typedef_parameter_is_rejected_not_cast(self, monkeypatch):
+        params = [
+            {
+                "name": "MODE",
+                "var_type": "GPARAM",
+                "dtype": "mode_t",
+                "base_dtype": "logic",
+                "width": 2,
+                "value": "2'h1",
+                "enum_type": None,
+                "unsupported": True,
+                "line": 1,
+            }
+        ]
+        port_info = {
+            "module": "dut",
+            "ports": [
+                {
+                    "name": "o",
+                    "direction": "OUTPUT",
+                    "dtype": "logic",
+                    "base_dtype": "logic",
+                    "range": "",
+                    "unpacked": "",
+                    "width": 1,
+                    "signed": False,
+                    "unsupported": False,
+                    "line": 1,
+                }
+            ],
+            "parameters": params,
+        }
+        monkeypatch.setattr(ast_mod, "list_module_ports", lambda session, module_name=None: port_info)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="localenum", top_module="dut")
+        # An out-of-scope cast must never be emitted; the parameter is rejected instead
+        with pytest.raises(ValueError, match="cannot be rendered"):
+            ast_mod.generate_testbench_scaffold(sess)
 
 
 class TestAstDtypeHandling:
