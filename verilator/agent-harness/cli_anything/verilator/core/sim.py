@@ -609,8 +609,15 @@ def run_simulation(
     # run's dataset (needed by `cov merge`) would be deleted without being rewritten.
     cov_prev_build = last_sim_state.get("cov_emitted_build")
     cov_prev_invocation = last_sim_state.get("cov_emitted_invocation")
+    cov_prev_cwd = last_sim_state.get("cov_emitted_cwd")
     cov_same_build = bool(build_sig) and cov_prev_build == build_sig
     cov_same_invocation = cov_prev_invocation is not None and cov_prev_invocation == invocation_sig
+    try:
+        # Directory ancestry proves nothing: a child `--cwd` dataset is not recreated by a
+        # run in its parent, so historical coverage paths need an exact cwd match.
+        cov_same_cwd = cov_prev_cwd is not None and Path(str(cov_prev_cwd)).expanduser().resolve() == run_dir
+    except OSError:
+        cov_same_cwd = False
 
     def _preserved_provenance() -> dict[str, Any]:
         """Carry emission provenance forward when this run produced no usable output."""
@@ -634,7 +641,12 @@ def run_simulation(
         if not (cov_enabled and cov_same_build):
             return {}
         carried: dict[str, Any] = {"cov_emitted_build": build_sig}
-        for key in ("cov_emitted_path", "cov_emitted_invocation"):
+        for key in (
+            "cov_emitted_path",
+            "cov_emitted_cwd",
+            "cov_emitted_rel",
+            "cov_emitted_invocation",
+        ):
             val = last_sim_state.get(key)
             if val is not None:
                 carried[key] = val
@@ -718,6 +730,7 @@ def run_simulation(
         trace_target.parent.mkdir(parents=True, exist_ok=True)
     cov_scan_paths: list[Path] = [cov_target, default_cov]
     prev_cov_emitted_p: Path | None = None
+    cov_rebased: Path | None = None
     if cov_enabled:
         stale_targets.add(cov_target)
         prev_cov_raw = last_sim_state.get("cov_emitted_path")
@@ -726,26 +739,45 @@ def run_simulation(
                 prev_cov_emitted_p = Path(str(prev_cov_raw)).expanduser().resolve()
             except OSError:
                 prev_cov_emitted_p = None
-        # The default dataset name is purged only when this build and invocation are
-        # known to recreate it *at that path*; otherwise freshness validation protects it.
+        # The default dataset name is purged only when this build, invocation and cwd
+        # are known to recreate it *at that path*; otherwise freshness validation
+        # protects it.
         if (
             cov_same_build
             and cov_same_invocation
+            and cov_same_cwd
             and prev_cov_emitted_p is not None
             and prev_cov_emitted_p == default_cov
         ):
             stale_targets.add(default_cov)
         # This build's recorded emission path is rewritten by this run even when it is
-        # not the configured target; purge it only inside this run directory so its
-        # rewrite is detected by existence (an mtime/size tie cannot hide it).
+        # not the configured target; purge it only for the exact same cwd, so its
+        # rewrite is detected by existence (an mtime/size tie cannot hide it) while a
+        # child or sibling `--cwd` dataset stays untouched.
         if (
             prev_cov_emitted_p is not None
+            and cov_same_build
             and cov_same_invocation
-            and prev_cov_emitted_p.is_relative_to(run_dir)
+            and cov_same_cwd
         ):
             stale_targets.add(prev_cov_emitted_p)
-        if prev_cov_emitted_p is not None and prev_cov_emitted_p not in cov_scan_paths:
-            cov_scan_paths.append(prev_cov_emitted_p)
+            if prev_cov_emitted_p not in cov_scan_paths:
+                cov_scan_paths.append(prev_cov_emitted_p)
+        # Relative provenance is rebased into the active run directory: the compiled
+        # binary writes the same relative path in any --cwd. A rebased path is only
+        # *assumed* to be written by this execution, so it is scanned but never purged.
+        prev_cov_rel = last_sim_state.get("cov_emitted_rel") if cov_same_build else None
+        if prev_cov_rel:
+            try:
+                cov_cand = (run_dir / str(prev_cov_rel)).resolve()
+                if cov_cand.is_relative_to(run_dir):
+                    cov_rebased = cov_cand
+            except OSError:
+                cov_rebased = None
+        if cov_rebased is not None:
+            cov_rebased.parent.mkdir(parents=True, exist_ok=True)
+            if cov_rebased not in cov_scan_paths:
+                cov_scan_paths.append(cov_rebased)
 
     # Trace artifacts may be emitted below the run directory (e.g. `waves/out.vcd`),
     # so freshness scans cover the run root plus the configured/default target dirs.
@@ -890,6 +922,8 @@ def run_simulation(
     cov_emitted_path: Path | None = None
     cov_emitted_build: str | None = None
     cov_emitted_invocation: str | None = None
+    cov_emitted_cwd: str | None = None
+    cov_emitted_rel: str | None = None
     if cov_enabled:
         if cov_relocated_from is not None:
             cov_emitted_path = cov_relocated_from
@@ -898,6 +932,45 @@ def run_simulation(
         if cov_emitted_path is not None:
             cov_emitted_build = build_sig
             cov_emitted_invocation = invocation_sig
+            cov_emitted_cwd = str(run_dir)
+            # Relativity is a property of the compiled output path, not of the current
+            # --dat-file setting: a runtime retarget must not erase what this same build
+            # already taught us, or a later run in another --cwd cannot rebase it.
+            declared_cov = state.get("coverage", {}).get("dat_file", "")
+            declared_cov_absolute = False
+            if declared_cov:
+                try:
+                    declared_cov_absolute = Path(str(declared_cov)).expanduser().is_absolute()
+                except (OSError, ValueError):
+                    declared_cov_absolute = False
+            preserved_cov_rel: str | None = None
+            preserved_cov_absolute = False
+            if cov_same_build:
+                prev_cov_rel_learned = last_sim_state.get("cov_emitted_rel")
+                prev_cov_path_learned = last_sim_state.get("cov_emitted_path")
+                if prev_cov_rel_learned:
+                    try:
+                        cov_expected = (run_dir / str(prev_cov_rel_learned)).resolve()
+                    except OSError:
+                        cov_expected = None
+                    if cov_expected is not None and cov_emitted_path == cov_expected:
+                        preserved_cov_rel = str(prev_cov_rel_learned)
+                elif prev_cov_path_learned:
+                    try:
+                        cov_prev_abs = Path(str(prev_cov_path_learned)).expanduser().resolve()
+                    except OSError:
+                        cov_prev_abs = None
+                    if cov_prev_abs is not None and cov_emitted_path == cov_prev_abs:
+                        preserved_cov_absolute = True
+            if preserved_cov_rel is not None:
+                cov_emitted_rel = preserved_cov_rel
+            elif preserved_cov_absolute:
+                cov_emitted_rel = None
+            elif not declared_cov_absolute:
+                try:
+                    cov_emitted_rel = str(cov_emitted_path.relative_to(run_dir))
+                except ValueError:
+                    cov_emitted_rel = None
         elif cov_same_build:
             # This run produced no dataset: keep what the same compiled binary taught us
             # so a later run can still reconcile its coverage output name.
@@ -906,6 +979,8 @@ def run_simulation(
                 cov_emitted_path = Path(prev_cov_path)
                 cov_emitted_build = build_sig
                 cov_emitted_invocation = last_sim_state.get("cov_emitted_invocation")
+                cov_emitted_cwd = last_sim_state.get("cov_emitted_cwd") or str(run_dir)
+                cov_emitted_rel = last_sim_state.get("cov_emitted_rel")
 
     # The testbench's literal $dumpfile may still use a previous name after a
     # trace-config rename; relocate the single freshly emitted trace artifact
@@ -1032,6 +1107,8 @@ def run_simulation(
         "trace_emitted_build": emitted_build,
         "trace_emitted_invocation": emitted_invocation,
         "cov_emitted_path": str(cov_emitted_path) if cov_emitted_path is not None else None,
+        "cov_emitted_cwd": cov_emitted_cwd,
+        "cov_emitted_rel": cov_emitted_rel,
         "cov_emitted_build": cov_emitted_build,
         "cov_emitted_invocation": cov_emitted_invocation,
     }

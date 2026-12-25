@@ -3456,6 +3456,70 @@ class TestEmissionPurgeGating:
         assert (run_dir / "published.dat").is_file()
         assert not (run_dir / "compiled.dat").exists(), "the rewritten dataset is relocated, not copied"
 
+    def test_child_cwd_dataset_is_not_purged_by_parent_run(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        src_dat = tmp_path / "src.dat"
+        src_dat.write_text(
+            "# SystemC::Coverage-3\n"
+            "C '\x01f\x02dut.sv\x01l\x021\x01type\x02line\x01page\x02v_line/dut\x01h\x02top.dut' 5\n"
+        )
+        # The compiled coverage output is relative, so each --cwd gets its own dataset
+        fake_bin.write_text(f"#!/bin/sh\ncp '{src_dat}' coverage.dat\necho 'RUN_OK'\n")
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="child_cov", top_module="tb", work_dir=str(fake_bin_dir))
+        proj_mod.configure_coverage(sess, enabled=True, mode="all", dat_file="coverage.dat")
+        _record_build(sess, fake_bin)
+
+        child = tmp_path / "runs" / "seed1"
+        r1 = sim_mod.run_simulation(sess, cwd=str(child))
+        assert r1["passed"] is True
+        child_dat = child / "coverage.dat"
+        assert child_dat.is_file()
+
+        parent = tmp_path / "runs"
+        r2 = sim_mod.run_simulation(sess, cwd=str(parent))
+        assert r2["passed"] is True
+        assert r2["coverage_file"] == str(parent / "coverage.dat")
+        assert child_dat.is_file(), "a child --cwd dataset must survive a run in its parent"
+
+    def test_relative_coverage_emission_rebases_into_new_cwd(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        src_dat = tmp_path / "src.dat"
+        src_dat.write_text(
+            "# SystemC::Coverage-3\n"
+            "C '\x01f\x02dut.sv\x01l\x021\x01type\x02line\x01page\x02v_line/dut\x01h\x02top.dut' 5\n"
+        )
+        # The compiled coverage output is a relative custom name
+        fake_bin.write_text(f"#!/bin/sh\ncp '{src_dat}' compiled.dat\necho 'RUN_OK'\n")
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="rebase_cov", top_module="tb", work_dir=str(fake_bin_dir))
+        proj_mod.configure_coverage(sess, enabled=True, mode="all", dat_file="compiled.dat")
+        _record_build(sess, fake_bin)
+
+        run1 = tmp_path / "run1"
+        r1 = sim_mod.run_simulation(sess, cwd=str(run1))
+        assert r1["passed"] is True
+        assert r1["coverage_file"] == str(run1 / "compiled.dat")
+
+        # Retarget and run in another --cwd: the compiled relative path is written there
+        # again and must be discovered and relocated to the new published name
+        proj_mod.configure_coverage(sess, enabled=True, mode="all", dat_file="published.dat")
+        run2 = tmp_path / "run2"
+        r2 = sim_mod.run_simulation(sess, cwd=str(run2))
+        assert r2["passed"] is True
+        assert r2["coverage_file"] == str(run2 / "published.dat")
+        assert (run2 / "published.dat").is_file()
+        assert not (run2 / "compiled.dat").exists(), "the rewritten dataset is relocated, not copied"
+        assert (run1 / "compiled.dat").is_file(), "the earlier cwd's dataset must stay untouched"
+
 
 class TestRunOutputCapture:
     def test_non_utf8_simulator_output_still_yields_a_result(self, tmp_path: Path):
