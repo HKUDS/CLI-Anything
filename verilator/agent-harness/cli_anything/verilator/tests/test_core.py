@@ -3318,7 +3318,7 @@ class TestTraceProvenance:
         assert r3["trace_file"] == str(run_dir / "debug" / "renamed.vcd")
 
 
-class TestCoverageProvenance:
+class TestEmissionPurgeGating:
     def test_plusarg_switch_off_default_keeps_first_dataset(self, tmp_path: Path):
         fake_bin_dir = tmp_path / "obj_dir"
         fake_bin_dir.mkdir(parents=True)
@@ -3367,6 +3367,94 @@ class TestCoverageProvenance:
         assert r3["coverage_file"] is None
         assert (run_dir / "coverage.dat").is_file()
         assert (run_dir / "seed2.dat").is_file()
+
+    def test_custom_emission_keeps_older_build_defaults(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        vcd_body = (
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        src_vcd = tmp_path / "src.vcd"
+        src_vcd.write_text(vcd_body)
+        src_dat = tmp_path / "src.dat"
+        src_dat.write_text(
+            "# SystemC::Coverage-3\n"
+            "C '\x01f\x02dut.sv\x01l\x021\x01type\x02line\x01page\x02v_line/dut\x01h\x02top.dut' 5\n"
+        )
+
+        # Build A emits the format-default waveform and dataset names
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            f"cp '{src_vcd}' sim.vcd\n"
+            f"cp '{src_dat}' coverage.dat\n"
+            "echo 'RUN_OK'\n"
+        )
+        fake_bin.chmod(0o755)
+        sess = Session()
+        proj_mod.create_project(sess, name="custom_keeps_defaults", top_module="tb", work_dir=str(fake_bin_dir))
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="sim.vcd")
+        proj_mod.configure_coverage(sess, enabled=True, mode="all", dat_file="coverage.dat")
+        _record_build(sess, fake_bin)
+        run_dir = tmp_path / "runs"
+        ra = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert ra["passed"] is True
+        assert ra["trace_file"] == str(run_dir / "sim.vcd")
+        assert ra["coverage_file"] == str(run_dir / "coverage.dat")
+
+        # Build B emits custom names; retarget the published filenames to them
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            f"cp '{src_vcd}' rebuilt.vcd\n"
+            f"cp '{src_dat}' rebuilt.dat\n"
+            "echo 'RUN_OK'\n"
+        )
+        st = fake_bin.stat()
+        os.utime(fake_bin, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+        _record_build(sess, fake_bin)
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="rebuilt.vcd")
+        proj_mod.configure_coverage(sess, enabled=True, mode="all", dat_file="rebuilt.dat")
+
+        # B's second run must not delete build A's artifacts: B never writes the defaults
+        for _ in range(2):
+            rb = sim_mod.run_simulation(sess, cwd=str(run_dir))
+            assert rb["passed"] is True
+            assert rb["trace_file"] == str(run_dir / "rebuilt.vcd")
+            assert rb["coverage_file"] == str(run_dir / "rebuilt.dat")
+            assert (run_dir / "sim.vcd").is_file(), "an older build's default waveform must survive"
+            assert (run_dir / "coverage.dat").is_file(), "an older build's default dataset must survive"
+
+    def test_custom_coverage_emission_is_reconciled_after_retarget(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        src_dat = tmp_path / "src.dat"
+        src_dat.write_text(
+            "# SystemC::Coverage-3\n"
+            "C '\x01f\x02dut.sv\x01l\x021\x01type\x02line\x01page\x02v_line/dut\x01h\x02top.dut' 5\n"
+        )
+        # The compiled coverage output is a custom name, not the default
+        fake_bin.write_text(f"#!/bin/sh\ncp '{src_dat}' compiled.dat\necho 'RUN_OK'\n")
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="custom_cov", top_module="tb", work_dir=str(fake_bin_dir))
+        proj_mod.configure_coverage(sess, enabled=True, mode="all", dat_file="compiled.dat")
+        _record_build(sess, fake_bin)
+        run_dir = tmp_path / "runs"
+        r1 = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert r1["passed"] is True
+        assert r1["coverage_file"] == str(run_dir / "compiled.dat")
+
+        # Retarget without rebuilding: the binary still writes compiled.dat, which must be
+        # discovered and relocated to the new published name
+        proj_mod.configure_coverage(sess, enabled=True, mode="all", dat_file="published.dat")
+        r2 = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert r2["passed"] is True
+        assert r2["coverage_file"] == str(run_dir / "published.dat")
+        assert (run_dir / "published.dat").is_file()
+        assert not (run_dir / "compiled.dat").exists(), "the rewritten dataset is relocated, not copied"
 
 
 class TestRunOutputCapture:

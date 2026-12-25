@@ -682,7 +682,22 @@ def run_simulation(
         # $dumpfile path and a plusarg-selected one may have moved off the default path,
         # so this execution would not recreate the earlier waveform. Otherwise the
         # pre-run freshness snapshot protects the file instead.
-        if same_build and same_invocation:
+        # … and the recorded emission must actually *be* the default path: a build that
+        # writes a custom $dumpfile never recreates the default name, so purging it would
+        # delete an older build's or run's waveform that this execution cannot rewrite.
+        prev_emitted_raw = last_sim_state.get("trace_emitted_path")
+        prev_emitted_p: Path | None = None
+        if prev_emitted_raw:
+            try:
+                prev_emitted_p = Path(prev_emitted_raw).expanduser().resolve()
+            except OSError:
+                prev_emitted_p = None
+        if (
+            same_build
+            and same_invocation
+            and prev_emitted_p is not None
+            and prev_emitted_p == default_trace
+        ):
             stale_targets.add(default_trace)
         # A rebased path is only *assumed* to be written by this execution, so it is
         # never purged — cleanup must not delete a waveform the run will not recreate.
@@ -692,27 +707,45 @@ def run_simulation(
         # Purge the path the previous run's binary actually wrote, so its rewrite is
         # detected by existence instead of an mtime/size comparison that can tie
         # within one coarse-clock tick for identical content.
-        prev_emitted = last_sim_state.get("trace_emitted_path")
-        if prev_emitted:
-            try:
-                prev_emitted_p = Path(prev_emitted).expanduser().resolve()
-            except OSError:
-                prev_emitted_p = None
-            if (
-                prev_emitted_p is not None
-                and same_invocation
-                and _previous_path_allowed(prev_emitted_p)
-            ):
-                stale_targets.add(prev_emitted_p)
+        if (
+            prev_emitted_p is not None
+            and same_invocation
+            and _previous_path_allowed(prev_emitted_p)
+        ):
+            stale_targets.add(prev_emitted_p)
         # The scaffold's $dumpfile may point below the run directory; that parent
         # must exist before the simulator starts (relocation happens afterwards).
         trace_target.parent.mkdir(parents=True, exist_ok=True)
+    cov_scan_paths: list[Path] = [cov_target, default_cov]
+    prev_cov_emitted_p: Path | None = None
     if cov_enabled:
         stale_targets.add(cov_target)
+        prev_cov_raw = last_sim_state.get("cov_emitted_path")
+        if cov_same_build and prev_cov_raw:
+            try:
+                prev_cov_emitted_p = Path(str(prev_cov_raw)).expanduser().resolve()
+            except OSError:
+                prev_cov_emitted_p = None
         # The default dataset name is purged only when this build and invocation are
-        # known to recreate it; otherwise freshness validation protects the file.
-        if cov_same_build and cov_same_invocation:
+        # known to recreate it *at that path*; otherwise freshness validation protects it.
+        if (
+            cov_same_build
+            and cov_same_invocation
+            and prev_cov_emitted_p is not None
+            and prev_cov_emitted_p == default_cov
+        ):
             stale_targets.add(default_cov)
+        # This build's recorded emission path is rewritten by this run even when it is
+        # not the configured target; purge it only inside this run directory so its
+        # rewrite is detected by existence (an mtime/size tie cannot hide it).
+        if (
+            prev_cov_emitted_p is not None
+            and cov_same_invocation
+            and prev_cov_emitted_p.is_relative_to(run_dir)
+        ):
+            stale_targets.add(prev_cov_emitted_p)
+        if prev_cov_emitted_p is not None and prev_cov_emitted_p not in cov_scan_paths:
+            cov_scan_paths.append(prev_cov_emitted_p)
 
     # Trace artifacts may be emitted below the run directory (e.g. `waves/out.vcd`),
     # so freshness scans cover the run root plus the configured/default target dirs.
@@ -779,7 +812,7 @@ def run_simulation(
 
     pre_run_cov: dict[Path, tuple[int, int]] = {}
     if cov_enabled:
-        for cov_cand in (cov_target, default_cov):
+        for cov_cand in cov_scan_paths:
             try:
                 cov_st = cov_cand.stat()
             except OSError:
@@ -836,17 +869,23 @@ def run_simulation(
     # wrote the file (purged candidates are absent from the snapshot, unpurged ones
     # must show a changed signature), so a previous run's dataset is never published.
     cov_relocated_from: Path | None = None
-    if cov_enabled and not cov_target.is_file() and default_cov.is_file():
-        try:
-            cov_post = default_cov.stat()
-            cov_sig: tuple[int, int] | None = (cov_post.st_mtime_ns, cov_post.st_size)
-        except OSError:
-            cov_sig = None
-        prev_cov_sig = pre_run_cov.get(default_cov)
-        if cov_sig is not None and (prev_cov_sig is None or cov_sig != prev_cov_sig):
+    if cov_enabled and not cov_target.is_file():
+        fresh_cov: list[Path] = []
+        for cov_cand in cov_scan_paths:
+            if cov_cand == cov_target or not cov_cand.is_file():
+                continue
+            try:
+                cov_post = cov_cand.stat()
+            except OSError:
+                continue
+            cov_sig = (cov_post.st_mtime_ns, cov_post.st_size)
+            prev_cov_sig = pre_run_cov.get(cov_cand)
+            if prev_cov_sig is None or cov_sig != prev_cov_sig:
+                fresh_cov.append(cov_cand)
+        if len(fresh_cov) == 1:
             cov_target.parent.mkdir(parents=True, exist_ok=True)
-            cov_relocated_from = default_cov
-            shutil.move(str(default_cov), str(cov_target))
+            cov_relocated_from = fresh_cov[0]
+            shutil.move(str(fresh_cov[0]), str(cov_target))
 
     cov_emitted_path: Path | None = None
     cov_emitted_build: str | None = None
