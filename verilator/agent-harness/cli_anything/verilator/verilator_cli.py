@@ -524,15 +524,19 @@ def wave_hier(vcd_file: str | None, scope: str | None, pattern: str) -> None:
 @click.option("--from", "start_time", type=int, default=None, help="Start timestamp")
 @click.option("--to", "end_time", type=int, default=None, help="End timestamp")
 @click.option("--radix", type=click.Choice(["hex", "bin", "dec", "raw"]), default="hex")
+@click.option("--limit", type=int, default=1000, help="Max transition samples to return")
 @handle_errors
-def wave_slice(vcd_file: str | None, signals: tuple[str, ...], start_time: int | None, end_time: int | None, radix: str) -> None:
+def wave_slice(vcd_file: str | None, signals: tuple[str, ...], start_time: int | None, end_time: int | None, radix: str, limit: int) -> None:
     """Extract signal values and transitions across a time window [from, to]."""
     vcd = _resolve_vcd_path(vcd_file)
     flat_signals: list[str] = []
     for item in signals:
         flat_signals.extend(s.strip() for s in item.split(",") if s.strip())
-    res = wave_mod.query_slice(vcd, flat_signals, start_time=start_time, end_time=end_time, radix=radix)
-    emit(res, f"Extracted {res['sample_count']} transition sample(s)")
+    res = wave_mod.query_slice(
+        vcd, flat_signals, start_time=start_time, end_time=end_time, radix=radix, max_samples=limit
+    )
+    suffix = " (truncated)" if res.get("truncated") else ""
+    emit(res, f"Extracted {res['sample_count']} transition sample(s){suffix}")
 
 
 @wave.command("find")

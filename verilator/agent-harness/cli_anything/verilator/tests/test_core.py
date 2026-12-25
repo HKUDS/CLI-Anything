@@ -1213,6 +1213,111 @@ class TestWaveformEngine:
         at_10 = wave_mod.query_slice(str(vcd), ["flag"], start_time=10, end_time=10)
         assert at_10["samples"][0]["values"]["top.flag"] == "0x1"
 
+    def test_timeout_terminates_descendant_processes(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        src_vcd = tmp_path / "src.vcd"
+        src_vcd.write_text(
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        # The testbench spawns a child that keeps running after the simulator hangs
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            "if [ -f \"$PWD/second\" ]; then echo 'RUN_OK'; exit 0; fi\n"
+            f"( sleep 2; cp '{src_vcd}' late.vcd ) &\n"
+            "sleep 30\n"
+        )
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="descendants", top_module="tb", work_dir=str(fake_bin_dir))
+        _record_build(sess, fake_bin)
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="late.vcd")
+        run_dir = tmp_path / "desc_runs"
+        with pytest.raises(RuntimeError, match="timed out"):
+            sim_mod.run_simulation(sess, cwd=str(run_dir), timeout_sec=1)
+
+        # A later run must not be contaminated by an orphaned descendant
+        (run_dir / "second").write_text("")
+        res = sim_mod.run_simulation(sess, cwd=str(run_dir), timeout_sec=30)
+        assert res["passed"] is True
+        assert not (run_dir / "late.vcd").exists(), "a surviving descendant wrote an artifact"
+        assert res["trace_file"] is None
+
+    def test_snapshot_stats_known_paths_without_listing(self, tmp_path: Path, monkeypatch):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        fake_bin.write_text("#!/bin/sh\necho 'RUN_OK'\n")
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="no_listing", top_module="tb", work_dir=str(fake_bin_dir))
+        _record_build(sess, fake_bin)
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="sim.vcd")
+        run_dir = tmp_path / "nl_runs"
+        run_dir.mkdir(parents=True)
+        (run_dir / "sim.vcd").write_text(
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+
+        # The directory is searchable but not listable: a listing cannot establish the
+        # baseline, but the known target can still be stat'ed
+        orig_iterdir = Path.iterdir
+
+        def guarded_iterdir(self):
+            if self.resolve() == run_dir.resolve():
+                raise PermissionError(13, "Permission denied")
+            return orig_iterdir(self)
+
+        monkeypatch.setattr(Path, "iterdir", guarded_iterdir)
+        res = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert res["passed"] is True
+        assert res["trace_file"] is None, "an unchanged earlier waveform was published"
+
+    def test_query_slice_truncates_at_max_samples(self, tmp_path: Path):
+        lines = [
+            "$timescale 1ns $end",
+            "$scope module top $end",
+            "$var wire 1 ! a $end",
+            "$upscope $end",
+            "$enddefinitions $end",
+            "#0",
+            "0!",
+        ]
+        for step in range(1, 21):
+            lines += [f"#{step * 10}", "1!" if step % 2 else "0!"]
+        vcd = tmp_path / "many.vcd"
+        vcd.write_text("\n".join(lines) + "\n")
+
+        capped = wave_mod.query_slice(str(vcd), ["a"], max_samples=5)
+        assert capped["sample_count"] == 5
+        assert capped["truncated"] is True
+        full = wave_mod.query_slice(str(vcd), ["a"], max_samples=1000)
+        assert full["sample_count"] == 21
+        assert full["truncated"] is False
+
+    def test_save_project_is_atomic(self, tmp_path: Path, monkeypatch):
+        sess = Session()
+        proj_mod.create_project(sess, name="atomic", top_module="tb")
+        path = tmp_path / "atomic.json"
+        sess.save_project(str(path))
+        original = path.read_text()
+
+        def boom(obj, fh, **kwargs):
+            fh.write('{"truncated": ')
+            raise OSError("disk full")
+
+        monkeypatch.setattr("json.dump", boom)
+        with pytest.raises(OSError):
+            sess.save_project(str(path))
+
+        assert path.read_text() == original, "a failed save destroyed the existing project file"
+        assert not (tmp_path / "atomic.json.tmp").exists()
+
     def test_open_project_invalidates_replaced_artifacts(self, tmp_path: Path, monkeypatch):
         from cli_anything.verilator import verilator_cli
 

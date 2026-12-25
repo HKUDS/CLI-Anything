@@ -473,8 +473,13 @@ def query_slice(
     start_time: int | None = None,
     end_time: int | None = None,
     radix: str = "hex",
+    max_samples: int = 1000,
 ) -> dict[str, Any]:
-    """Extract signal values and transitions within [start_time, end_time]."""
+    """Extract signal values and transitions within [start_time, end_time].
+
+    At most `max_samples` rows are returned; a full-window query on a large waveform
+    would otherwise materialise one dict per event time and exhaust memory.
+    """
     wf = parse_vcd(vcd_path)
     t_start = wf.start_time if start_time is None else start_time
     t_end = wf.end_time if end_time is None else end_time
@@ -489,6 +494,7 @@ def query_slice(
             "window": {"start": t_start, "end": t_end},
             "signals": [s.full_path for s in resolved],
             "sample_count": 0,
+            "truncated": False,
             "samples": [],
         }
 
@@ -500,6 +506,10 @@ def query_slice(
                 event_times.add(t)
 
     sorted_times = sorted(event_times)
+    limit = max(0, max_samples)
+    truncated = len(sorted_times) > limit
+    if truncated:
+        sorted_times = sorted_times[:limit]
     samples: list[dict[str, Any]] = []
     for t in sorted_times:
         row_vals: dict[str, str] = {}
@@ -517,6 +527,7 @@ def query_slice(
         "window": {"start": t_start, "end": t_end},
         "signals": [s.full_path for s in resolved],
         "sample_count": len(samples),
+        "truncated": truncated,
         "samples": samples,
     }
 

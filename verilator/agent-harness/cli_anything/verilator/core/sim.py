@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import signal
 import subprocess
 import time
 from pathlib import Path
@@ -164,11 +165,41 @@ def _run_capture(
     Simulator and tool output may contain arbitrary bytes (e.g. `$write("%c", 8'hff)`
     for UART data); strict text decoding would raise UnicodeDecodeError before the
     return code or artifacts are analysed, losing the result of a successful run.
+
+    The child runs in its own process group so a timeout can terminate descendants as
+    well: a testbench may spawn external processes that would otherwise keep writing
+    artifacts after the simulator itself was killed, contaminating later runs.
     """
-    proc = subprocess.run(cmd, cwd=cwd, capture_output=True, timeout=timeout, check=check)
-    stdout = (proc.stdout or b"").decode("utf-8", errors="replace")
-    stderr = (proc.stderr or b"").decode("utf-8", errors="replace")
-    return subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
+    proc = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+    try:
+        out_b, err_b = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+        try:
+            out_b, err_b = proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            out_b, err_b = b"", b""
+        raise subprocess.TimeoutExpired(
+            cmd,
+            timeout or 0,
+            output=(out_b or b"").decode("utf-8", errors="replace"),
+            stderr=(err_b or b"").decode("utf-8", errors="replace"),
+        ) from None
+    stdout = (out_b or b"").decode("utf-8", errors="replace")
+    stderr = (err_b or b"").decode("utf-8", errors="replace")
+    completed = subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
+    if check and completed.returncode != 0:
+        raise subprocess.CalledProcessError(completed.returncode, cmd, stdout, stderr)
+    return completed
 
 
 def _build_common_args(state: dict[str, Any]) -> list[str]:
@@ -907,6 +938,17 @@ def run_simulation(
                 # Aliases (symlinks) to one freshly written waveform must not count as
                 # separate outputs, so candidates are keyed by their resolved path.
                 found[real] = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+        # Known paths are stat'ed directly: their directory may be searchable but not
+        # listable (mode 0111), so a directory listing cannot establish their baseline
+        # and an unchanged earlier artifact would otherwise look freshly written.
+        for known in known_trace_paths:
+            if known in found:
+                continue
+            try:
+                st = known.stat()
+            except OSError:
+                continue
+            found[known] = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
         return found
 
     # Nothing is deleted before the run. The snapshot records what already existed, so
@@ -945,6 +987,9 @@ def run_simulation(
         elapsed = round(time.monotonic() - t0, 3)
         # Partial artifacts are left on disk (never deleted); they are simply not
         # published, and a later run's freshness check will not mistake them for its own.
+        # The output printed before the hang is kept: a timeout is exactly when the log
+        # matters most.
+        partial = ((exc.stdout or "") + "\n" + (exc.stderr or "")).strip()
         session.snapshot(f"sim_run(timeout={timeout_sec}s)")
         state["last_sim"] = {
             "passed": False,
@@ -953,14 +998,16 @@ def run_simulation(
             "failure_count": 1,
             "trace_file": None,
             "coverage_file": None,
+            "stdout_lines": partial.splitlines() if partial else [],
             # A timeout must not erase where the compiled $dumpfile writes: the next
             # successful run still has to reconcile a retargeted --file.
             **_preserved_provenance(),
             **_preserved_cov_provenance(),
         }
-        raise RuntimeError(
-            f"Simulation timed out after {timeout_sec}s: {' '.join(cmd)}"
-        ) from exc
+        message = f"Simulation timed out after {timeout_sec}s: {' '.join(cmd)}"
+        if partial:
+            message = f"{message}\n{partial}"
+        raise RuntimeError(message) from exc
     elapsed = round(time.monotonic() - t0, 3)
 
     combined_output = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()

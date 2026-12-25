@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -145,8 +146,19 @@ class Session:
         p = Path(target).expanduser().resolve()
         p.parent.mkdir(parents=True, exist_ok=True)
         state.setdefault("metadata", {})["modified"] = datetime.now(timezone.utc).isoformat()
-        with open(p, "w", encoding="utf-8") as fh:
-            json.dump(state, fh, indent=2)
+        # Write to a temporary file and replace atomically: a failure midway (disk full,
+        # interrupt) must not truncate an existing project file and lose its state.
+        tmp = p.with_name(p.name + ".tmp")
+        try:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(state, fh, indent=2)
+            os.replace(tmp, p)
+        except BaseException:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+            raise
         self.project_path = str(p)
         self.modified = False
         return str(p)
