@@ -205,13 +205,17 @@ def _build_type_map(tree: dict[str, Any]) -> dict[str, dict[str, Any]]:
             inner = _resolve(t.get("refDTypep") or t.get("dtypep"), depth + 1)
             if inner is None:
                 return _unsupported_dtype(t)
-            return {
+            resolved = {
                 **inner,
                 "name": t.get("name") or inner.get("name", "logic"),
                 # Keep the resolved keyword so declarations can use a legal base
                 # type even when the typedef itself is out of scope (e.g. `real`).
                 "base_dtype": inner.get("base_dtype") or inner.get("name", "logic"),
             }
+            if inner.get("enum_type"):
+                # Prefer the source-visible typedef name for enum casts
+                resolved["enum_type"] = t.get("name") or inner.get("enum_type")
+            return resolved
         if t.get("type") == "ENUMDTYPE":
             # Enum values are packed vectors of the base type, but a scaffold cannot
             # legally connect a plain vector to an enum port without a cast.
@@ -222,6 +226,7 @@ def _build_type_map(tree: dict[str, Any]) -> dict[str, dict[str, Any]]:
                 **inner,
                 "type_kind": "ENUMDTYPE",
                 "name": t.get("name") or inner.get("name", "logic"),
+                "enum_type": t.get("name") or None,
                 "unsupported": True,
             }
         if t.get("type") in ("STRUCTDTYPE", "UNIONDTYPE"):
@@ -256,7 +261,9 @@ def _build_type_map(tree: dict[str, Any]) -> dict[str, dict[str, Any]]:
             except ValueError:
                 width = 1
         else:
-            width = _NATIVE_INT_WIDTHS.get(t.get("keyword"), 1)
+            keyword = t.get("keyword")
+            # Opaque handle / event dtypes carry no integral width
+            width = None if keyword in ("chandle", "event") else _NATIVE_INT_WIDTHS.get(keyword, 1)
         return {
             "type_kind": t.get("type"),
             "name": t.get("name") or t.get("keyword") or "logic",
@@ -422,6 +429,8 @@ def list_module_ports(session: Session, module_name: str | None = None) -> dict[
                 "base_dtype": tinfo.get("base_dtype") or tinfo["name"],
                 "width": tinfo.get("width"),
                 "value": const_val,
+                "enum_type": tinfo.get("enum_type"),
+                "unsupported": bool(tinfo.get("unsupported", False)),
                 "line": loc["line"],
             })
         elif direction != "NONE" or stmt.get("varType") == "PORT":
@@ -1112,6 +1121,19 @@ def generate_testbench_scaffold(
             else:
                 lines.append(f"    string {ident}{urng};")
             continue
+        if base_dtype in ("chandle", "event"):
+            # Opaque handle / event variables: a logic declaration can never connect
+            # to these ports.
+            urng = f" {p['unpacked']}" if p.get("unpacked") else ""
+            if base_dtype == "chandle":
+                if p["direction"] == "INPUT":
+                    init_v = "'{default: null}" if p.get("unpacked") else "null"
+                    lines.append(f"    chandle {ident}{urng} = {init_v};")
+                else:
+                    lines.append(f"    chandle {ident}{urng};")
+            else:
+                lines.append(f"    event {ident}{urng};")
+            continue
         rng = p["range"]
         if not rng and p.get("width", 1) > 1:
             # Native integral dtypes (int/integer) carry no explicit packed range;
@@ -1148,10 +1170,24 @@ def generate_testbench_scaffold(
         if p.get("var_type") == "LPARAM":
             continue
         pname = p["name"]
+        # Enum / unsupported parameter dtypes cannot take an uncast integral override:
+        # SystemVerilog forbids implicit integral→enum assignment.
+        type_safe = not (p.get("enum_type") or p.get("unsupported"))
         if is_top_dut and pname in proj_params:
+            if not type_safe:
+                raise ValueError(
+                    f"Parameter '{pname}' uses dtype '{p.get('dtype')}' whose override cannot be "
+                    "rendered type-safely in a scaffold. Instantiate the DUT manually or wrap it "
+                    "in a module that exposes a plain integral parameter."
+                )
             param_overrides.append((pname, str(proj_params[pname])))
             seen_params.add(pname)
         elif p.get("value") is not None:
+            if not type_safe:
+                # The DUT default already applies; an uncast override would make the
+                # scaffold invalid SystemVerilog.
+                seen_params.add(pname)
+                continue
             raw_v = str(p["value"])
             v_clean = raw_v.lower()
             # Render literals with the resolved base dtype (a typedef name may hide `string`/`int`)

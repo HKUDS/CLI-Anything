@@ -576,10 +576,25 @@ def run_simulation(
         """
         return same_cwd
 
+    # Relative emission provenance is rebased into the current run directory: the
+    # compiled binary writes the same relative path in any --cwd, and the rebased
+    # path lies inside this run's directory, so touching it cannot affect another run.
+    prev_rel = last_sim_state.get("trace_emitted_rel")
+    rebased_emitted: Path | None = None
+    if prev_rel:
+        try:
+            cand = (run_dir / str(prev_rel)).resolve()
+            if cand.is_relative_to(run_dir):
+                rebased_emitted = cand
+        except OSError:
+            rebased_emitted = None
+
     stale_targets: set[Path] = set()
     if trace_enabled:
         stale_targets.add(trace_target)
         stale_targets.add(default_trace)
+        if rebased_emitted is not None:
+            stale_targets.add(rebased_emitted)
         # Purge the path the previous run's binary actually wrote, so its rewrite is
         # detected by existence instead of an mtime/size comparison that can tie
         # within one coarse-clock tick for identical content.
@@ -620,6 +635,10 @@ def run_simulation(
             continue
         if prev_dir not in trace_scan_dirs and _previous_path_allowed(prev_dir):
             trace_scan_dirs.append(prev_dir)
+    if rebased_emitted is not None:
+        rebased_dir = rebased_emitted.parent
+        if rebased_dir not in trace_scan_dirs:
+            trace_scan_dirs.append(rebased_dir)
 
     def _scan_traces() -> dict[Path, tuple[int, int]]:
         found: dict[Path, tuple[int, int]] = {}
@@ -741,9 +760,14 @@ def run_simulation(
     emitted_dir: Path | None = None
     emitted_cwd = str(run_dir)
     emitted_build: str | None = None
+    emitted_rel: str | None = None
     if emitted_path is not None:
         emitted_dir = emitted_path.parent
         emitted_build = build_sig
+        try:
+            emitted_rel = str(emitted_path.relative_to(run_dir))
+        except ValueError:
+            emitted_rel = None
     elif trace_enabled and build_sig and last_sim_state.get("trace_emitted_build") == build_sig:
         # This run produced no waveform: keep the provenance learned from the same
         # compiled binary so a later run can still reconcile its $dumpfile path.
@@ -755,6 +779,7 @@ def run_simulation(
             emitted_dir = Path(prev_dir) if prev_dir else emitted_path.parent
             emitted_cwd = prev_cwd or str(run_dir)
             emitted_build = build_sig
+            emitted_rel = last_sim_state.get("trace_emitted_rel")
 
     fresh_trace = trace_target if (trace_enabled and trace_target.is_file()) else None
     fresh_cov = cov_target if (cov_enabled and cov_target.is_file()) else None
@@ -786,6 +811,7 @@ def run_simulation(
         "trace_emitted_path": str(emitted_path) if emitted_path is not None else None,
         "trace_emitted_dir": str(emitted_dir) if emitted_dir is not None else None,
         "trace_emitted_cwd": emitted_cwd,
+        "trace_emitted_rel": emitted_rel,
         "trace_emitted_build": emitted_build,
     }
     return result

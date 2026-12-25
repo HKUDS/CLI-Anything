@@ -2857,6 +2857,128 @@ class TestTraceProvenance:
         assert r3["trace_file"] == str(run_dir / "debug" / "renamed.vcd")
         assert (run_dir / "debug" / "renamed.vcd").is_file()
 
+    def test_relative_provenance_rebases_into_new_cwd(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        vcd_body = (
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        src_vcd = tmp_path / "src.vcd"
+        src_vcd.write_text(vcd_body)
+        # The compiled $dumpfile writes a path relative to whatever --cwd is used
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            "mkdir -p waves\n"
+            f"cp '{src_vcd}' waves/initial.vcd\n"
+            "echo 'RUN_OK'\n"
+        )
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="rebase", top_module="tb", work_dir=str(fake_bin_dir))
+        sess.state["last_build"] = {
+            "success": True,
+            "binary": str(fake_bin),
+            "binary_mtime_ns": fake_bin.stat().st_mtime_ns,
+            "elapsed_sec": 0.1,
+        }
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="waves/initial.vcd")
+
+        run1 = tmp_path / "run1"
+        r1 = sim_mod.run_simulation(sess, cwd=str(run1))
+        assert r1["passed"] is True
+        assert r1["trace_file"] == str(run1 / "waves" / "initial.vcd")
+
+        # Retarget the published filename (runtime-only) and run in another directory
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="debug/renamed.vcd")
+        run2 = tmp_path / "run2"
+        r2 = sim_mod.run_simulation(sess, cwd=str(run2))
+        assert r2["passed"] is True
+        assert r2["trace_file"] == str(run2 / "debug" / "renamed.vcd")
+        assert (run2 / "debug" / "renamed.vcd").is_file()
+        # The earlier run's waveform in the other cwd is never touched
+        assert (run1 / "waves" / "initial.vcd").is_file()
+
+
+class TestAstDtypeHandling:
+    @staticmethod
+    def _port(name, direction, dtype, width, rng="", unsupported=False):
+        return {
+            "name": name,
+            "direction": direction,
+            "dtype": dtype,
+            "base_dtype": dtype,
+            "range": rng,
+            "unpacked": "",
+            "width": width,
+            "signed": False,
+            "unsupported": unsupported,
+            "line": 1,
+        }
+
+    def test_enum_parameter_override_is_not_emitted_uncast(self, monkeypatch):
+        params = [
+            {
+                "name": "MODE",
+                "var_type": "GPARAM",
+                "dtype": "mode_t",
+                "base_dtype": "logic",
+                "width": 1,
+                "value": "1'h0",
+                "enum_type": "mode_t",
+                "unsupported": True,
+                "line": 1,
+            },
+            {
+                "name": "WIDTH",
+                "var_type": "GPARAM",
+                "dtype": "int",
+                "base_dtype": "int",
+                "width": 32,
+                "value": "32'sh8",
+                "enum_type": None,
+                "unsupported": False,
+                "line": 2,
+            },
+        ]
+        port_info = {
+            "module": "dut",
+            "ports": [self._port("o", "OUTPUT", "logic", 1)],
+            "parameters": params,
+        }
+        monkeypatch.setattr(ast_mod, "list_module_ports", lambda session, module_name=None: port_info)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="enumparam", top_module="dut")
+        tb = ast_mod.generate_testbench_scaffold(sess)
+        # An uncast integral override on an enum parameter would be invalid SV
+        assert ".MODE(" not in tb["sv_code"]
+        assert ".WIDTH(8)" in tb["sv_code"]
+
+        # An explicit project override cannot be rendered type-safely: reject it
+        sess.state["parameters"] = {"MODE": "1"}
+        with pytest.raises(ValueError, match="cannot be rendered"):
+            ast_mod.generate_testbench_scaffold(sess)
+
+    def test_chandle_and_event_ports_keep_their_dtype(self, monkeypatch):
+        ports = [
+            self._port("handle", "INPUT", "chandle", None),
+            self._port("ev", "OUTPUT", "event", None),
+            self._port("o", "OUTPUT", "logic", 1),
+        ]
+        port_info = {"module": "dut", "ports": ports, "parameters": []}
+        monkeypatch.setattr(ast_mod, "list_module_ports", lambda session, module_name=None: port_info)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="handles", top_module="dut")
+        code = ast_mod.generate_testbench_scaffold(sess)["sv_code"]
+        assert "chandle handle = null;" in code
+        assert "event ev;" in code
+        assert "logic handle" not in code
+        assert ".handle (handle)" in code
+
 
 class TestAstClockInference:
     def test_non_integral_ports_excluded_from_clock_inference(self, monkeypatch):

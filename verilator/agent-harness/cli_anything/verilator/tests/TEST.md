@@ -4,9 +4,9 @@
 
 | File | Test Classes | Test Count | Focus |
 |------|-------------|------------|-------|
-| `test_core.py` | 10 | 81 | Unit tests for project lifecycle, waivers, filelist, diagnostics parser, VCD waveform queries and parser edge cases, simulation execution integrity (including trace emission provenance), AST pin/case/dtype/declaration-identity tracing and clock/reset inference filtering, CLI JSON error handling, coverage.dat fields, GTKWave savefile |
+| `test_core.py` | 11 | 84 | Unit tests for project lifecycle, waivers, filelist, diagnostics parser, VCD waveform queries and parser edge cases, simulation execution integrity (including trace emission provenance and cross-cwd rebasing), AST pin/case/dtype/declaration-identity tracing, clock/reset inference filtering, enum parameter overrides and chandle/event ports, CLI JSON error handling, coverage.dat fields, GTKWave savefile |
 | `test_full_e2e.py` | 3 | 21 | E2E workflows: real Verilator 5.x FIFO simulation, VCD queries, coverage merge/annotate, `--stats`, elaborated AST (`--json-only`) port/driver/load analysis (typedef/enum/struct, instances, timing, guards, system tasks), TB generation (packed/unpacked arrays, native integral, real/real-typedef/string ports, string parameters, escaped identifiers, collision-free instance naming), assertion-failure detection, `.vlt` waiver generation/regeneration (all directive types preserved, activation honoured), CLI subprocess and pure-JSON REPL |
-| **Total** | **13** | **102** | |
+| **Total** | **14** | **105** | |
 
 ## Unit Tests (`test_core.py`)
 
@@ -79,11 +79,16 @@ All unit tests use synthetic in-memory data (`SAMPLE_VCD`, `SAMPLE_COV_DAT`) or 
 ### TestAstDeclarationIdentity (1 test)
 - Declaration identity (`varp` vs `VAR.addr`) decides reference matching before any name fallback, so a declaration whose source name differs from its internal name stays traceable by either spelling while a nested shadow stays excluded (synthetic AST, no backend)
 
-### TestTraceProvenance (1 test)
+### TestTraceProvenance (2 tests)
 - Emission provenance (the path the compiled `$dumpfile` writes) survives a run that produces no waveform, so a later run still reconciles the output after a runtime-only `trace-config --file` retarget; provenance is guarded by build identity
+- Relative emission provenance is rebased into a new `--cwd`, so the retargeted output is reconciled there while the earlier run's waveform stays untouched
 
 ### TestAstClockInference (1 test)
 - Non-integral input ports (`real`, `string`, …), unsupported dtypes, unknown widths, and unpacked arrays are excluded from clock/reset inference, so no bitwise clock stimulus is generated for them
+
+### TestAstDtypeHandling (2 tests)
+- Enum-typed parameters never receive an uncast integral override (defaults are omitted, explicit project overrides are rejected with a clear error), while plain integral overrides still render
+- `chandle` and `event` ports keep their dtype in generated scaffolds (`chandle handle = null;`, `event ev;`) instead of degrading to one-bit `logic`
 
 ### TestCliJsonOutput (1 test)
 - Auto-save persistence failures emit a structured `--json` error with nonzero exit and no preceding success payload (JSON output is buffered until save succeeds)
@@ -137,6 +142,6 @@ python3 -m pytest cli_anything/verilator/tests/ -v
 
 ## Test Results
 
-Latest run: **102 passed** (81 unit + 21 e2e) — Python 3.13.12, pytest 9.0.3, Verilator 5.032.
+Latest run: **105 passed** (84 unit + 21 e2e) — Python 3.13.12, pytest 9.0.3, Verilator 5.032.
 
 Reproduce the full per-test listing with the command above.
