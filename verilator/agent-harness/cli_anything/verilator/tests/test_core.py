@@ -2721,3 +2721,84 @@ class TestCoverageAndGtkw:
         assert "[markername] AHandshake_Cycle" in text
         assert "-AXI_Write_Address" in text
         assert "TOP.tb_top.awvalid" in text
+
+
+class TestAstDeclarationIdentity:
+    def test_identity_wins_over_reference_name(self, tmp_path: Path, monkeypatch):
+        """A declaration whose source name differs from its internal name stays traceable.
+
+        Verilator keeps both spellings and which field holds which varies by version,
+        so reference matching must decide by declaration identity (`varp`) before
+        falling back to names — while a shadowing declaration stays excluded.
+        """
+
+        def ref(name: str, varp: str, access: str) -> dict:
+            return {"type": "VARREF", "name": name, "varp": varp, "access": access, "loc": ""}
+
+        tree = {
+            "miscsp": [],
+            "modulesp": [
+                {
+                    "type": "MODULE",
+                    "name": "m",
+                    "origName": "m",
+                    "stmtsp": [
+                        # module-level declaration: source name in origName, mangled in name
+                        {
+                            "type": "VAR",
+                            "name": "escaped__02ename",
+                            "origName": "escaped.name",
+                            "addr": "(F)",
+                            "direction": "INPUT",
+                            "dtypep": "(G)",
+                            "loc": "",
+                        },
+                        {
+                            "type": "ASSIGNW",
+                            "loc": "",
+                            "lhsp": [ref("escaped__02ename", "(F)", "WR")],
+                            "rhsp": [ref("escaped__02ename", "(F)", "RD")],
+                        },
+                        # nested scope declaring a same-named shadow with its own identity
+                        {
+                            "type": "BEGIN",
+                            "loc": "",
+                            "stmtsp": [
+                                {
+                                    "type": "VAR",
+                                    "name": "escaped.name",
+                                    "origName": "escaped.name",
+                                    "addr": "(Z)",
+                                    "varType": "VAR",
+                                    "dtypep": "(G)",
+                                    "loc": "",
+                                },
+                                {
+                                    "type": "ASSIGNW",
+                                    "loc": "",
+                                    "lhsp": [ref("escaped.name", "(Z)", "WR")],
+                                    "rhsp": [ref("escaped.name", "(Z)", "RD")],
+                                },
+                            ],
+                        },
+                    ],
+                }
+            ],
+        }
+        monkeypatch.setattr(
+            ast_mod,
+            "generate_ast_json",
+            lambda session: (tree, {"files": {}}, tmp_path / "Vm.tree.json"),
+        )
+        sess = Session()
+        proj_mod.create_project(sess, name="ident", top_module="m")
+
+        # Traceable by the source name even though references carry the internal name
+        by_source = ast_mod.trace_signal_drivers_and_loads(sess, signal_name="escaped.name")
+        assert by_source["driver_count"] == 1
+        assert by_source["load_count"] == 1
+
+        # ...and by the internal name; the nested shadow is excluded either way
+        by_internal = ast_mod.trace_signal_drivers_and_loads(sess, signal_name="escaped__02ename")
+        assert by_internal["driver_count"] == 1
+        assert by_internal["load_count"] == 1

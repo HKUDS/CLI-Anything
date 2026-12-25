@@ -77,6 +77,23 @@ def _sv_ident(name: str) -> str:
     return f"\\{name} "
 
 
+# Verilator mangles illegal identifier characters as `__XX` (e.g. `.` -> `__02e`).
+_MANGLED_NAME_RE = re.compile(r"__[0-9a-fA-F]{2}")
+
+
+def _decl_source_name(stmt: dict[str, Any]) -> str:
+    """Original source name of a declaration node.
+
+    Verilator keeps both the source name and an internal mangled form; which of
+    `name` / `origName` holds which differs across versions, so prefer the
+    candidate that is not mangled.
+    """
+    for cand in (stmt.get("name"), stmt.get("origName")):
+        if cand and not _MANGLED_NAME_RE.search(str(cand)):
+            return str(cand)
+    return str(stmt.get("name") or stmt.get("origName") or "")
+
+
 def _collect_cells(
     stmts: list[dict[str, Any]], mod_names: dict[str, str], out: list[dict[str, str]]
 ) -> None:
@@ -84,7 +101,7 @@ def _collect_cells(
     for st in stmts:
         if st.get("type") == "CELL":
             out.append({
-                "instance": st.get("origName") or st.get("name", ""),
+                "instance": _decl_source_name(st),
                 "module": mod_names.get(st.get("modp", ""), st.get("modName", "")),
             })
         for key in ("stmtsp", "bodyp", "thensp", "elsesp", "itemsp"):
@@ -388,7 +405,7 @@ def list_module_ports(session: Session, module_name: str | None = None) -> dict[
             "signed": False,
         })
         loc = _parse_loc(stmt.get("loc", ""), files_map)
-        var_name = stmt.get("origName") or stmt.get("name")
+        var_name = _decl_source_name(stmt)
         direction = stmt.get("direction", "NONE")
 
         if stmt.get("isParam") or stmt.get("varType") in ("GPARAM", "LPARAM"):
@@ -641,13 +658,18 @@ def trace_signal_drivers_and_loads(
         return [r for r in _collect_varrefs(nodes) if r.get("access", "RD") in ("RD", "RW")]
 
     def _is_target(ref: dict[str, Any]) -> bool:
-        """True when a VARREF refers to the traced declaration (identity when known)."""
-        if ref.get("name") != signal_name:
-            return False
+        """True when a VARREF refers to the traced declaration.
+
+        Declaration identity (`varp` against the selected declaration addresses)
+        decides whenever the dump provides it: a declaration whose source name
+        differs from its internal name (escaped identifiers) stays traceable by
+        either spelling, while a shadowing declaration is still excluded. Name
+        matching is only the fallback for dumps without identity links.
+        """
         varp = ref.get("varp")
         if decl_addrs and varp:
             return varp in decl_addrs
-        return True
+        return ref.get("name") == signal_name
 
     def _classify_call_arg_writes(
         nodes: Any, st: dict[str, Any], mod_label: str, proc_kind: str, cond_stack: list[str]
@@ -880,7 +902,7 @@ def trace_signal_drivers_and_loads(
                         "line": loc["line"],
                     })
             elif stype == "CELL":
-                inst_name = st.get("origName") or st.get("name", "")
+                inst_name = _decl_source_name(st)
                 sub_mod = mod_names.get(st.get("modp", ""), st.get("modName", ""))
                 for pin in st.get("pinsp", []):
                     pin_name = pin.get("name", "")
@@ -1155,10 +1177,21 @@ def generate_testbench_scaffold(
         else ""
     )
 
+    # The instance identifier must not collide with any generated signal name
+    # (a legal port may be called `dut`), nor with the module identifiers.
+    used_idents = {_sv_ident(p["name"]) for p in ports} | {str(p["name"]) for p in ports}
+    used_idents |= {tb_ident, dut_ident}
+    inst_name = "dut"
+    if inst_name in used_idents:
+        suffix = 1
+        while f"dut_inst{suffix}" in used_idents:
+            suffix += 1
+        inst_name = f"dut_inst{suffix}"
+
     lines.extend([
         "",
         "    // ── DUT Instantiation ──",
-        f"    {dut_ident}{param_clause} dut (",
+        f"    {dut_ident}{param_clause} {inst_name} (",
     ])
     for idx, p in enumerate(ports):
         comma = "," if idx < len(ports) - 1 else ""

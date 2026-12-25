@@ -872,3 +872,50 @@ class TestCliSubprocess:
             if proc.poll() is None:
                 proc.kill()
                 proc.wait(timeout=10)
+
+
+class TestAstIdentifierHandling:
+    def test_escaped_and_colliding_port_names(self, tmp_path: Path):
+        rtl = tmp_path / "esc_dut.sv"
+        rtl.write_text(
+            "module esc_dut(\n"
+            "    input \\in.a ,\n"
+            "    input dut,\n"
+            "    output \\out.b \n"
+            ");\n"
+            "    assign \\out.b = \\in.a ^ dut;\n"
+            "endmodule\n"
+        )
+        sess = Session()
+        proj_mod.create_project(
+            sess, name="esc_dut", top_module="esc_dut", work_dir=str(tmp_path / "obj_esc")
+        )
+        proj_mod.add_sources(sess, [str(rtl)])
+
+        ports = {p["name"] for p in ast_mod.list_module_ports(sess)["ports"]}
+        # Source names must be exposed, never Verilator's mangled internal form
+        assert ports == {"in.a", "dut", "out.b"}
+
+        tb = ast_mod.generate_testbench_scaffold(sess)
+        code = tb["sv_code"]
+        assert "__02e" not in code
+        assert "logic \\in.a " in code
+        # A port named `dut` must not collide with the instance identifier
+        assert "esc_dut dut (" not in code
+        assert "esc_dut dut_inst1 (" in code
+
+        tb_file = tmp_path / "tb_esc_dut.sv"
+        tb_file.write_text(code)
+        proj_mod.add_sources(sess, [str(tb_file)])
+        proj_mod.set_top_module(sess, tb["tb_module"])
+        lint = sim_mod.run_lint(sess)
+        assert lint["passed"] is True
+
+        # Tracing resolves declarations by their source name
+        sess2 = Session()
+        proj_mod.create_project(
+            sess2, name="esc_trace", top_module="esc_dut", work_dir=str(tmp_path / "obj_esc2")
+        )
+        proj_mod.add_sources(sess2, [str(rtl)])
+        assert ast_mod.trace_signal_drivers_and_loads(sess2, signal_name="in.a")["load_count"] >= 1
+        assert ast_mod.trace_signal_drivers_and_loads(sess2, signal_name="out.b")["driver_count"] >= 1

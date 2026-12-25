@@ -4,9 +4,9 @@
 
 | File | Test Classes | Test Count | Focus |
 |------|-------------|------------|-------|
-| `test_core.py` | 7 | 78 | Unit tests for project lifecycle, waivers, filelist, diagnostics parser, VCD waveform queries and parser edge cases, simulation execution integrity, AST pin/case/dtype/identity tracing, CLI JSON error handling, coverage.dat fields, GTKWave savefile |
-| `test_full_e2e.py` | 2 | 20 | E2E workflows: real Verilator 5.x FIFO simulation, VCD queries, coverage merge/annotate, `--stats`, elaborated AST (`--json-only`) port/driver/load analysis (typedef/enum/struct, instances, timing, guards, system tasks), TB generation (packed/unpacked arrays, native integral, real/real-typedef/string ports, string parameters), assertion-failure detection, `.vlt` waiver generation/regeneration (all directive types preserved, activation honoured), CLI subprocess and pure-JSON REPL |
-| **Total** | **9** | **98** | |
+| `test_core.py` | 8 | 79 | Unit tests for project lifecycle, waivers, filelist, diagnostics parser, VCD waveform queries and parser edge cases, simulation execution integrity, AST pin/case/dtype/declaration-identity tracing, CLI JSON error handling, coverage.dat fields, GTKWave savefile |
+| `test_full_e2e.py` | 3 | 21 | E2E workflows: real Verilator 5.x FIFO simulation, VCD queries, coverage merge/annotate, `--stats`, elaborated AST (`--json-only`) port/driver/load analysis (typedef/enum/struct, instances, timing, guards, system tasks), TB generation (packed/unpacked arrays, native integral, real/real-typedef/string ports, string parameters, escaped identifiers, collision-free instance naming), assertion-failure detection, `.vlt` waiver generation/regeneration (all directive types preserved, activation honoured), CLI subprocess and pure-JSON REPL |
+| **Total** | **10** | **100** | |
 
 ## Unit Tests (`test_core.py`)
 
@@ -76,6 +76,9 @@ All unit tests use synthetic in-memory data (`SAMPLE_VCD`, `SAMPLE_COV_DAT`) or 
 - Parameter names in named overrides are emitted as escaped SystemVerilog identifiers
 - Unpacked array ports are excluded from scalar clock/reset inference and keep their dimensions
 
+### TestAstDeclarationIdentity (1 test)
+- Declaration identity (`varp` vs `VAR.addr`) decides reference matching before any name fallback, so a declaration whose source name differs from its internal name stays traceable by either spelling while a nested shadow stays excluded (synthetic AST, no backend)
+
 ### TestCliJsonOutput (1 test)
 - Auto-save persistence failures emit a structured `--json` error with nonzero exit and no preceding success payload (JSON output is buffered until save succeeds)
 
@@ -116,6 +119,9 @@ E2E tests invoke the real `verilator` and `verilator_coverage` binaries.
 - A failing REPL command answers with structured JSON and the session stays alive
 - In `--json` mode the REPL writes only JSON to stdout (no banner, prompt, or goodbye)
 
+### TestAstIdentifierHandling (1 test)
+- Escaped-identifier ports expose their source name (never Verilator's mangled form), a port named `dut` no longer collides with the instance identifier, the scaffold lints clean against the DUT, and tracing resolves declarations by source name
+
 ## Running
 
 ```bash
@@ -125,6 +131,6 @@ python3 -m pytest cli_anything/verilator/tests/ -v
 
 ## Test Results
 
-Latest run: **98 passed** (78 unit + 20 e2e) — Python 3.13.12, pytest 9.0.3, Verilator 5.032.
+Latest run: **100 passed** (79 unit + 21 e2e) — Python 3.13.12, pytest 9.0.3, Verilator 5.032.
 
 Reproduce the full per-test listing with the command above.
