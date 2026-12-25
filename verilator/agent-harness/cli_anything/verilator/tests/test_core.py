@@ -1420,6 +1420,138 @@ class TestWaveformEngine:
         assert res2["coverage_file"] == str(run2 / "reports" / "published.dat")
         assert (run2 / "reports" / "published.dat").is_file()
 
+    def test_historical_emission_paths_are_never_purged(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        src_vcd = tmp_path / "src.vcd"
+        src_vcd.write_text(
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        src_cov = tmp_path / "src.dat"
+        src_cov.write_text(
+            "# SystemC::Coverage-3\n"
+            "C '\x01f\x02dut.sv\x01l\x021\x01type\x02line\x01page\x02v_line/dut\x01h\x02top.dut' 5\n"
+        )
+        counter = tmp_path / "counter"
+        # The testbench derives artifact names from a run counter, so an unchanged
+        # build/cwd/invocation never proves the previous paths will be recreated
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            f"n=$(cat '{counter}' 2>/dev/null || echo 0)\n"
+            "n=$((n+1))\n"
+            f"echo \"$n\" > '{counter}'\n"
+            f"cp '{src_vcd}' \"run$n.vcd\"\n"
+            f"cp '{src_cov}' \"run$n.dat\"\n"
+            "echo 'RUN_OK'\n"
+        )
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="counter_names", top_module="tb", work_dir=str(fake_bin_dir))
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="run1.vcd")
+        proj_mod.configure_coverage(sess, enabled=True, mode="all", dat_file="run1.dat")
+        sess.state["last_build"] = {
+            "success": True,
+            "binary": str(fake_bin),
+            "binary_mtime_ns": fake_bin.stat().st_mtime_ns,
+            "elapsed_sec": 0.1,
+        }
+        run_dir = tmp_path / "counter_runs"
+        res1 = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert res1["passed"] is True
+        assert res1["trace_file"] == str(run_dir / "run1.vcd")
+        assert res1["coverage_file"] == str(run_dir / "run1.dat")
+
+        # Retarget: run 2 writes run2.* and cannot recreate run1.*
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="published.vcd")
+        proj_mod.configure_coverage(sess, enabled=True, mode="all", dat_file="published.dat")
+        res2 = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert res2["passed"] is True
+        assert (run_dir / "run1.vcd").is_file(), "historical waveform was purged"
+        assert (run_dir / "run1.dat").is_file(), "historical dataset was purged"
+        assert res2["trace_file"] == str(run_dir / "published.vcd")
+        # Coverage discovery of a counter-named dataset is a separate gap (it only
+        # considers configured, default and recorded paths); only its survival is
+        # asserted here.
+
+    def test_enum_array_parameter_override_is_rejected(self, tmp_path: Path, monkeypatch):
+        # A packed array of enum elements must not be overridden with a cast against
+        # the *element* enum type: that narrows the value and changes the DUT
+        tree = {
+            "miscsp": [
+                {
+                    "type": "TYPETABLE",
+                    "typesp": [
+                        {"type": "BASICDTYPE", "addr": "(E)", "name": "logic", "keyword": "logic", "range": "1:0"},
+                        {"type": "ENUMDTYPE", "addr": "(N)", "name": "p::mode_t", "refDTypep": "(E)"},
+                        {"type": "PACKARRAYDTYPE", "addr": "(P)", "declRange": "[1:0]", "refDTypep": "(N)"},
+                    ],
+                }
+            ],
+            "modulesp": [
+                {
+                    "type": "MODULE",
+                    "name": "top",
+                    "origName": "top",
+                    "stmtsp": [
+                        {
+                            "type": "VAR",
+                            "name": "MODES",
+                            "origName": "MODES",
+                            "isParam": True,
+                            "varType": "GPARAM",
+                            "dtypep": "(P)",
+                            "dtypeName": "p::mode_t",
+                            "valuep": [{"type": "CONST", "name": "4'h6"}],
+                            "loc": "",
+                        },
+                        {
+                            "type": "VAR",
+                            "name": "clk",
+                            "origName": "clk",
+                            "direction": "INPUT",
+                            "dtypep": "(E)",
+                            "dtypeName": "logic",
+                            "loc": "",
+                        },
+                    ],
+                }
+            ],
+        }
+        monkeypatch.setattr(
+            ast_mod, "generate_ast_json",
+            lambda session: (tree, {"files": {}}, tmp_path / "Vtop.tree.json"),
+        )
+        sess = Session()
+        proj_mod.create_project(sess, name="enum_array", top_module="top")
+        sess.state["parameters"] = {"MODES": "6"}
+
+        with pytest.raises(ValueError, match="cannot be rendered type-safely"):
+            ast_mod.generate_testbench_scaffold(sess)
+
+    def test_var_id_end_token_wrapped_reference(self, tmp_path: Path):
+        # `$var wire 1 $end` on one line and `flag $end` on the next: the id code is
+        # `$end`, so the declaration is only complete once the reference arrives
+        vcd = tmp_path / "wrapped_end_id.vcd"
+        vcd.write_text(
+            "$timescale 1ns $end\n"
+            "$scope module top $end\n"
+            "$var wire 1 $end\n"
+            "flag $end\n"
+            "$upscope $end\n"
+            "$enddefinitions $end\n"
+            "#0\n"
+            "0$end\n"
+            "#10\n"
+            "1$end\n"
+        )
+        hier = wave_mod.list_hierarchy(str(vcd))
+        assert hier["signal_count"] == 1
+        at_10 = wave_mod.query_slice(str(vcd), ["flag"], start_time=10, end_time=10)
+        assert at_10["samples"][0]["values"]["top.flag"] == "0x1"
+
     def test_trace_alias_does_not_break_publication(self, tmp_path: Path):
         fake_bin_dir = tmp_path / "obj_dir"
         fake_bin_dir.mkdir(parents=True)

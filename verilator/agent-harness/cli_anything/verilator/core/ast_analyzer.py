@@ -197,30 +197,38 @@ def _build_type_map(tree: dict[str, Any]) -> dict[str, dict[str, Any]]:
             elem = _resolve(t.get("refDTypep"), depth + 1)
             if elem is None:
                 return _unsupported_dtype(t)
-            if elem is not None:
-                decl = t.get("declRange", "")
-                count = 1
-                inner = decl.strip("[]")
-                if ":" in inner:
-                    msb_s, lsb_s = inner.split(":", 1)
-                    try:
-                        count = abs(int(msb_s) - int(lsb_s)) + 1
-                    except ValueError:
-                        count = 1
-                elem_width = elem.get("width")
-                total_width = None if elem_width is None else count * elem_width
-                elem_range = elem.get("range", "")
-                if not elem_range and total_width is not None and total_width > 1:
-                    # Composite element without a dumped packed range (e.g. a packed
-                    # struct): flatten to the full resolved width instead of
-                    # emitting a declaration narrowed to the outer dimension.
-                    return {**elem, "range": f"[{total_width - 1}:0]", "width": total_width}
-                return {
+            decl = t.get("declRange", "")
+            count = 1
+            inner = decl.strip("[]")
+            if ":" in inner:
+                msb_s, lsb_s = inner.split(":", 1)
+                try:
+                    count = abs(int(msb_s) - int(lsb_s)) + 1
+                except ValueError:
+                    count = 1
+            elem_width = elem.get("width")
+            total_width = None if elem_width is None else count * elem_width
+            elem_range = elem.get("range", "")
+            if not elem_range and total_width is not None and total_width > 1:
+                # Composite element without a dumped packed range (e.g. a packed
+                # struct): flatten to the full resolved width instead of
+                # emitting a declaration narrowed to the outer dimension.
+                resolved_arr = {**elem, "range": f"[{total_width - 1}:0]", "width": total_width}
+            else:
+                resolved_arr = {
                     **elem,
                     "range": decl + elem_range,
                     # An unknown element width (e.g. struct array) stays unknown
                     "width": total_width,
                 }
+            if elem.get("type_kind") == "ENUMDTYPE" or elem.get("enum_type"):
+                # A cast against the *element* enum type would narrow an array-typed
+                # parameter value (e.g. `p::mode_t [1:0]` with a 4-bit value), silently
+                # changing the elaborated configuration. No type-safe override rendering
+                # exists, so the parameter is rejected instead of offering a scalar cast.
+                resolved_arr["enum_type"] = None
+                resolved_arr["unsupported"] = True
+            return resolved_arr
         if t.get("type") == "REFDTYPE":
             # Typedef reference: size from the target, keep the typedef name
             inner = _resolve(t.get("refDTypep") or t.get("dtypep"), depth + 1)

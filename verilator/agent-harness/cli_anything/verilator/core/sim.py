@@ -717,15 +717,10 @@ def run_simulation(
         # Its parent must exist before the simulator opens its $dumpfile, though.
         if rebased_emitted is not None:
             rebased_emitted.parent.mkdir(parents=True, exist_ok=True)
-        # Purge the path the previous run's binary actually wrote, so its rewrite is
-        # detected by existence instead of an mtime/size comparison that can tie
-        # within one coarse-clock tick for identical content.
-        if (
-            prev_emitted_p is not None
-            and same_invocation
-            and _previous_path_allowed(prev_emitted_p)
-        ):
-            stale_targets.add(prev_emitted_p)
+        # Historical emission paths are never purged: a testbench may derive artifact
+        # names from a run counter or runtime input, so matching build/cwd/invocation
+        # does not prove this execution recreates the previous path. Their rewrites are
+        # discovered by the freshness signature instead (mtime, ctime, size, inode).
         # The scaffold's $dumpfile may point below the run directory; that parent
         # must exist before the simulator starts (relocation happens afterwards).
         trace_target.parent.mkdir(parents=True, exist_ok=True)
@@ -759,13 +754,12 @@ def run_simulation(
         # rewrite is detected by existence (an mtime/size tie cannot hide it) while a
         # child or sibling `--cwd` dataset stays untouched.
         if prev_cov_emitted_p is not None and cov_same_build:
-            # Purging stays restricted to the exact same cwd and invocation, so this
-            # execution is known to recreate the dataset at that path. Scanning is
-            # read-only until a file proves it was rewritten, so this build's *absolute*
-            # emission stays reconcilable after a `--cwd` change — mirroring the
-            # trace-side `_previous_dir_scannable` gate.
-            if cov_same_invocation and cov_same_cwd:
-                stale_targets.add(prev_cov_emitted_p)
+            # Historical coverage emissions are never purged (a testbench may derive the
+            # dataset name from a run counter or runtime input); their rewrites are
+            # discovered by the freshness signature. Scanning is read-only until a file
+            # proves it was rewritten, so this build's *absolute* emission stays
+            # reconcilable after a `--cwd` change — mirroring the trace-side
+            # `_previous_dir_scannable` gate.
             if cov_same_cwd or prev_cov_emitted_p.is_absolute():
                 if prev_cov_emitted_p not in cov_scan_paths:
                     cov_scan_paths.append(prev_cov_emitted_p)
@@ -818,8 +812,8 @@ def run_simulation(
     # directory discovery keeps the .vcd/.fst suffix filter.
     known_trace_paths: set[Path] = {p for p in (prev_emitted_p, rebased_emitted) if p is not None}
 
-    def _scan_traces() -> dict[Path, tuple[int, int]]:
-        found: dict[Path, tuple[int, int]] = {}
+    def _scan_traces() -> dict[Path, tuple[int, ...]]:
+        found: dict[Path, tuple[int, ...]] = {}
         for d in trace_scan_dirs:
             if not d.is_dir():
                 continue
@@ -846,7 +840,7 @@ def run_simulation(
                     continue
                 # Aliases (symlinks) to one freshly written waveform must not count as
                 # separate outputs, so candidates are keyed by their resolved path.
-                found[real] = (st.st_mtime_ns, st.st_size)
+                found[real] = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
         return found
 
     for stale_cand in stale_targets:
@@ -864,16 +858,21 @@ def run_simulation(
     # Snapshot after the purge: purged candidates are then detected as fresh by
     # existence, while unrelated pre-existing traces stay protected by their
     # recorded (mtime, size) signature.
-    pre_run_traces: dict[Path, tuple[int, int]] = _scan_traces() if trace_enabled else {}
+    pre_run_traces: dict[Path, tuple[int, ...]] = _scan_traces() if trace_enabled else {}
 
-    pre_run_cov: dict[Path, tuple[int, int]] = {}
+    pre_run_cov: dict[Path, tuple[int, ...]] = {}
     if cov_enabled:
         for cov_cand in cov_scan_paths:
             try:
                 cov_st = cov_cand.stat()
             except OSError:
                 continue
-            pre_run_cov[cov_cand] = (cov_st.st_mtime_ns, cov_st.st_size)
+            pre_run_cov[cov_cand] = (
+                cov_st.st_mtime_ns,
+                cov_st.st_ctime_ns,
+                cov_st.st_size,
+                cov_st.st_ino,
+            )
 
     t0 = time.monotonic()
     try:
@@ -934,7 +933,7 @@ def run_simulation(
                 cov_post = cov_cand.stat()
             except OSError:
                 continue
-            cov_sig = (cov_post.st_mtime_ns, cov_post.st_size)
+            cov_sig = (cov_post.st_mtime_ns, cov_post.st_ctime_ns, cov_post.st_size, cov_post.st_ino)
             prev_cov_sig = pre_run_cov.get(cov_cand)
             if prev_cov_sig is None or cov_sig != prev_cov_sig:
                 fresh_cov.append(cov_cand)
