@@ -1045,6 +1045,88 @@ class TestWaveformEngine:
         at_10 = wave_mod.query_slice(str(vcd), ["flag"], start_time=10, end_time=10)
         assert at_10["samples"][0]["values"]["top.flag"] == "0x1"
 
+    def test_build_time_candidate_directories_are_created(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        tb_src = tmp_path / "tb.sv"
+        tb_src.write_text(
+            'module tb;\n  initial begin\n    $dumpfile("waves/compiled.vcd");\n  end\nendmodule\n'
+        )
+        src_vcd = tmp_path / "src.vcd"
+        src_vcd.write_text(
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        # The compiled binary opens the nested path itself and fails when it is missing
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            "if [ ! -d waves ]; then echo 'MISSING_DIR'; exit 3; fi\n"
+            f"cp '{src_vcd}' waves/compiled.vcd\n"
+            "echo 'RUN_OK'\n"
+        )
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="cand_dirs", top_module="tb", work_dir=str(fake_bin_dir))
+        sess.state["sources"] = [str(tb_src)]
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="waves/compiled.vcd")
+        sess.state["last_build"] = {
+            "success": True,
+            "binary": str(fake_bin),
+            "binary_mtime_ns": fake_bin.stat().st_mtime_ns,
+            "elapsed_sec": 0.1,
+            "artifact_candidates": sim_mod._build_artifact_candidates(sess.state),
+        }
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="published/wave.vcd")
+        run_dir = tmp_path / "cand_dir_runs"
+        res = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert res["passed"] is True
+        assert res["trace_file"] == str(run_dir / "published" / "wave.vcd")
+        assert (run_dir / "published" / "wave.vcd").is_file()
+
+    def test_build_time_configured_trace_path_is_a_fallback(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        # The dumpfile argument is a constant expression, not a string literal
+        tb_src = tmp_path / "tb.sv"
+        tb_src.write_text(
+            "module tb;\n"
+            '  localparam string DUMP = "waves/compiled.vcd";\n'
+            "  initial begin\n    $dumpfile(DUMP);\n  end\n"
+            "endmodule\n"
+        )
+        src_vcd = tmp_path / "src.vcd"
+        src_vcd.write_text(
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            f"cp '{src_vcd}' waves/compiled.vcd\n"
+            "echo 'RUN_OK'\n"
+        )
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="cfg_fallback", top_module="tb", work_dir=str(fake_bin_dir))
+        sess.state["sources"] = [str(tb_src)]
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="waves/compiled.vcd")
+        sess.state["last_build"] = {
+            "success": True,
+            "binary": str(fake_bin),
+            "binary_mtime_ns": fake_bin.stat().st_mtime_ns,
+            "elapsed_sec": 0.1,
+            "artifact_candidates": sim_mod._build_artifact_candidates(sess.state),
+        }
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="published/wave.vcd")
+        run_dir = tmp_path / "cfg_runs"
+        (run_dir / "waves").mkdir(parents=True)
+        res = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert res["passed"] is True
+        assert res["trace_file"] == str(run_dir / "published" / "wave.vcd")
+
     def test_open_project_invalidates_replaced_artifacts(self, tmp_path: Path, monkeypatch):
         from cli_anything.verilator import verilator_cli
 

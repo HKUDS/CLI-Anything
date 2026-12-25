@@ -139,6 +139,12 @@ def _build_artifact_candidates(state: dict[str, Any]) -> dict[str, list[str]]:
             path = m.group(1)
             if path and path not in traces:
                 traces.append(path)
+    # A testbench may pass a constant expression to $dumpfile (`localparam string DUMP
+    # = "..."; $dumpfile(DUMP);`), so the configured trace path is retained as a
+    # scan-only fallback just like the coverage dataset name.
+    configured_trace = str(state.get("trace", {}).get("file", "") or "")
+    if configured_trace and configured_trace not in traces:
+        traces.append(configured_trace)
     coverage: list[str] = []
     configured = str(state.get("coverage", {}).get("dat_file", "") or "")
     if configured:
@@ -754,6 +760,14 @@ def run_simulation(
             )
         except OSError:
             continue
+    # The compiled binary opens these paths itself, so their parents must exist before
+    # the run — as for the configured and rebased paths.
+    if trace_enabled:
+        for build_cand in build_trace_cands:
+            build_cand.parent.mkdir(parents=True, exist_ok=True)
+    if cov_enabled:
+        for build_cov in build_cov_cands:
+            build_cov.parent.mkdir(parents=True, exist_ok=True)
 
     cov_scan_paths: list[Path] = [cov_target, default_cov]
     prev_cov_emitted_p: Path | None = None
