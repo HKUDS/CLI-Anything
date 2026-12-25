@@ -4,9 +4,9 @@
 
 | File | Test Classes | Test Count | Focus |
 |------|-------------|------------|-------|
-| `test_core.py` | 11 | 87 | Unit tests for project lifecycle, waivers, filelist, diagnostics parser, VCD waveform queries and parser edge cases, simulation execution integrity (including trace emission provenance, declared relativity, and cross-cwd rebasing), AST pin/case/dtype/declaration-identity tracing, clock/reset inference filtering, enum parameter casts and chandle/event ports, CLI JSON error handling, coverage.dat fields, GTKWave savefile |
-| `test_full_e2e.py` | 4 | 22 | E2E workflows: real Verilator 5.x FIFO simulation, VCD queries, coverage merge/annotate, `--stats`, elaborated AST (`--json-only`) port/driver/load analysis (typedef/enum/struct, instances, timing, guards, system tasks), TB generation (packed/unpacked arrays, native integral, real/real-typedef/string ports, string parameters, escaped identifiers, collision-free instance naming, package enum parameter casts), assertion-failure detection, `.vlt` waiver generation/regeneration (all directive types preserved, activation honoured), CLI subprocess and pure-JSON REPL |
-| **Total** | **15** | **109** | |
+| `test_core.py` | 11 | 90 | Unit tests for project lifecycle, waivers, filelist, diagnostics parser, VCD waveform queries and parser edge cases, simulation execution integrity (including trace emission provenance, build-identity gating, declared relativity, and cross-cwd rebasing), AST pin/case/dtype/declaration-identity tracing, clock/reset inference filtering, enum parameter casts and chandle/event ports, scaffold string-literal escaping, CLI JSON error handling, coverage.dat fields, GTKWave savefile |
+| `test_full_e2e.py` | 4 | 23 | E2E workflows: real Verilator 5.x FIFO simulation, VCD queries, coverage merge/annotate, `--stats`, elaborated AST (`--json-only`) port/driver/load analysis (typedef/enum/struct, instances, timing, guards, system tasks), TB generation (packed/unpacked arrays, native integral, real/real-typedef/string ports, string parameters, escaped identifiers and dumpfile literals, collision-free instance naming, package enum parameter casts), assertion-failure detection, `.vlt` waiver generation/regeneration (all directive types preserved, activation honoured), CLI subprocess and pure-JSON REPL |
+| **Total** | **15** | **113** | |
 
 ## Unit Tests (`test_core.py`)
 
@@ -56,7 +56,7 @@ All unit tests use synthetic in-memory data (`SAMPLE_VCD`, `SAMPLE_COV_DAT`) or 
 - Pre-run artifact cleanup failures abort the run instead of publishing the previous run's files as current results
 - When the latest run produced no artifact, automatic resolution/export refuses configured-path fallback to older files (explicit overrides still work)
 
-### TestAstTracing (21 tests)
+### TestAstTracing (22 tests)
 - Bidirectional (`RW`) cell pin references count as both drivers and loads; `RD`/`WR` stay exclusive (synthetic AST, no backend)
 - One-hot `case (1'b1)` item conditions (`state[0]`, `state[1]`) count as `case_item` loads of the selector bus
 - Packed struct dtypes resolve member widths when member dtypes are available
@@ -75,15 +75,18 @@ All unit tests use synthetic in-memory data (`SAMPLE_VCD`, `SAMPLE_COV_DAT`) or 
 - Packed arrays of structs flatten to their full resolved width instead of narrowing to the outer dimension
 - Parameter names in named overrides are emitted as escaped SystemVerilog identifiers
 - Unpacked array ports are excluded from scalar clock/reset inference and keep their dimensions
+- Waveform filenames containing `"` or `\` are emitted as escaped SystemVerilog string literals, so an accepted `--vcd` path never yields invalid SV or a silently changed dump path
 
 ### TestAstDeclarationIdentity (1 test)
 - Declaration identity (`varp` vs `VAR.addr`) decides reference matching before any name fallback, so a declaration whose source name differs from its internal name stays traceable by either spelling while a nested shadow stays excluded (synthetic AST, no backend)
 
-### TestTraceProvenance (4 tests)
+### TestTraceProvenance (6 tests)
 - Emission provenance (the path the compiled `$dumpfile` writes) survives a run that produces no waveform, so a later run still reconciles the output after a runtime-only `trace-config --file` retarget; provenance is guarded by build identity
 - Relative emission provenance is rebased into a new `--cwd`, so the retargeted output is reconciled there while the earlier run's waveform stays untouched
 - Relativity comes from the declared trace configuration, never from containment: an absolute `$dumpfile` inside the first run directory is never rebased into another `--cwd`, and unrelated pre-existing waveforms there survive
 - The rebased emission parent directory is created before the simulator starts, so a `$dumpfile` that cannot create its own parent still runs
+- Emission paths from an older build are never purged or scanned after a rebuild: the new binary writes a different `$dumpfile` path, so the previous build's waveform survives
+- Relativity learned for a build survives a runtime retarget to an absolute `--file`, so a later run in another `--cwd` still rebases the compiled relative path instead of reporting no waveform
 
 ### TestAstClockInference (1 test)
 - Non-integral input ports (`real`, `string`, …), unsupported dtypes, unknown widths, and unpacked arrays are excluded from clock/reset inference, so no bitwise clock stimulus is generated for them
@@ -109,7 +112,7 @@ All unit tests use synthetic in-memory data (`SAMPLE_VCD`, `SAMPLE_COV_DAT`) or 
 
 E2E tests invoke the real `verilator` and `verilator_coverage` binaries.
 
-### TestRealVerilatorPipeline (14 tests)
+### TestRealVerilatorPipeline (15 tests)
 - **`test_full_soc_fifo_verification_flow`**: Full SoC FIFO verification: lint, build, run, VCD hierarchy/slice/find/check-x queries, coverage merge/annotate, `--stats`, and `cov summary`
 - **`test_ast_analysis_tbgen_and_waiver_generation`**: Runs `verilator --json-only` with `-GWIDTH=16`, verifies elaborated port widths (`[15:0]`), traces signal fan-in drivers and fan-out loads (`ast trace`), auto-generates a SystemVerilog testbench scaffold (`ast tbgen`), and validates automatic `.vlt` waiver creation via `verilator --waiver-output`
 - **`test_ast_typedef_enum_struct_ports`**: Typedef'd ports resolve through `REFDTYPE` (vector and unpacked-array typedefs), enums report their base width as unsupported for scaffolding, and struct ports with undumped member dtypes report unknown width instead of one bit
@@ -124,6 +127,7 @@ E2E tests invoke the real `verilator` and `verilator_coverage` binaries.
 - **`test_ast_string_ports`**: String ports are declared as `string` variables with an empty-string initializer and the generated scaffold lints clean against the DUT
 - **`test_waiver_regeneration_preserves_all_directives`**: Regeneration keeps every prior directive (`lint_on`, `coverage_off`, …) with its original relative order, appending only newly generated rules
 - **`test_waiver_activation_of_retained_suggestion`**: Regenerating with `--activate` activates a retained commented suggestion instead of deduplicating it away
+- **`test_tbgen_escaped_dumpfile_compiles`**: A `--vcd` filename containing a quote and a backslash is emitted as an escaped SV string literal, and the generated scaffold lints clean on real Verilator
 
 ### TestCliSubprocess (6 tests)
 - Verifies `cli-anything-verilator --json` subprocess execution for `sim version` and `project new`
@@ -148,6 +152,6 @@ python3 -m pytest cli_anything/verilator/tests/ -v
 
 ## Test Results
 
-Latest run: **109 passed** (87 unit + 22 e2e) — Python 3.13.12, pytest 9.0.3, Verilator 5.032.
+Latest run: **113 passed** (90 unit + 23 e2e) — Python 3.13.12, pytest 9.0.3, Verilator 5.032.
 
 Reproduce the full per-test listing with the command above.

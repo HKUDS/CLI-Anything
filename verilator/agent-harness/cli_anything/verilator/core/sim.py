@@ -567,19 +567,30 @@ def run_simulation(
     except OSError:
         same_cwd = False
 
+    # Emission provenance belongs to the binary that produced it: after a rebuild the
+    # compiled $dumpfile path may differ, so an older build's paths must never be
+    # purged or scanned for this build (this run would not recreate those files).
+    last_build_state = state.get("last_build")
+    build_sig: str | None = None
+    if isinstance(last_build_state, dict) and last_build_state.get("binary"):
+        build_sig = f"{last_build_state.get('binary')}:{last_build_state.get('binary_mtime_ns')}"
+    same_build = bool(build_sig) and last_sim_state.get("trace_emitted_build") == build_sig
+
     def _previous_path_allowed(candidate: Path) -> bool:
-        """Previous-run trace paths may only be touched by the same run directory.
+        """Previous-run trace paths may only be touched by this build in this run directory.
 
         Emission provenance decides, not directory ancestry: a sibling, parent, or
         child `--cwd` keeps its waveform, while the same cwd may still reconcile an
-        absolute dump directory outside it.
+        absolute dump directory outside it. Build identity must match as well: a
+        rebuilt binary writes a different $dumpfile path and would not recreate the
+        older build's waveform, so deleting it would lose data silently.
         """
-        return same_cwd
+        return same_cwd and same_build
 
     # Relative emission provenance is rebased into the current run directory: the
     # compiled binary writes the same relative path in any --cwd, and the rebased
     # path lies inside this run's directory, so touching it cannot affect another run.
-    prev_rel = last_sim_state.get("trace_emitted_rel")
+    prev_rel = last_sim_state.get("trace_emitted_rel") if same_build else None
     rebased_emitted: Path | None = None
     if prev_rel:
         try:
@@ -753,12 +764,8 @@ def run_simulation(
             emitted_path = trace_target
 
     # Provenance describes where the *compiled* $dumpfile writes, so it is guarded by
-    # build identity: it survives runs that emit nothing (a later run can still
-    # reconcile the path) and is dropped after a rebuild.
-    last_build_state = state.get("last_build")
-    build_sig: str | None = None
-    if isinstance(last_build_state, dict) and last_build_state.get("binary"):
-        build_sig = f"{last_build_state.get('binary')}:{last_build_state.get('binary_mtime_ns')}"
+    # build identity (computed before the run): it survives runs that emit nothing (a
+    # later run can still reconcile the path) and is dropped after a rebuild.
 
     # Relativity is taken from the declared trace configuration, never inferred from
     # containment: an absolute $dumpfile that happens to sit inside this run directory
@@ -778,12 +785,38 @@ def run_simulation(
     if emitted_path is not None:
         emitted_dir = emitted_path.parent
         emitted_build = build_sig
-        if not declared_absolute:
+        # Relativity is a property of the compiled $dumpfile path, not of the current
+        # --file setting: a runtime retarget must not erase what this same build
+        # already taught us, or a later run in another --cwd cannot rebase it.
+        preserved_rel: str | None = None
+        preserved_absolute = False
+        if same_build:
+            prev_learned_rel = last_sim_state.get("trace_emitted_rel")
+            prev_learned_path = last_sim_state.get("trace_emitted_path")
+            if prev_learned_rel:
+                try:
+                    expected = (run_dir / str(prev_learned_rel)).resolve()
+                except OSError:
+                    expected = None
+                if expected is not None and emitted_path == expected:
+                    preserved_rel = str(prev_learned_rel)
+            elif prev_learned_path:
+                try:
+                    prev_abs_p = Path(str(prev_learned_path)).expanduser().resolve()
+                except OSError:
+                    prev_abs_p = None
+                if prev_abs_p is not None and emitted_path == prev_abs_p:
+                    preserved_absolute = True
+        if preserved_rel is not None:
+            emitted_rel = preserved_rel
+        elif preserved_absolute:
+            emitted_rel = None
+        elif not declared_absolute:
             try:
                 emitted_rel = str(emitted_path.relative_to(run_dir))
             except ValueError:
                 emitted_rel = None
-    elif trace_enabled and build_sig and last_sim_state.get("trace_emitted_build") == build_sig:
+    elif trace_enabled and same_build:
         # This run produced no waveform: keep the provenance learned from the same
         # compiled binary so a later run can still reconcile its $dumpfile path.
         prev_path = last_sim_state.get("trace_emitted_path")

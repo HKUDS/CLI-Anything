@@ -720,6 +720,30 @@ class TestRealVerilatorPipeline:
         lint = sim_mod.run_lint(sess)
         assert lint["passed"] is True
 
+    def test_tbgen_escaped_dumpfile_compiles(self, tmp_path: Path):
+        rtl = tmp_path / "esc_dut.sv"
+        rtl.write_text(
+            "module esc_dut(input logic clk, output logic q);\n"
+            "    always_ff @(posedge clk) q <= ~q;\n"
+            "endmodule\n"
+        )
+        sess = Session()
+        proj_mod.create_project(
+            sess, name="esc_dut", top_module="esc_dut", work_dir=str(tmp_path / "obj_esc")
+        )
+        proj_mod.add_sources(sess, [str(rtl)])
+
+        # A legal filename with a quote and a backslash must produce valid SystemVerilog
+        tb = ast_mod.generate_testbench_scaffold(sess, vcd_name='waves/a"b\\c.vcd')
+        assert '$dumpfile("waves/a\\"b\\\\c.vcd");' in tb["sv_code"]
+
+        tb_file = tmp_path / "tb_esc_dut.sv"
+        tb_file.write_text(tb["sv_code"])
+        proj_mod.add_sources(sess, [str(tb_file)])
+        proj_mod.set_top_module(sess, "tb_esc_dut")
+        lint = sim_mod.run_lint(sess)
+        assert lint["passed"] is True
+
 
 class TestCliSubprocess:
     def test_cli_json_commands(self, tmp_path: Path):

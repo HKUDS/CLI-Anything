@@ -1499,6 +1499,39 @@ class TestWaveformEngine:
 
 
 class TestAstTracing:
+    def test_tbgen_escapes_dumpfile_string_literal(self, tmp_path: Path, monkeypatch):
+        tree = {
+            "miscsp": [],
+            "modulesp": [
+                {
+                    "type": "MODULE",
+                    "name": "dut",
+                    "origName": "dut",
+                    "stmtsp": [
+                        {
+                            "type": "VAR",
+                            "name": "clk",
+                            "origName": "clk",
+                            "direction": "INPUT",
+                            "dtypep": None,
+                            "loc": "",
+                        }
+                    ],
+                }
+            ],
+        }
+        monkeypatch.setattr(
+            ast_mod, "generate_ast_json",
+            lambda session: (tree, {"files": {}}, tmp_path / "Vdut.tree.json"),
+        )
+        sess = Session()
+        proj_mod.create_project(sess, name="escape", top_module="dut")
+
+        # A legal filename containing a quote and a backslash must stay usable
+        tb = ast_mod.generate_testbench_scaffold(sess, vcd_name='waves/a"b\\c.vcd')
+        assert '$dumpfile("waves/a\\"b\\\\c.vcd");' in tb["sv_code"]
+        assert '$dumpfile("waves/a"b\\c.vcd");' not in tb["sv_code"]
+
     def test_cell_pin_rw_counts_as_driver_and_load(self, tmp_path: Path, monkeypatch):
         tree = {
             "miscsp": [],
@@ -2984,6 +3017,108 @@ class TestTraceProvenance:
         assert r2["passed"] is True
         assert r2["trace_file"] == str(run2 / "debug" / "renamed.vcd")
         assert (run2 / "debug" / "renamed.vcd").is_file()
+
+    def test_rebuild_does_not_purge_older_build_waveform(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        vcd_body = (
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        src_vcd = tmp_path / "src.vcd"
+        src_vcd.write_text(vcd_body)
+        # Build A dumps waves/old.vcd
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            "mkdir -p waves\n"
+            f"cp '{src_vcd}' waves/old.vcd\n"
+            "echo 'RUN_OK'\n"
+        )
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="rebuild", top_module="tb", work_dir=str(fake_bin_dir))
+        sess.state["last_build"] = {
+            "success": True,
+            "binary": str(fake_bin),
+            "binary_mtime_ns": fake_bin.stat().st_mtime_ns,
+            "elapsed_sec": 0.1,
+        }
+        run_dir = tmp_path / "runs"
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="waves/old.vcd")
+        r1 = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert r1["passed"] is True
+        old_wave = run_dir / "waves" / "old.vcd"
+        assert old_wave.is_file()
+
+        # Rebuild: the new binary dumps a different $dumpfile path
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            "mkdir -p debug\n"
+            f"cp '{src_vcd}' debug/new.vcd\n"
+            "echo 'RUN_OK'\n"
+        )
+        st = fake_bin.stat()
+        os.utime(fake_bin, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+        sess.state["last_build"]["binary_mtime_ns"] = fake_bin.stat().st_mtime_ns
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="debug/new.vcd")
+
+        r2 = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert r2["passed"] is True
+        assert r2["trace_file"] == str(run_dir / "debug" / "new.vcd")
+        # The older build's waveform must survive: this run never recreates it
+        assert old_wave.is_file(), "a rebuilt binary must not purge an older build's waveform"
+
+    def test_retarget_to_absolute_preserves_learned_relativity(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        vcd_body = (
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        src_vcd = tmp_path / "src.vcd"
+        src_vcd.write_text(vcd_body)
+        # The compiled $dumpfile writes a path relative to whatever --cwd is used
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            "mkdir -p waves\n"
+            f"cp '{src_vcd}' waves/initial.vcd\n"
+            "echo 'RUN_OK'\n"
+        )
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="relkeep", top_module="tb", work_dir=str(fake_bin_dir))
+        sess.state["last_build"] = {
+            "success": True,
+            "binary": str(fake_bin),
+            "binary_mtime_ns": fake_bin.stat().st_mtime_ns,
+            "elapsed_sec": 0.1,
+        }
+        run_a = tmp_path / "run_a"
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="waves/initial.vcd")
+        r1 = sim_mod.run_simulation(sess, cwd=str(run_a))
+        assert r1["passed"] is True
+        assert sess.state["last_sim"]["trace_emitted_rel"] == "waves/initial.vcd"
+
+        # Retarget the published filename to an ABSOLUTE path without rebuilding
+        abs_target = tmp_path / "published" / "out.vcd"
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file=str(abs_target))
+
+        # Middle run in the original cwd must keep the relativity learned for this build
+        r2 = sim_mod.run_simulation(sess, cwd=str(run_a))
+        assert r2["passed"] is True
+        assert r2["trace_file"] == str(abs_target)
+        assert sess.state["last_sim"]["trace_emitted_rel"] == "waves/initial.vcd"
+
+        # Final run in a new cwd rebases the preserved relative path
+        run_b = tmp_path / "run_b"
+        r3 = sim_mod.run_simulation(sess, cwd=str(run_b))
+        assert r3["passed"] is True
+        assert r3["trace_file"] == str(abs_target)
+        assert abs_target.is_file()
 
 
 class TestAstDtypeHandling:

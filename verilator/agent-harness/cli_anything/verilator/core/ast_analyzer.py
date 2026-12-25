@@ -77,6 +77,16 @@ def _sv_ident(name: str) -> str:
     return f"\\{name} "
 
 
+def _sv_string_literal(value: str) -> str:
+    """Render a SystemVerilog string literal with quotes and backslashes escaped.
+
+    Filenames accepted by `--vcd` may legally contain `"` or `\\`; interpolating them
+    verbatim would emit invalid SystemVerilog or silently change the dumped path.
+    """
+    escaped = str(value).replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
 # Verilator mangles illegal identifier characters as `__XX` (e.g. `.` -> `__02e`).
 _MANGLED_NAME_RE = re.compile(r"__[0-9a-fA-F]{2}")
 
@@ -1276,7 +1286,7 @@ def generate_testbench_scaffold(
         "",
         "    // ── Stimulus & Waveform Dump ──",
         "    initial begin",
-        f'        $dumpfile("{resolved_vcd}");',
+        f"        $dumpfile({_sv_string_literal(resolved_vcd)});",
         f"        $dumpvars(0, {tb_ident});",
     ])
     if rst_port:
@@ -1287,7 +1297,7 @@ def generate_testbench_scaffold(
     else:
         lines.append("        #100;")
     lines.extend([
-        f'        $display("TB_SCAFFOLD_DONE: {tb_name} finished at t=%0t", $time);',
+        f"        $display({_sv_string_literal(f'TB_SCAFFOLD_DONE: {tb_name} finished at t=%0t')}, $time);",
         "        $finish;",
         "    end",
         "endmodule",
