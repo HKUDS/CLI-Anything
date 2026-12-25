@@ -576,6 +576,31 @@ def run_simulation(
         build_sig = f"{last_build_state.get('binary')}:{last_build_state.get('binary_mtime_ns')}"
     same_build = bool(build_sig) and last_sim_state.get("trace_emitted_build") == build_sig
 
+    # Runtime invocation provenance: a testbench may pick its $dumpfile through a
+    # plusarg, so the same build and cwd do not guarantee the next execution
+    # recreates the previous path. Historical emission paths are only purged when
+    # the invocation matches, so per-run waveform archives survive.
+    invocation_sig = f"seed={seed!r};plusargs={list(plusargs or [])!r}"
+    prev_invocation = last_sim_state.get("trace_emitted_invocation")
+    same_invocation = prev_invocation is not None and prev_invocation == invocation_sig
+
+    def _preserved_provenance() -> dict[str, Any]:
+        """Carry emission provenance forward when this run produced no usable output."""
+        if not (trace_enabled and same_build):
+            return {}
+        carried: dict[str, Any] = {"trace_emitted_build": build_sig}
+        for key in (
+            "trace_emitted_path",
+            "trace_emitted_dir",
+            "trace_emitted_cwd",
+            "trace_emitted_rel",
+            "trace_emitted_invocation",
+        ):
+            val = last_sim_state.get(key)
+            if val is not None:
+                carried[key] = val
+        return carried
+
     def _previous_path_allowed(candidate: Path) -> bool:
         """Previous-run trace paths may only be touched by this build in this run directory.
 
@@ -618,7 +643,11 @@ def run_simulation(
                 prev_emitted_p = Path(prev_emitted).expanduser().resolve()
             except OSError:
                 prev_emitted_p = None
-            if prev_emitted_p is not None and _previous_path_allowed(prev_emitted_p):
+            if (
+                prev_emitted_p is not None
+                and same_invocation
+                and _previous_path_allowed(prev_emitted_p)
+            ):
                 stale_targets.add(prev_emitted_p)
         # The scaffold's $dumpfile may point below the run directory; that parent
         # must exist before the simulator starts (relocation happens afterwards).
@@ -715,6 +744,9 @@ def run_simulation(
             "failure_count": 1,
             "trace_file": None,
             "coverage_file": None,
+            # A timeout must not erase where the compiled $dumpfile writes: the next
+            # successful run still has to reconcile a retargeted --file.
+            **_preserved_provenance(),
         }
         raise RuntimeError(
             f"Simulation timed out after {timeout_sec}s: {' '.join(cmd)}"
@@ -782,9 +814,11 @@ def run_simulation(
     emitted_cwd = str(run_dir)
     emitted_build: str | None = None
     emitted_rel: str | None = None
+    emitted_invocation: str | None = None
     if emitted_path is not None:
         emitted_dir = emitted_path.parent
         emitted_build = build_sig
+        emitted_invocation = invocation_sig
         # Relativity is a property of the compiled $dumpfile path, not of the current
         # --file setting: a runtime retarget must not erase what this same build
         # already taught us, or a later run in another --cwd cannot rebase it.
@@ -828,6 +862,7 @@ def run_simulation(
             emitted_cwd = prev_cwd or str(run_dir)
             emitted_build = build_sig
             emitted_rel = last_sim_state.get("trace_emitted_rel")
+            emitted_invocation = last_sim_state.get("trace_emitted_invocation")
 
     fresh_trace = trace_target if (trace_enabled and trace_target.is_file()) else None
     fresh_cov = cov_target if (cov_enabled and cov_target.is_file()) else None
@@ -861,5 +896,6 @@ def run_simulation(
         "trace_emitted_cwd": emitted_cwd,
         "trace_emitted_rel": emitted_rel,
         "trace_emitted_build": emitted_build,
+        "trace_emitted_invocation": emitted_invocation,
     }
     return result

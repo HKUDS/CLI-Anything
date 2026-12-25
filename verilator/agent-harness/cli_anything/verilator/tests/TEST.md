@@ -4,9 +4,9 @@
 
 | File | Test Classes | Test Count | Focus |
 |------|-------------|------------|-------|
-| `test_core.py` | 11 | 90 | Unit tests for project lifecycle, waivers, filelist, diagnostics parser, VCD waveform queries and parser edge cases, simulation execution integrity (including trace emission provenance, build-identity gating, declared relativity, and cross-cwd rebasing), AST pin/case/dtype/declaration-identity tracing, clock/reset inference filtering, enum parameter casts and chandle/event ports, scaffold string-literal escaping, CLI JSON error handling, coverage.dat fields, GTKWave savefile |
+| `test_core.py` | 11 | 92 | Unit tests for project lifecycle, waivers, filelist, diagnostics parser, VCD waveform queries and parser edge cases, simulation execution integrity (including trace emission provenance, build-identity and invocation gating, declared relativity, cross-cwd rebasing, and timeout preservation), AST pin/case/dtype/declaration-identity tracing, clock/reset inference filtering, enum parameter casts and chandle/event ports, scaffold string-literal escaping, CLI JSON error handling, coverage.dat fields, GTKWave savefile |
 | `test_full_e2e.py` | 4 | 23 | E2E workflows: real Verilator 5.x FIFO simulation, VCD queries, coverage merge/annotate, `--stats`, elaborated AST (`--json-only`) port/driver/load analysis (typedef/enum/struct, instances, timing, guards, system tasks), TB generation (packed/unpacked arrays, native integral, real/real-typedef/string ports, string parameters, escaped identifiers and dumpfile literals, collision-free instance naming, package enum parameter casts), assertion-failure detection, `.vlt` waiver generation/regeneration (all directive types preserved, activation honoured), CLI subprocess and pure-JSON REPL |
-| **Total** | **15** | **113** | |
+| **Total** | **15** | **115** | |
 
 ## Unit Tests (`test_core.py`)
 
@@ -80,13 +80,15 @@ All unit tests use synthetic in-memory data (`SAMPLE_VCD`, `SAMPLE_COV_DAT`) or 
 ### TestAstDeclarationIdentity (1 test)
 - Declaration identity (`varp` vs `VAR.addr`) decides reference matching before any name fallback, so a declaration whose source name differs from its internal name stays traceable by either spelling while a nested shadow stays excluded (synthetic AST, no backend)
 
-### TestTraceProvenance (6 tests)
+### TestTraceProvenance (8 tests)
 - Emission provenance (the path the compiled `$dumpfile` writes) survives a run that produces no waveform, so a later run still reconciles the output after a runtime-only `trace-config --file` retarget; provenance is guarded by build identity
 - Relative emission provenance is rebased into a new `--cwd`, so the retargeted output is reconciled there while the earlier run's waveform stays untouched
 - Relativity comes from the declared trace configuration, never from containment: an absolute `$dumpfile` inside the first run directory is never rebased into another `--cwd`, and unrelated pre-existing waveforms there survive
 - The rebased emission parent directory is created before the simulator starts, so a `$dumpfile` that cannot create its own parent still runs
 - Emission paths from an older build are never purged or scanned after a rebuild: the new binary writes a different `$dumpfile` path, so the previous build's waveform survives
 - Relativity learned for a build survives a runtime retarget to an absolute `--file`, so a later run in another `--cwd` still rebases the compiled relative path instead of reporting no waveform
+- A changed runtime invocation (plusarg-selected `$dumpfile`) never purges the previous invocation's waveform archive
+- A timeout preserves same-build emission provenance, so the next successful run still reconciles a retargeted `--file`
 
 ### TestAstClockInference (1 test)
 - Non-integral input ports (`real`, `string`, …), unsupported dtypes, unknown widths, and unpacked arrays are excluded from clock/reset inference, so no bitwise clock stimulus is generated for them
@@ -152,6 +154,6 @@ python3 -m pytest cli_anything/verilator/tests/ -v
 
 ## Test Results
 
-Latest run: **113 passed** (90 unit + 23 e2e) — Python 3.13.12, pytest 9.0.3, Verilator 5.032.
+Latest run: **115 passed** (92 unit + 23 e2e) — Python 3.13.12, pytest 9.0.3, Verilator 5.032.
 
 Reproduce the full per-test listing with the command above.

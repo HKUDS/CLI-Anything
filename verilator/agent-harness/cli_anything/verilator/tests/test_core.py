@@ -3120,6 +3120,96 @@ class TestTraceProvenance:
         assert r3["trace_file"] == str(abs_target)
         assert abs_target.is_file()
 
+    def test_plusarg_change_preserves_prior_waveform(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        vcd_body = (
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        src_vcd = tmp_path / "src.vcd"
+        src_vcd.write_text(vcd_body)
+        # The testbench selects its $dumpfile through a plusarg
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            "out=\"\"\n"
+            "for a in \"$@\"; do\n"
+            "  case \"$a\" in\n"
+            "    +DUMPFILE=*) out=\"${a#+DUMPFILE=}\" ;;\n"
+            "  esac\n"
+            "done\n"
+            f"cp '{src_vcd}' \"$out\"\n"
+            "echo 'RUN_OK'\n"
+        )
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="plusarg", top_module="tb", work_dir=str(fake_bin_dir))
+        sess.state["last_build"] = {
+            "success": True,
+            "binary": str(fake_bin),
+            "binary_mtime_ns": fake_bin.stat().st_mtime_ns,
+            "elapsed_sec": 0.1,
+        }
+        run_dir = tmp_path / "runs"
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="seed1.vcd")
+        r1 = sim_mod.run_simulation(sess, cwd=str(run_dir), plusargs=["+DUMPFILE=seed1.vcd"])
+        assert r1["passed"] is True
+        assert r1["trace_file"] == str(run_dir / "seed1.vcd")
+
+        # A different plusarg means this execution never recreates the earlier path
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="seed2.vcd")
+        r2 = sim_mod.run_simulation(sess, cwd=str(run_dir), plusargs=["+DUMPFILE=seed2.vcd"])
+        assert r2["passed"] is True
+        assert r2["trace_file"] == str(run_dir / "seed2.vcd")
+        assert (run_dir / "seed1.vcd").is_file(), "a changed invocation must not purge the prior archive"
+
+    def test_timeout_preserves_emission_provenance(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        vcd_body = (
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        src_vcd = tmp_path / "src.vcd"
+        src_vcd.write_text(vcd_body)
+        # A `slow` marker makes the run hang until the harness times it out
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            "if [ -f slow ]; then sleep 30; fi\n"
+            "mkdir -p waves\n"
+            f"cp '{src_vcd}' waves/initial.vcd\n"
+            "echo 'RUN_OK'\n"
+        )
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="timeoutprov", top_module="tb", work_dir=str(fake_bin_dir))
+        sess.state["last_build"] = {
+            "success": True,
+            "binary": str(fake_bin),
+            "binary_mtime_ns": fake_bin.stat().st_mtime_ns,
+            "elapsed_sec": 0.1,
+        }
+        run_dir = tmp_path / "runs"
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="waves/initial.vcd")
+        r1 = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert r1["passed"] is True
+
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="debug/renamed.vcd")
+        (run_dir / "slow").write_text("")
+        with pytest.raises(RuntimeError, match="timed out"):
+            sim_mod.run_simulation(sess, cwd=str(run_dir), timeout_sec=1)
+        # A timeout must not erase where the compiled $dumpfile writes
+        assert sess.state["last_sim"]["trace_emitted_path"] is not None
+
+        (run_dir / "slow").unlink()
+        r3 = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert r3["passed"] is True
+        assert r3["trace_file"] == str(run_dir / "debug" / "renamed.vcd")
+
 
 class TestAstDtypeHandling:
     @staticmethod
