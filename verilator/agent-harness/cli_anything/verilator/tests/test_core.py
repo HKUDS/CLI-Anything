@@ -2901,6 +2901,90 @@ class TestTraceProvenance:
         # The earlier run's waveform in the other cwd is never touched
         assert (run1 / "waves" / "initial.vcd").is_file()
 
+    def test_absolute_provenance_is_not_rebased(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        vcd_body = (
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        src_vcd = tmp_path / "src.vcd"
+        src_vcd.write_text(vcd_body)
+        # The compiled $dumpfile is an ABSOLUTE path inside the first run directory
+        abs_target = tmp_path / "run1" / "waves" / "initial.vcd"
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            f"mkdir -p '{abs_target.parent}'\n"
+            f"cp '{src_vcd}' '{abs_target}'\n"
+            "echo 'RUN_OK'\n"
+        )
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="absprov", top_module="tb", work_dir=str(fake_bin_dir))
+        sess.state["last_build"] = {
+            "success": True,
+            "binary": str(fake_bin),
+            "binary_mtime_ns": fake_bin.stat().st_mtime_ns,
+            "elapsed_sec": 0.1,
+        }
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file=str(abs_target))
+        r1 = sim_mod.run_simulation(sess, cwd=str(tmp_path / "run1"))
+        assert r1["passed"] is True
+        assert r1["trace_file"] == str(abs_target)
+
+        # Retarget and run elsewhere; an unrelated pre-existing waveform must survive
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="debug/renamed.vcd")
+        run2 = tmp_path / "run2"
+        stale = run2 / "waves" / "initial.vcd"
+        stale.parent.mkdir(parents=True, exist_ok=True)
+        stale.write_text(vcd_body)
+        r2 = sim_mod.run_simulation(sess, cwd=str(run2))
+        assert r2["passed"] is True
+        assert stale.is_file(), "an absolute dump path must never be rebased into another cwd"
+        assert abs_target.is_file()
+
+    def test_rebased_emission_parent_is_created(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        vcd_body = (
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        src_vcd = tmp_path / "src.vcd"
+        src_vcd.write_text(vcd_body)
+        # A normal $dumpfile open cannot create its parent directory
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            "if [ ! -f nomkdir ]; then mkdir -p waves; fi\n"
+            f"cp '{src_vcd}' waves/initial.vcd\n"
+            "echo 'RUN_OK'\n"
+        )
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="rebaseparent", top_module="tb", work_dir=str(fake_bin_dir))
+        sess.state["last_build"] = {
+            "success": True,
+            "binary": str(fake_bin),
+            "binary_mtime_ns": fake_bin.stat().st_mtime_ns,
+            "elapsed_sec": 0.1,
+        }
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="waves/initial.vcd")
+        r1 = sim_mod.run_simulation(sess, cwd=str(tmp_path / "run1"))
+        assert r1["passed"] is True
+
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="debug/renamed.vcd")
+        run2 = tmp_path / "run2"
+        run2.mkdir(parents=True, exist_ok=True)
+        (run2 / "nomkdir").write_text("")
+        r2 = sim_mod.run_simulation(sess, cwd=str(run2))
+        assert r2["passed"] is True
+        assert r2["trace_file"] == str(run2 / "debug" / "renamed.vcd")
+        assert (run2 / "debug" / "renamed.vcd").is_file()
+
 
 class TestAstDtypeHandling:
     @staticmethod
@@ -2918,16 +3002,16 @@ class TestAstDtypeHandling:
             "line": 1,
         }
 
-    def test_enum_parameter_override_is_not_emitted_uncast(self, monkeypatch):
+    def test_enum_parameter_override_uses_qualified_cast(self, monkeypatch):
         params = [
             {
                 "name": "MODE",
                 "var_type": "GPARAM",
                 "dtype": "mode_t",
                 "base_dtype": "logic",
-                "width": 1,
-                "value": "1'h0",
-                "enum_type": "mode_t",
+                "width": 2,
+                "value": "2'h1",
+                "enum_type": "p::mode_t",
                 "unsupported": True,
                 "line": 1,
             },
@@ -2953,12 +3037,40 @@ class TestAstDtypeHandling:
         sess = Session()
         proj_mod.create_project(sess, name="enumparam", top_module="dut")
         tb = ast_mod.generate_testbench_scaffold(sess)
-        # An uncast integral override on an enum parameter would be invalid SV
-        assert ".MODE(" not in tb["sv_code"]
+        # Enum overrides need an explicit cast, and the evaluated specialization
+        # (which may differ from the source default) is preserved
+        assert ".MODE(p::mode_t'(2'h1))" in tb["sv_code"]
         assert ".WIDTH(8)" in tb["sv_code"]
 
-        # An explicit project override cannot be rendered type-safely: reject it
+        # An explicit project override is cast as well
         sess.state["parameters"] = {"MODE": "1"}
+        tb2 = ast_mod.generate_testbench_scaffold(sess)
+        assert ".MODE(p::mode_t'(1))" in tb2["sv_code"]
+
+    def test_unsupported_parameter_without_type_reference_is_rejected(self, monkeypatch):
+        params = [
+            {
+                "name": "ODD",
+                "var_type": "GPARAM",
+                "dtype": "weird_t",
+                "base_dtype": "weird_t",
+                "width": None,
+                "value": "1'h0",
+                "enum_type": None,
+                "unsupported": True,
+                "line": 1,
+            }
+        ]
+        port_info = {
+            "module": "dut",
+            "ports": [self._port("o", "OUTPUT", "logic", 1)],
+            "parameters": params,
+        }
+        monkeypatch.setattr(ast_mod, "list_module_ports", lambda session, module_name=None: port_info)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="oddparam", top_module="dut")
+        # No type reference is available, so no type-safe override can be emitted
         with pytest.raises(ValueError, match="cannot be rendered"):
             ast_mod.generate_testbench_scaffold(sess)
 

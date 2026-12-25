@@ -4,9 +4,9 @@
 
 | File | Test Classes | Test Count | Focus |
 |------|-------------|------------|-------|
-| `test_core.py` | 11 | 84 | Unit tests for project lifecycle, waivers, filelist, diagnostics parser, VCD waveform queries and parser edge cases, simulation execution integrity (including trace emission provenance and cross-cwd rebasing), AST pin/case/dtype/declaration-identity tracing, clock/reset inference filtering, enum parameter overrides and chandle/event ports, CLI JSON error handling, coverage.dat fields, GTKWave savefile |
-| `test_full_e2e.py` | 3 | 21 | E2E workflows: real Verilator 5.x FIFO simulation, VCD queries, coverage merge/annotate, `--stats`, elaborated AST (`--json-only`) port/driver/load analysis (typedef/enum/struct, instances, timing, guards, system tasks), TB generation (packed/unpacked arrays, native integral, real/real-typedef/string ports, string parameters, escaped identifiers, collision-free instance naming), assertion-failure detection, `.vlt` waiver generation/regeneration (all directive types preserved, activation honoured), CLI subprocess and pure-JSON REPL |
-| **Total** | **14** | **105** | |
+| `test_core.py` | 11 | 87 | Unit tests for project lifecycle, waivers, filelist, diagnostics parser, VCD waveform queries and parser edge cases, simulation execution integrity (including trace emission provenance, declared relativity, and cross-cwd rebasing), AST pin/case/dtype/declaration-identity tracing, clock/reset inference filtering, enum parameter casts and chandle/event ports, CLI JSON error handling, coverage.dat fields, GTKWave savefile |
+| `test_full_e2e.py` | 4 | 22 | E2E workflows: real Verilator 5.x FIFO simulation, VCD queries, coverage merge/annotate, `--stats`, elaborated AST (`--json-only`) port/driver/load analysis (typedef/enum/struct, instances, timing, guards, system tasks), TB generation (packed/unpacked arrays, native integral, real/real-typedef/string ports, string parameters, escaped identifiers, collision-free instance naming, package enum parameter casts), assertion-failure detection, `.vlt` waiver generation/regeneration (all directive types preserved, activation honoured), CLI subprocess and pure-JSON REPL |
+| **Total** | **15** | **109** | |
 
 ## Unit Tests (`test_core.py`)
 
@@ -79,15 +79,18 @@ All unit tests use synthetic in-memory data (`SAMPLE_VCD`, `SAMPLE_COV_DAT`) or 
 ### TestAstDeclarationIdentity (1 test)
 - Declaration identity (`varp` vs `VAR.addr`) decides reference matching before any name fallback, so a declaration whose source name differs from its internal name stays traceable by either spelling while a nested shadow stays excluded (synthetic AST, no backend)
 
-### TestTraceProvenance (2 tests)
+### TestTraceProvenance (4 tests)
 - Emission provenance (the path the compiled `$dumpfile` writes) survives a run that produces no waveform, so a later run still reconciles the output after a runtime-only `trace-config --file` retarget; provenance is guarded by build identity
 - Relative emission provenance is rebased into a new `--cwd`, so the retargeted output is reconciled there while the earlier run's waveform stays untouched
+- Relativity comes from the declared trace configuration, never from containment: an absolute `$dumpfile` inside the first run directory is never rebased into another `--cwd`, and unrelated pre-existing waveforms there survive
+- The rebased emission parent directory is created before the simulator starts, so a `$dumpfile` that cannot create its own parent still runs
 
 ### TestAstClockInference (1 test)
 - Non-integral input ports (`real`, `string`, …), unsupported dtypes, unknown widths, and unpacked arrays are excluded from clock/reset inference, so no bitwise clock stimulus is generated for them
 
-### TestAstDtypeHandling (2 tests)
-- Enum-typed parameters never receive an uncast integral override (defaults are omitted, explicit project overrides are rejected with a clear error), while plain integral overrides still render
+### TestAstDtypeHandling (3 tests)
+- Enum-typed parameters receive a package-qualified cast (`modes::mode_t'(2'h1)`), preserving the evaluated specialization; plain integral overrides still render
+- Unsupported parameters without a renderable type reference are rejected with a clear error instead of emitting an uncast override
 - `chandle` and `event` ports keep their dtype in generated scaffolds (`chandle handle = null;`, `event ev;`) instead of degrading to one-bit `logic`
 
 ### TestCliJsonOutput (1 test)
@@ -133,6 +136,9 @@ E2E tests invoke the real `verilator` and `verilator_coverage` binaries.
 ### TestAstIdentifierHandling (1 test)
 - Escaped-identifier ports expose their source name (never Verilator's mangled form), a port named `dut` no longer collides with the instance identifier, the scaffold lints clean against the DUT, and tracing resolves declarations by source name
 
+### TestAstEnumParameters (1 test)
+- A DUT with a package enum parameter generates a scaffold whose cast override (`modes::mode_t'(…)`) lints clean against the DUT on real Verilator
+
 ## Running
 
 ```bash
@@ -142,6 +148,6 @@ python3 -m pytest cli_anything/verilator/tests/ -v
 
 ## Test Results
 
-Latest run: **105 passed** (84 unit + 21 e2e) — Python 3.13.12, pytest 9.0.3, Verilator 5.032.
+Latest run: **109 passed** (87 unit + 22 e2e) — Python 3.13.12, pytest 9.0.3, Verilator 5.032.
 
 Reproduce the full per-test listing with the command above.

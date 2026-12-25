@@ -919,3 +919,36 @@ class TestAstIdentifierHandling:
         proj_mod.add_sources(sess2, [str(rtl)])
         assert ast_mod.trace_signal_drivers_and_loads(sess2, signal_name="in.a")["load_count"] >= 1
         assert ast_mod.trace_signal_drivers_and_loads(sess2, signal_name="out.b")["driver_count"] >= 1
+
+
+class TestAstEnumParameters:
+    def test_enum_parameter_cast_scaffold_lints(self, tmp_path: Path):
+        pkg = tmp_path / "modes.sv"
+        pkg.write_text(
+            "package modes;\n"
+            "  typedef enum logic [1:0] { MODE_A = 2'd0, MODE_B = 2'd1 } mode_t;\n"
+            "endpackage\n"
+        )
+        rtl = tmp_path / "enum_dut.sv"
+        rtl.write_text(
+            "module enum_dut #(parameter modes::mode_t MODE = modes::MODE_A)\n"
+            "    (input logic clk, output logic [MODE == modes::MODE_B ? 15 : 7 : 0] dout);\n"
+            "  assign dout = '0;\n"
+            "endmodule\n"
+        )
+        sess = Session()
+        proj_mod.create_project(
+            sess, name="enum_dut", top_module="enum_dut", work_dir=str(tmp_path / "obj_enum")
+        )
+        proj_mod.add_sources(sess, [str(pkg), str(rtl)])
+
+        tb = ast_mod.generate_testbench_scaffold(sess)
+        # A package-qualified cast keeps the enum override type-safe
+        assert "modes::mode_t'(" in tb["sv_code"]
+
+        tb_file = tmp_path / "tb_enum_dut.sv"
+        tb_file.write_text(tb["sv_code"])
+        proj_mod.add_sources(sess, [str(tb_file)])
+        proj_mod.set_top_module(sess, tb["tb_module"])
+        lint = sim_mod.run_lint(sess)
+        assert lint["passed"] is True

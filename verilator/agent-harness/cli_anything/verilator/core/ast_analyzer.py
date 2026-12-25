@@ -84,6 +84,9 @@ _MANGLED_NAME_RE = re.compile(r"__[0-9a-fA-F]{2}")
 # Dtypes that cannot carry bitwise clock/reset stimulus.
 _NON_INTEGRAL_DTYPES = frozenset({"real", "realtime", "shortreal", "string", "chandle", "event"})
 
+# A renderable type reference: an identifier, optionally package-qualified.
+_TYPE_REF_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]*(?:::[A-Za-z_][A-Za-z0-9_$]*)*$")
+
 
 def _decl_source_name(stmt: dict[str, Any]) -> str:
     """Original source name of a declaration node.
@@ -150,6 +153,14 @@ def _build_type_map(tree: dict[str, Any]) -> dict[str, dict[str, Any]]:
                 if addr:
                     raw[addr] = t
 
+    # Packages appear alongside modules in `modulesp`; their addresses let a typedef
+    # reference be qualified for enum casts.
+    pkg_names: dict[str, str] = {}
+    for key in ("modulesp", "packagesp"):
+        for node in tree.get(key, []) or []:
+            if node.get("type") == "PACKAGE" and node.get("addr"):
+                pkg_names[node["addr"]] = node.get("origName") or node.get("name", "")
+
     def _resolve(addr: str | None, depth: int = 0) -> dict[str, Any] | None:
         t = raw.get(addr) if addr else None
         if t is None or depth > 32:
@@ -213,8 +224,18 @@ def _build_type_map(tree: dict[str, Any]) -> dict[str, dict[str, Any]]:
                 "base_dtype": inner.get("base_dtype") or inner.get("name", "logic"),
             }
             if inner.get("enum_type"):
-                # Prefer the source-visible typedef name for enum casts
-                resolved["enum_type"] = t.get("name") or inner.get("enum_type")
+                # Enum casts need a type reference that is visible in the scaffold:
+                # prefer an already-qualified enum name, else qualify the typedef with
+                # its package.
+                inner_enum = str(inner.get("enum_type"))
+                ref_name = t.get("name")
+                pkg = pkg_names.get(t.get("classOrPackagep") or "", "")
+                if "::" in inner_enum:
+                    resolved["enum_type"] = inner_enum
+                elif pkg and ref_name:
+                    resolved["enum_type"] = f"{pkg}::{ref_name}"
+                else:
+                    resolved["enum_type"] = ref_name or inner_enum
             return resolved
         if t.get("type") == "ENUMDTYPE":
             # Enum values are packed vectors of the base type, but a scaffold cannot
@@ -1170,24 +1191,30 @@ def generate_testbench_scaffold(
         if p.get("var_type") == "LPARAM":
             continue
         pname = p["name"]
-        # Enum / unsupported parameter dtypes cannot take an uncast integral override:
-        # SystemVerilog forbids implicit integral→enum assignment.
-        type_safe = not (p.get("enum_type") or p.get("unsupported"))
-        if is_top_dut and pname in proj_params:
-            if not type_safe:
+        # Enum parameters need an explicit cast (SystemVerilog forbids implicit
+        # integral→enum assignment); other unsupported dtypes cannot be overridden at
+        # all. An override is never dropped: the evaluated value may differ from the
+        # source default, and omitting it would instantiate a differently configured DUT.
+        type_ref = p.get("enum_type")
+        if type_ref and not _TYPE_REF_RE.match(str(type_ref)):
+            type_ref = None
+        param_unsupported = bool(p.get("unsupported"))
+
+        def _override_value(val: str) -> str:
+            if type_ref:
+                return f"{type_ref}'({val})"
+            if param_unsupported:
                 raise ValueError(
                     f"Parameter '{pname}' uses dtype '{p.get('dtype')}' whose override cannot be "
                     "rendered type-safely in a scaffold. Instantiate the DUT manually or wrap it "
                     "in a module that exposes a plain integral parameter."
                 )
-            param_overrides.append((pname, str(proj_params[pname])))
+            return val
+
+        if is_top_dut and pname in proj_params:
+            param_overrides.append((pname, _override_value(str(proj_params[pname]))))
             seen_params.add(pname)
         elif p.get("value") is not None:
-            if not type_safe:
-                # The DUT default already applies; an uncast override would make the
-                # scaffold invalid SystemVerilog.
-                seen_params.add(pname)
-                continue
             raw_v = str(p["value"])
             v_clean = raw_v.lower()
             # Render literals with the resolved base dtype (a typedef name may hide `string`/`int`)
@@ -1209,7 +1236,7 @@ def generate_testbench_scaffold(
                     val_str = raw_v
             else:
                 val_str = raw_v
-            param_overrides.append((pname, val_str))
+            param_overrides.append((pname, _override_value(val_str)))
             seen_params.add(pname)
 
     if is_top_dut and not port_info.get("parameters"):

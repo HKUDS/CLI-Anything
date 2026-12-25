@@ -593,8 +593,11 @@ def run_simulation(
     if trace_enabled:
         stale_targets.add(trace_target)
         stale_targets.add(default_trace)
+        # A rebased path is only *assumed* to be written by this execution, so it is
+        # never purged — cleanup must not delete a waveform the run will not recreate.
+        # Its parent must exist before the simulator opens its $dumpfile, though.
         if rebased_emitted is not None:
-            stale_targets.add(rebased_emitted)
+            rebased_emitted.parent.mkdir(parents=True, exist_ok=True)
         # Purge the path the previous run's binary actually wrote, so its rewrite is
         # detected by existence instead of an mtime/size comparison that can tie
         # within one coarse-clock tick for identical content.
@@ -757,6 +760,17 @@ def run_simulation(
     if isinstance(last_build_state, dict) and last_build_state.get("binary"):
         build_sig = f"{last_build_state.get('binary')}:{last_build_state.get('binary_mtime_ns')}"
 
+    # Relativity is taken from the declared trace configuration, never inferred from
+    # containment: an absolute $dumpfile that happens to sit inside this run directory
+    # is still written to that absolute path in every --cwd.
+    declared_trace = state.get("trace", {}).get("file", "")
+    declared_absolute = False
+    if declared_trace:
+        try:
+            declared_absolute = Path(str(declared_trace)).expanduser().is_absolute()
+        except (OSError, ValueError):
+            declared_absolute = False
+
     emitted_dir: Path | None = None
     emitted_cwd = str(run_dir)
     emitted_build: str | None = None
@@ -764,10 +778,11 @@ def run_simulation(
     if emitted_path is not None:
         emitted_dir = emitted_path.parent
         emitted_build = build_sig
-        try:
-            emitted_rel = str(emitted_path.relative_to(run_dir))
-        except ValueError:
-            emitted_rel = None
+        if not declared_absolute:
+            try:
+                emitted_rel = str(emitted_path.relative_to(run_dir))
+            except ValueError:
+                emitted_rel = None
     elif trace_enabled and build_sig and last_sim_state.get("trace_emitted_build") == build_sig:
         # This run produced no waveform: keep the provenance learned from the same
         # compiled binary so a later run can still reconcile its $dumpfile path.
