@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -1317,6 +1319,124 @@ class TestWaveformEngine:
 
         assert path.read_text() == original, "a failed save destroyed the existing project file"
         assert not (tmp_path / "atomic.json.tmp").exists()
+
+    def test_interrupt_terminates_the_process_group(self, tmp_path: Path, monkeypatch):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        src_vcd = tmp_path / "src.vcd"
+        src_vcd.write_text(
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        # A descendant keeps writing after the simulator itself would be interrupted
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            f"( sleep 2; cp '{src_vcd}' late.vcd ) &\n"
+            "sleep 30\n"
+        )
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="interrupt", top_module="tb", work_dir=str(fake_bin_dir))
+        _record_build(sess, fake_bin)
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="late.vcd")
+        run_dir = tmp_path / "int_runs"
+
+        calls = {"n": 0}
+        orig_communicate = subprocess.Popen.communicate
+
+        def flaky(self, *args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise KeyboardInterrupt()
+            return orig_communicate(self, *args, **kwargs)
+
+        monkeypatch.setattr(subprocess.Popen, "communicate", flaky)
+        with pytest.raises(KeyboardInterrupt):
+            sim_mod.run_simulation(sess, cwd=str(run_dir), timeout_sec=30)
+
+        time.sleep(2.5)
+        assert not (run_dir / "late.vcd").exists(), "an interrupted run left a descendant writing artifacts"
+
+    def test_known_path_directories_are_not_trace_candidates(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        tb_src = tmp_path / "tb.sv"
+        tb_src.write_text(
+            "module tb;\n"
+            '  // $dumpfile("reports");\n'
+            '  initial $display("no waveform");\n'
+            "endmodule\n"
+        )
+        # The executable creates the directory for logs and writes no waveform
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            "mkdir -p reports\n"
+            "echo log > reports/run.log\n"
+            "echo 'RUN_OK'\n"
+        )
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="dir_cand", top_module="tb", work_dir=str(fake_bin_dir))
+        sess.state["sources"] = [str(tb_src)]
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="sim.vcd")
+        sess.state["last_build"] = {
+            "success": True,
+            "binary": str(fake_bin),
+            "binary_mtime_ns": fake_bin.stat().st_mtime_ns,
+            "elapsed_sec": 0.1,
+            "artifact_candidates": sim_mod._build_artifact_candidates(sess.state),
+        }
+        run_dir = tmp_path / "dir_cand_runs"
+        res = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert res["passed"] is True
+        assert res["trace_file"] is None
+        assert (run_dir / "reports" / "run.log").is_file()
+        assert not (run_dir / "sim.vcd").exists()
+
+    def test_escaped_dumpfile_literal_candidate(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        tb_src = tmp_path / "tb.sv"
+        tb_src.write_text(
+            "module tb;\n"
+            '  initial begin\n    $dumpfile("waves/we\\"ird.vcd");\n  end\n'
+            "endmodule\n"
+        )
+        src_vcd = tmp_path / "src.vcd"
+        src_vcd.write_text(
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            f"cp '{src_vcd}' 'waves/we\"ird.vcd'\n"
+            "echo 'RUN_OK'\n"
+        )
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="escaped_lit", top_module="tb", work_dir=str(fake_bin_dir))
+        sess.state["sources"] = [str(tb_src)]
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="sim.vcd")
+        sess.state["last_build"] = {
+            "success": True,
+            "binary": str(fake_bin),
+            "binary_mtime_ns": fake_bin.stat().st_mtime_ns,
+            "elapsed_sec": 0.1,
+            "artifact_candidates": sim_mod._build_artifact_candidates(sess.state),
+        }
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="published.vcd")
+        run_dir = tmp_path / "esc_runs"
+        (run_dir / "waves").mkdir(parents=True)
+
+        res = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert res["passed"] is True
+        assert res["trace_file"] == str(run_dir / "published.vcd")
 
     def test_open_project_invalidates_replaced_artifacts(self, tmp_path: Path, monkeypatch):
         from cli_anything.verilator import verilator_cli

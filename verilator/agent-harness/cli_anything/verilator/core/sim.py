@@ -120,7 +120,22 @@ def _artifact_signature(path: Path | None) -> list[int] | None:
     return [st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino]
 
 
-_DUMPFILE_RE = re.compile(r'\$dumpfile\s*\(\s*"([^"]+)"\s*\)')
+_DUMPFILE_RE = re.compile(r'\$dumpfile\s*\(\s*"((?:[^"\\]|\\.)*)"\s*\)')
+
+
+def _unescape_sv_literal(raw: str) -> str:
+    """Reverse `_sv_string_literal` escaping (`\\\\` -> `\\`, `\\"` -> `"`)."""
+    out: list[str] = []
+    i = 0
+    while i < len(raw):
+        ch = raw[i]
+        if ch == "\\" and i + 1 < len(raw):
+            out.append(raw[i + 1])
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 def _build_artifact_candidates(state: dict[str, Any]) -> dict[str, list[str]]:
@@ -137,7 +152,7 @@ def _build_artifact_candidates(state: dict[str, Any]) -> dict[str, list[str]]:
         except OSError:
             continue
         for m in _DUMPFILE_RE.finditer(text):
-            path = m.group(1)
+            path = _unescape_sv_literal(m.group(1))
             if path and path not in traces:
                 traces.append(path)
     # A testbench may pass a constant expression to $dumpfile (`localparam string DUMP
@@ -151,6 +166,19 @@ def _build_artifact_candidates(state: dict[str, Any]) -> dict[str, list[str]]:
     if configured:
         coverage.append(configured)
     return {"trace": traces, "coverage": coverage}
+
+
+def _kill_group(proc: subprocess.Popen) -> tuple[bytes, bytes]:
+    """Terminate and reap a child's whole process group, returning what it printed."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+    try:
+        out_b, err_b = proc.communicate(timeout=5)
+    except (subprocess.TimeoutExpired, ValueError, OSError):
+        out_b, err_b = b"", b""
+    return out_b or b"", err_b or b""
 
 
 def _run_capture(
@@ -180,20 +208,19 @@ def _run_capture(
     try:
         out_b, err_b = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError, OSError):
-            pass
-        try:
-            out_b, err_b = proc.communicate(timeout=5)
-        except subprocess.TimeoutExpired:
-            out_b, err_b = b"", b""
+        out_b, err_b = _kill_group(proc)
         raise subprocess.TimeoutExpired(
             cmd,
             timeout or 0,
-            output=(out_b or b"").decode("utf-8", errors="replace"),
-            stderr=(err_b or b"").decode("utf-8", errors="replace"),
+            output=out_b.decode("utf-8", errors="replace"),
+            stderr=err_b.decode("utf-8", errors="replace"),
         ) from None
+    except BaseException:
+        # Ctrl-C and other interruptions must terminate the group as well: the child runs
+        # in its own session, so it does not receive the terminal's SIGINT and would keep
+        # running (and writing artifacts) after the CLI exits.
+        _kill_group(proc)
+        raise
     stdout = (out_b or b"").decode("utf-8", errors="replace")
     stderr = (err_b or b"").decode("utf-8", errors="replace")
     completed = subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
@@ -945,6 +972,11 @@ def run_simulation(
             if known in found:
                 continue
             try:
+                if not known.is_file():
+                    # A candidate recorded from a comment or an inactive branch may name a
+                    # directory the executable creates for logs; only regular files can be
+                    # trace artifacts.
+                    continue
                 st = known.stat()
             except OSError:
                 continue
