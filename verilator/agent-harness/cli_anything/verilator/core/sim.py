@@ -830,13 +830,23 @@ def run_simulation(
             for f in entries:
                 if not f.is_file():
                     continue
-                if f.suffix not in (".vcd", ".fst") and f not in known_trace_paths:
+                try:
+                    real = f.resolve()
+                except OSError:
+                    continue
+                if (
+                    f.suffix not in (".vcd", ".fst")
+                    and f not in known_trace_paths
+                    and real not in known_trace_paths
+                ):
                     continue
                 try:
                     st = f.stat()
                 except OSError:
                     continue
-                found[f] = (st.st_mtime_ns, st.st_size)
+                # Aliases (symlinks) to one freshly written waveform must not count as
+                # separate outputs, so candidates are keyed by their resolved path.
+                found[real] = (st.st_mtime_ns, st.st_size)
         return found
 
     for stale_cand in stale_targets:

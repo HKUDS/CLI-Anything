@@ -1420,6 +1420,47 @@ class TestWaveformEngine:
         assert res2["coverage_file"] == str(run2 / "reports" / "published.dat")
         assert (run2 / "reports" / "published.dat").is_file()
 
+    def test_trace_alias_does_not_break_publication(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        src_vcd = tmp_path / "src.vcd"
+        src_vcd.write_text(
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        # The compiled $dumpfile writes waves/compiled.vcd and leaves an alias to it
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            "mkdir -p waves\n"
+            f"cp '{src_vcd}' waves/compiled.vcd\n"
+            "ln -sf waves/compiled.vcd latest.vcd\n"
+            "echo 'RUN_OK'\n"
+        )
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="alias_trace", top_module="tb", work_dir=str(fake_bin_dir))
+        sess.state["last_build"] = {
+            "success": True,
+            "binary": str(fake_bin),
+            "binary_mtime_ns": fake_bin.stat().st_mtime_ns,
+            "elapsed_sec": 0.1,
+        }
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="waves/compiled.vcd")
+        run_dir = tmp_path / "alias_runs"
+        res1 = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert res1["passed"] is True
+        assert res1["trace_file"] == str(run_dir / "waves" / "compiled.vcd")
+
+        # Retarget without rebuilding: the alias and its target are one artifact, so the
+        # single fresh output must still be published
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="published.vcd")
+        res2 = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert res2["passed"] is True
+        assert res2["trace_file"] == str(run_dir / "published.vcd")
+        assert (run_dir / "published.vcd").is_file()
+
     def test_var_id_code_can_be_end_token(self, tmp_path: Path):
         # A legal VCD id code may be any printable non-whitespace token, including `$end`
         vcd = tmp_path / "end_id.vcd"
@@ -1440,6 +1481,28 @@ class TestWaveformEngine:
         assert at_0["samples"][0]["values"]["top.flag"] == "0x0"
         at_10 = wave_mod.query_slice(str(vcd), ["flag"], start_time=10, end_time=10)
         assert at_10["samples"][0]["values"]["top.flag"] == "0x1"
+
+    def test_wrapped_id_code_named_comment(self, tmp_path: Path):
+        # A legal id code may be `$comment`; a wrapped vector record puts it on the line
+        # after its value, where line-level comment handling must not consume it
+        vcd = tmp_path / "comment_id.vcd"
+        vcd.write_text(
+            "$timescale 1ns $end\n"
+            "$scope module top $end\n"
+            "$var wire 4 $comment bus [3:0] $end\n"
+            "$upscope $end\n"
+            "$enddefinitions $end\n"
+            "#0\n"
+            "b0000\n"
+            "$comment\n"
+            "#10\n"
+            "b0001\n"
+            "$comment\n"
+        )
+        at_0 = wave_mod.query_slice(str(vcd), ["bus"], start_time=0, end_time=0)
+        assert at_0["samples"][0]["values"]["top.bus"] == "0x0"
+        at_10 = wave_mod.query_slice(str(vcd), ["bus"], start_time=10, end_time=10)
+        assert at_10["samples"][0]["values"]["top.bus"] == "0x1"
 
     def test_trace_rename_relocates_nested_output(self, tmp_path: Path):
         fake_bin_dir = tmp_path / "obj_dir"
@@ -2938,6 +3001,22 @@ class TestCoverageDatFields:
 
 
 class TestCoverageAndGtkw:
+    def test_percent_escaped_utf8_field_decodes(self, tmp_path: Path):
+        # Verilator escapes field bytes as %XX; multi-byte UTF-8 must be reassembled
+        # before decoding, or filenames and module filters are corrupted
+        dat = tmp_path / "utf8.dat"
+        dat.write_text(
+            "# SystemC::Coverage-3\n"
+            "C '\x01f\x02rtl/caf%C3%A9.sv\x01l\x0210\x01type\x02line"
+            "\x01page\x02v_line/rtl/caf%C3%A9.sv\x01h\x02top.caf%C3%A9' 5\n"
+        )
+        pts = cov_mod.parse_coverage_dat(str(dat))
+        assert pts[0]["file"] == "rtl/café.sv"
+        assert pts[0]["hier"] == "top.café"
+        res = cov_mod.summarize_coverage(str(dat), module_filter="café")
+        assert res["total_points"] == 1
+        assert res["hit_points"] == 1
+
     def test_parse_and_summarize_coverage(self, tmp_path: Path):
         dat = tmp_path / "coverage.dat"
         dat.write_text(SAMPLE_COV_DAT)

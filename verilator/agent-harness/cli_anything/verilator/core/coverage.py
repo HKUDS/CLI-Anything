@@ -12,8 +12,23 @@ _PCT_ESCAPE_RE = re.compile(r"%([0-9A-Fa-f]{2})")
 
 
 def _dequote(value: str) -> str:
-    """Decode Verilator's %XX field escaping (verilated_cov.cpp dequote())."""
-    return _PCT_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), value)
+    """Decode Verilator's %XX field escaping (verilated_cov.cpp dequote()).
+
+    Escaped bytes are reassembled before UTF-8 decoding, so a multi-byte sequence
+    such as `caf%C3%A9` becomes `café` instead of two separately mis-decoded
+    characters (`cafÃ©`), which would corrupt filenames and hierarchy filters.
+    """
+    out = bytearray()
+    i = 0
+    while i < len(value):
+        m = _PCT_ESCAPE_RE.match(value, i)
+        if m:
+            out.append(int(m.group(1), 16))
+            i = m.end()
+            continue
+        out.extend(value[i].encode("utf-8"))
+        i += 1
+    return out.decode("utf-8", errors="replace")
 
 
 def _safe_int(value: str | None) -> int | None:

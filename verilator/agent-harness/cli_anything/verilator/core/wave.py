@@ -158,6 +158,18 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
             if not line:
                 continue
 
+            # A wrapped vector/real record's id code may itself look like a directive
+            # (a legal id code can be `$comment`): bind a pending identifier before
+            # line-level directive/comment handling can consume it.
+            if pending_vector is not None and not in_header:
+                head = line.split()
+                if head and head[0] in wf.changes:
+                    if not wf.timestamps:
+                        wf.timestamps.append(current_time)
+                    _record_change(wf.changes[head[0]], current_time, pending_vector)
+                    line = " ".join(head[1:]).strip()
+                    pending_vector = None
+
             # Comment blocks may span physical lines, and the closing `$end` may
             # share its line with subsequent records (`$end #10 1!`), which must
             # still be tokenized — resume parsing the remainder.
