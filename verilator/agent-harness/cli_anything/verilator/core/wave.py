@@ -203,16 +203,24 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
                     # reference and closing directive on the next physical line: keep
                     # buffering (bounded) while the strict search finds no terminator.
                     cont = 0
+                    body_line: str | None = None
                     while (
                         _find_command_end(line, allow_fallback=False) is None
                         and not line.startswith("$enddefinitions")
                     ):
-                        if line.startswith("$var") and cont >= 2:
-                            break
                         nxt_line = next(fh, "")
                         if not nxt_line:
                             break
-                        line = (line + " " + nxt_line.strip()).strip()
+                        nxt = nxt_line.strip()
+                        # A timestamp cannot continue a header declaration: stop buffering
+                        # and hand the line to the body parser instead of absorbing body
+                        # records into a malformed declaration. The cap bounds malformed
+                        # input without limiting legitimately wrapped declarations, which
+                        # may span several physical lines.
+                        if cont >= 32 or (nxt.startswith("#") and nxt[1:2].isdigit()):
+                            body_line = nxt
+                            break
+                        line = (line + " " + nxt).strip()
                         cont += 1
                     end_m = _find_command_end(line)
                     if end_m is None:
@@ -225,6 +233,12 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
                     else:
                         cmd_text = line[: end_m.start()].strip()
                         remainder = line[end_m.end():].strip()
+                    if body_line is not None:
+                        # The declaration never completed: drop it and let the body parser
+                        # handle the line that ended the buffering.
+                        in_header = False
+                        line = body_line
+                        break
                     if cmd_text.startswith("$timescale"):
                         saw_vcd_header = True
                         ts_tokens = cmd_text.split()[1:]

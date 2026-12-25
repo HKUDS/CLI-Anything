@@ -77,6 +77,16 @@ def _sv_ident(name: str) -> str:
     return f"\\{name} "
 
 
+def _sv_qualified(name: str) -> str:
+    """Render a `pkg::type` reference, escaping each component when required.
+
+    A package may be declared with an escaped keyword name (e.g. `package \\config ;`),
+    so every component is rendered through `_sv_ident` instead of emitting the
+    regex-shaped name verbatim.
+    """
+    return "::".join(_sv_ident(part) for part in str(name).split("::"))
+
+
 def _sv_string_literal(value: str) -> str:
     """Render a SystemVerilog string literal with quotes and backslashes escaped.
 
@@ -1225,7 +1235,7 @@ def generate_testbench_scaffold(
 
         def _override_value(val: str) -> str:
             if type_ref:
-                return f"{type_ref}'({val})"
+                return f"{_sv_qualified(type_ref)}'({val})"
             if param_unsupported:
                 raise ValueError(
                     f"Parameter '{pname}' uses dtype '{p.get('dtype')}' whose override cannot be "

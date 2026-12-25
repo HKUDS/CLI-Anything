@@ -104,6 +104,48 @@ def _artifact_mtime_ns(path: Path | None) -> int | None:
         return None
 
 
+def _artifact_signature(path: Path | None) -> list[int] | None:
+    """Full freshness signature of an artifact: mtime, ctime, size and inode.
+
+    A timestamp-preserving copy keeps mtime but changes ctime/size/inode, so a
+    restored run must not accept a later file as its own artifact.
+    """
+    if path is None:
+        return None
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return [st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino]
+
+
+_DUMPFILE_RE = re.compile(r'\$dumpfile\s*\(\s*"([^"]+)"\s*\)')
+
+
+def _build_artifact_candidates(state: dict[str, Any]) -> dict[str, list[str]]:
+    """Artifact paths the compiled sources write, learned at build time.
+
+    A runtime `--file` / `--dat-file` retarget *before the first execution* must still
+    discover what the compiled testbench writes, so these paths are kept as
+    freshness-scan fallbacks instead of being learned only after a successful publish.
+    """
+    traces: list[str] = []
+    for src in state.get("sources", []) or []:
+        try:
+            text = Path(str(src)).expanduser().read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for m in _DUMPFILE_RE.finditer(text):
+            path = m.group(1)
+            if path and path not in traces:
+                traces.append(path)
+    coverage: list[str] = []
+    configured = str(state.get("coverage", {}).get("dat_file", "") or "")
+    if configured:
+        coverage.append(configured)
+    return {"trace": traces, "coverage": coverage}
+
+
 def _run_capture(
     cmd: list[str],
     *,
@@ -507,6 +549,9 @@ def build_simulation(
         "binary": result["binary"],
         "binary_mtime_ns": bin_mtime_ns,
         "elapsed_sec": elapsed,
+        # What the compiled sources write, so a retarget before the first run can still
+        # discover the artifacts (scan-only fallbacks).
+        "artifact_candidates": _build_artifact_candidates(state),
     }
     return result
 
@@ -685,6 +730,31 @@ def run_simulation(
         # The scaffold's $dumpfile may point below the run directory; that parent
         # must exist before the simulator starts (relocation happens afterwards).
         trace_target.parent.mkdir(parents=True, exist_ok=True)
+    # Build-time artifact paths (from the compiled sources) are scan-only fallbacks, so a
+    # `--file` / `--dat-file` retarget before the first execution still finds what the
+    # compiled testbench writes.
+    build_candidates = (
+        last_build.get("artifact_candidates") if isinstance(last_build, dict) else None
+    ) or {}
+    build_trace_cands: list[Path] = []
+    for raw in build_candidates.get("trace", []) or []:
+        try:
+            cand = Path(str(raw)).expanduser()
+            build_trace_cands.append(
+                cand.resolve() if cand.is_absolute() else (run_dir / cand).resolve()
+            )
+        except OSError:
+            continue
+    build_cov_cands: list[Path] = []
+    for raw in build_candidates.get("coverage", []) or []:
+        try:
+            cand = Path(str(raw)).expanduser()
+            build_cov_cands.append(
+                cand.resolve() if cand.is_absolute() else (run_dir / cand).resolve()
+            )
+        except OSError:
+            continue
+
     cov_scan_paths: list[Path] = [cov_target, default_cov]
     prev_cov_emitted_p: Path | None = None
     cov_rebased: Path | None = None
@@ -722,6 +792,9 @@ def run_simulation(
             cov_rebased.parent.mkdir(parents=True, exist_ok=True)
             if cov_rebased not in cov_scan_paths:
                 cov_scan_paths.append(cov_rebased)
+        for build_cov in build_cov_cands:
+            if build_cov not in cov_scan_paths:
+                cov_scan_paths.append(build_cov)
 
     # Trace artifacts may be emitted below the run directory (e.g. `waves/out.vcd`),
     # so freshness scans cover the run root plus the configured/default target dirs.
@@ -749,13 +822,18 @@ def run_simulation(
         rebased_dir = rebased_emitted.parent
         if rebased_dir not in trace_scan_dirs:
             trace_scan_dirs.append(rebased_dir)
+    for build_cand in build_trace_cands:
+        if build_cand.parent not in trace_scan_dirs:
+            trace_scan_dirs.append(build_cand.parent)
 
     # Explicitly known emission paths are freshness-checked regardless of filename
     # extension: configuration accepts any waveform name, so a retarget without a
     # rebuild must still reconcile an already published `waves/trace.dump`. Arbitrary
     # directory discovery keeps the .vcd/.fst suffix filter.
     known_trace_paths: set[Path] = {
-        p for p in (prev_emitted_p, rebased_emitted, trace_target, default_trace) if p is not None
+        p
+        for p in (prev_emitted_p, rebased_emitted, trace_target, default_trace, *build_trace_cands)
+        if p is not None
     }
 
     def _scan_traces() -> dict[Path, tuple[int, ...]]:
@@ -1061,6 +1139,8 @@ def run_simulation(
         "coverage_file": result["coverage_file"],
         "trace_mtime_ns": _artifact_mtime_ns(fresh_trace),
         "coverage_mtime_ns": _artifact_mtime_ns(fresh_cov),
+        "trace_signature": _artifact_signature(fresh_trace),
+        "coverage_signature": _artifact_signature(fresh_cov),
         # Keep the path/directory the compiled $dumpfile actually writes to, so a
         # later run can still reconcile it after the artifact was relocated.
         "trace_emitted_path": str(emitted_path) if emitted_path is not None else None,

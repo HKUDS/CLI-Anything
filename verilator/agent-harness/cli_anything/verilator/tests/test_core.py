@@ -946,6 +946,105 @@ class TestWaveformEngine:
         assert res2["trace_file"] == str(run2 / "published.vcd")
         assert res2["coverage_file"] == str(run2 / "published.dat")
 
+    def test_saved_artifact_validation_uses_full_signature(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        cov_a = (
+            "# SystemC::Coverage-3\n"
+            "C '\x01f\x02dut.sv\x01l\x021\x01type\x02line\x01page\x02v_line/dut\x01h\x02top.dut' 5\n"
+        )
+        cov_b = cov_a.replace("' 5\n", "' 0\n")
+        src_cov = tmp_path / "src.dat"
+        src_cov.write_text(cov_a)
+        fake_bin.write_text(f"#!/bin/sh\ncp '{src_cov}' coverage.dat\necho 'RUN_OK'\n")
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="sig_check", top_module="tb", work_dir=str(fake_bin_dir))
+        proj_mod.configure_coverage(sess, enabled=True, mode="all")
+        _record_build(sess, fake_bin)
+        run_dir = tmp_path / "sig_runs"
+        res = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert res["passed"] is True
+        cov_path = Path(res["coverage_file"])
+        proj_file = tmp_path / "sig.json"
+        sess.save_project(str(proj_file))
+
+        # A later run's dataset replaces the file while preserving its mtime
+        st = cov_path.stat()
+        cov_path.write_text(cov_b)
+        os.utime(cov_path, ns=(st.st_atime_ns, st.st_mtime_ns))
+
+        # Reopening must not accept the replaced file as the earlier run's artifact
+        reopened = Session()
+        reopened.open_project(str(proj_file))
+        assert reopened.state["last_sim"]["coverage_file"] is None
+        assert reopened.state["last_sim"]["coverage_invalidated"] is True
+
+    def test_build_time_candidates_seed_first_run_discovery(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        tb_src = tmp_path / "tb.sv"
+        tb_src.write_text(
+            'module tb;\n  initial begin\n    $dumpfile("waves/compiled.vcd");\n  end\nendmodule\n'
+        )
+        src_vcd = tmp_path / "src.vcd"
+        src_vcd.write_text(
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            "mkdir -p waves\n"
+            f"cp '{src_vcd}' waves/compiled.vcd\n"
+            "echo 'RUN_OK'\n"
+        )
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="build_cands", top_module="tb", work_dir=str(fake_bin_dir))
+        sess.state["sources"] = [str(tb_src)]
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="waves/compiled.vcd")
+        # The build records what the compiled sources write; retarget before the first run
+        sess.state["last_build"] = {
+            "success": True,
+            "binary": str(fake_bin),
+            "binary_mtime_ns": fake_bin.stat().st_mtime_ns,
+            "elapsed_sec": 0.1,
+            "artifact_candidates": sim_mod._build_artifact_candidates(sess.state),
+        }
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="published/wave.vcd")
+        run_dir = tmp_path / "cand_runs"
+        res = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert res["passed"] is True
+        assert res["trace_file"] == str(run_dir / "published" / "wave.vcd")
+        assert (run_dir / "published" / "wave.vcd").is_file()
+
+    def test_var_declaration_wrapped_over_many_lines(self, tmp_path: Path):
+        # A declaration may wrap over several physical lines; buffering must not stop
+        # before the reference and closing directive arrive
+        vcd = tmp_path / "wrapped_many.vcd"
+        vcd.write_text(
+            "$timescale 1ns $end\n"
+            "$scope module top $end\n"
+            "$var wire\n"
+            "1\n"
+            "!\n"
+            "flag $end\n"
+            "$upscope $end\n"
+            "$enddefinitions $end\n"
+            "#0\n"
+            "0!\n"
+            "#10\n"
+            "1!\n"
+        )
+        hier = wave_mod.list_hierarchy(str(vcd))
+        assert hier["signal_count"] == 1
+        at_10 = wave_mod.query_slice(str(vcd), ["flag"], start_time=10, end_time=10)
+        assert at_10["samples"][0]["values"]["top.flag"] == "0x1"
+
     def test_open_project_invalidates_replaced_artifacts(self, tmp_path: Path, monkeypatch):
         from cli_anything.verilator import verilator_cli
 
@@ -4007,6 +4106,60 @@ class TestRunOutputCapture:
 
 
 class TestAstEnumTypeScope:
+    def test_qualified_enum_type_reference_escapes_components(self, tmp_path: Path, monkeypatch):
+        # A package may be declared with an escaped keyword name (`package \config ;`),
+        # so each component of a qualified enum reference must be escaped
+        tree = {
+            "miscsp": [
+                {
+                    "type": "TYPETABLE",
+                    "typesp": [
+                        {"type": "BASICDTYPE", "addr": "(E)", "name": "logic", "keyword": "logic", "range": "1:0"},
+                        {"type": "ENUMDTYPE", "addr": "(N)", "name": "config::mode_t", "refDTypep": "(E)"},
+                    ],
+                }
+            ],
+            "modulesp": [
+                {
+                    "type": "MODULE",
+                    "name": "top",
+                    "origName": "top",
+                    "stmtsp": [
+                        {
+                            "type": "VAR",
+                            "name": "MODE",
+                            "origName": "MODE",
+                            "isParam": True,
+                            "varType": "GPARAM",
+                            "dtypep": "(N)",
+                            "dtypeName": "config::mode_t",
+                            "valuep": [{"type": "CONST", "name": "2'h1"}],
+                            "loc": "",
+                        },
+                        {
+                            "type": "VAR",
+                            "name": "clk",
+                            "origName": "clk",
+                            "direction": "INPUT",
+                            "dtypep": "(E)",
+                            "dtypeName": "logic",
+                            "loc": "",
+                        },
+                    ],
+                }
+            ],
+        }
+        monkeypatch.setattr(
+            ast_mod, "generate_ast_json",
+            lambda session: (tree, {"files": {}}, tmp_path / "Vtop.tree.json"),
+        )
+        sess = Session()
+        proj_mod.create_project(sess, name="enum_escape", top_module="top")
+        sess.state["parameters"] = {"MODE": "1"}
+
+        tb = ast_mod.generate_testbench_scaffold(sess)
+        assert "\\config ::mode_t'(" in tb["sv_code"]
+
     def test_only_package_qualified_enum_types_are_offered_as_casts(self):
         tree = {
             "miscsp": [

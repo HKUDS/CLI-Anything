@@ -174,20 +174,31 @@ class Session:
         last_sim = state.get("last_sim") if isinstance(state, dict) else None
         if not isinstance(last_sim, dict):
             return
-        for key, mtime_key, flag_key in (
-            ("trace_file", "trace_mtime_ns", "trace_invalidated"),
-            ("coverage_file", "coverage_mtime_ns", "coverage_invalidated"),
+        for key, sig_key, mtime_key, flag_key in (
+            ("trace_file", "trace_signature", "trace_mtime_ns", "trace_invalidated"),
+            ("coverage_file", "coverage_signature", "coverage_mtime_ns", "coverage_invalidated"),
         ):
             fpath = last_sim.get(key)
-            recorded = last_sim.get(mtime_key)
-            if not fpath or recorded is None:
+            recorded_sig = last_sim.get(sig_key)
+            recorded_mtime = last_sim.get(mtime_key)
+            if not fpath or (recorded_sig is None and recorded_mtime is None):
                 continue
             try:
-                current = Path(fpath).stat().st_mtime_ns
+                st = Path(fpath).stat()
+                current_sig: list[int] | None = [st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino]
+                current_mtime: int | None = st.st_mtime_ns
             except OSError:
-                current = None
-            if current != recorded:
+                current_sig = None
+                current_mtime = None
+            # The full signature decides: a timestamp-preserving copy keeps mtime but
+            # changes ctime, size or inode. Older project files record mtime only.
+            if recorded_sig is not None:
+                stale = current_sig is None or list(recorded_sig) != current_sig
+            else:
+                stale = current_mtime != recorded_mtime
+            if stale:
                 last_sim[key] = None
+                last_sim[sig_key] = None
                 last_sim[mtime_key] = None
                 last_sim[flag_key] = True
 
