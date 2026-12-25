@@ -1258,6 +1258,82 @@ class TestWaveformEngine:
         assert res["trace_file"] == str(run_dir / "waves" / "sim.vcd")
         assert (run_dir / "waves" / "sim.vcd").is_file()
 
+    def test_nested_coverage_directory_created_before_run(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        src_cov = tmp_path / "src.dat"
+        src_cov.write_text(
+            "# SystemC::Coverage-3\n"
+            "C '\x01f\x02dut.sv\x01l\x021\x01type\x02line\x01page\x02v_line/dut\x01h\x02top.dut' 5\n"
+        )
+        # The executable writes the configured nested dataset and fails if the
+        # directory does not exist yet
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            "if [ ! -d reports ]; then echo 'MISSING_COV_DIR'; exit 3; fi\n"
+            f"cp '{src_cov}' reports/coverage.dat\n"
+            "echo 'RUN_OK'\n"
+        )
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="nested_cov", top_module="tb", work_dir=str(fake_bin_dir))
+        # Configure before recording the build: enabling coverage changes compile flags
+        # and therefore marks any recorded build stale.
+        proj_mod.configure_coverage(sess, enabled=True, mode="all", dat_file="reports/coverage.dat")
+        sess.state["last_build"] = {
+            "success": True,
+            "binary": str(fake_bin),
+            "binary_mtime_ns": fake_bin.stat().st_mtime_ns,
+            "elapsed_sec": 0.1,
+        }
+        run_dir = tmp_path / "fresh_cov_runs"
+        res = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert res["passed"] is True
+        assert res["coverage_file"] == str(run_dir / "reports" / "coverage.dat")
+        assert (run_dir / "reports" / "coverage.dat").is_file()
+
+    def test_known_trace_path_nonstandard_extension_relocates(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        src_vcd = tmp_path / "src.vcd"
+        src_vcd.write_text(
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        # The compiled $dumpfile keeps a nonstandard name across a runtime retarget
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            "mkdir -p waves\n"
+            f"cp '{src_vcd}' waves/trace.dump\n"
+            "echo 'RUN_OK'\n"
+        )
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="odd_ext", top_module="tb", work_dir=str(fake_bin_dir))
+        sess.state["last_build"] = {
+            "success": True,
+            "binary": str(fake_bin),
+            "binary_mtime_ns": fake_bin.stat().st_mtime_ns,
+            "elapsed_sec": 0.1,
+        }
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="waves/trace.dump")
+        run_dir = tmp_path / "odd_runs"
+        res1 = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert res1["passed"] is True
+        assert res1["trace_file"] == str(run_dir / "waves" / "trace.dump")
+
+        # Retarget without rebuilding: the known emission path must still be reconciled
+        # even though its extension is not .vcd/.fst
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="published/wave.vcd")
+        res2 = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert res2["passed"] is True
+        assert res2["trace_file"] == str(run_dir / "published" / "wave.vcd")
+        assert (run_dir / "published" / "wave.vcd").is_file()
+
     def test_trace_rename_relocates_nested_output(self, tmp_path: Path):
         fake_bin_dir = tmp_path / "obj_dir"
         fake_bin_dir.mkdir(parents=True)

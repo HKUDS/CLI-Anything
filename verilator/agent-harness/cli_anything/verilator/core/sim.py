@@ -686,6 +686,7 @@ def run_simulation(
         except OSError:
             rebased_emitted = None
 
+    prev_emitted_p: Path | None = None
     stale_targets: set[Path] = set()
     if trace_enabled:
         stale_targets.add(trace_target)
@@ -698,7 +699,6 @@ def run_simulation(
         # writes a custom $dumpfile never recreates the default name, so purging it would
         # delete an older build's or run's waveform that this execution cannot rewrite.
         prev_emitted_raw = last_sim_state.get("trace_emitted_path")
-        prev_emitted_p: Path | None = None
         if prev_emitted_raw:
             try:
                 prev_emitted_p = Path(prev_emitted_raw).expanduser().resolve()
@@ -733,6 +733,9 @@ def run_simulation(
     cov_rebased: Path | None = None
     if cov_enabled:
         stale_targets.add(cov_target)
+        # A nested --dat-file target (e.g. `reports/coverage.dat`) needs its parent
+        # before the simulator writes it; post-run relocation only creates it afterwards.
+        cov_target.parent.mkdir(parents=True, exist_ok=True)
         prev_cov_raw = last_sim_state.get("cov_emitted_path")
         if cov_same_build and prev_cov_raw:
             try:
@@ -806,6 +809,12 @@ def run_simulation(
         if rebased_dir not in trace_scan_dirs:
             trace_scan_dirs.append(rebased_dir)
 
+    # Explicitly known emission paths are freshness-checked regardless of filename
+    # extension: configuration accepts any waveform name, so a retarget without a
+    # rebuild must still reconcile an already published `waves/trace.dump`. Arbitrary
+    # directory discovery keeps the .vcd/.fst suffix filter.
+    known_trace_paths: set[Path] = {p for p in (prev_emitted_p, rebased_emitted) if p is not None}
+
     def _scan_traces() -> dict[Path, tuple[int, int]]:
         found: dict[Path, tuple[int, int]] = {}
         for d in trace_scan_dirs:
@@ -816,7 +825,9 @@ def run_simulation(
             except OSError:
                 continue
             for f in entries:
-                if not f.is_file() or f.suffix not in (".vcd", ".fst"):
+                if not f.is_file():
+                    continue
+                if f.suffix not in (".vcd", ".fst") and f not in known_trace_paths:
                     continue
                 try:
                     st = f.stat()
