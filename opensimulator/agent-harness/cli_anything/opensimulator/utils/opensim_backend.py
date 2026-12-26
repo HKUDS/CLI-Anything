@@ -52,9 +52,10 @@ class ConsoleResult:
     the completion prompt are filtered out, leaving only real output.
     """
 
-    def __init__(self, command, lines):
+    def __init__(self, command, lines, redacted_command=None):
         self.command = command
         self.lines = lines
+        self.redacted_command = redacted_command if redacted_command is not None else command
 
     @property
     def text(self):
@@ -141,7 +142,7 @@ class OpenSimConsole:
         return self._req("/ReadResponses/" + sid + "/")
 
     # -- session-level command --------------------------------------------
-    def run(self, command, settle=0.25, timeout=20.0):
+    def run(self, command, redacted_command=None, settle=0.25, timeout=20.0):
         """Send one console command and return its buffered response lines."""
         sid = self._start_session()
 
@@ -156,20 +157,35 @@ class OpenSimConsole:
         self._req("/SessionCommand/", body)
 
         # Console commands are asynchronous: poll until the server emits the
-        # completion prompt (Prompt="true") or the timeout elapses.
+        # completion prompt (Prompt="true") or the timeout elapses. ReadResponses
+        # is a long-polling, incremental endpoint -- each poll returns only lines
+        # produced since the previous poll -- so accumulate every poll's lines
+        # rather than keeping just the last response.
         deadline = time.time() + timeout
+        collected = []
+        prompt_seen = False
         while True:
             if settle:
                 time.sleep(settle)
             raw = self._read_responses(sid)
+            collected.extend(parse_lines(raw))
             if _PROMPT_RE.search(raw):
+                prompt_seen = True
                 break
             if time.time() > deadline:
                 break
 
+        if not prompt_seen:
+            raise ConsoleError(
+                "Timed out after %.1fs waiting for the console prompt after "
+                "command %r" % (timeout, command)
+            )
+
         lines = [
             (n, t)
-            for n, t, is_prompt, is_input in parse_lines(raw)
+            for n, t, is_prompt, is_input in collected
             if n > last and not is_prompt and not is_input
         ]
-        return ConsoleResult(command=command, lines=lines)
+        return ConsoleResult(
+            command=command, redacted_command=redacted_command, lines=lines
+        )

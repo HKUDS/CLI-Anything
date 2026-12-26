@@ -6,6 +6,8 @@ OpenSimulator console reference; the console is the source of truth for what
 each string does, not this file.
 """
 
+import json
+
 import click
 
 from cli_anything.opensimulator.core import emit_result
@@ -16,14 +18,14 @@ def _cfg(ctx):
     return ctx.ensure_object(dict)
 
 
-def _run(ctx, command):
+def _run(ctx, command, redacted_command=None):
     cfg = _cfg(ctx)
     console = OpenSimConsole(
         url=cfg.get("url"),
         user=cfg.get("user"),
         password=cfg.get("password"),
     )
-    return console.run(command)
+    return console.run(command, redacted_command=redacted_command)
 
 
 def _emit(ctx, result):
@@ -47,7 +49,10 @@ def server_ping(ctx):
         console._start_session()  # noqa: prove reachability + auth
     except Exception as exc:
         raise click.ClickException("OpenSim console unreachable: %s" % exc)
-    click.echo("ok: connected to %s" % cfg.get("url"))
+    if cfg.get("json"):
+        click.echo(json.dumps({"ok": True, "url": cfg.get("url")}))
+    else:
+        click.echo("ok: connected to %s" % cfg.get("url"))
 
 
 @server_group.command("version")
@@ -439,26 +444,33 @@ def archive_load_oar(ctx, filename, merge, skip_assets):
 @archive_group.command("save-iar")
 @click.argument("first")
 @click.argument("last")
+@click.argument("inventory_path")
 @click.option("--password", "pwd", default="")
 @click.argument("filename")
 @click.pass_context
-def archive_save_iar(ctx, first, last, pwd, filename):
+def archive_save_iar(ctx, first, last, inventory_path, pwd, filename):
     """Save a user's inventory to an IAR file."""
-    cmd = "save iar \"%s\" \"%s\" \"%s\" %s" % (first, last, pwd, filename)
-    _emit(ctx, _run(ctx, cmd))
+    # Console syntax: save iar <first> <last> <inventory path> <password> [<path>].
+    cmd = 'save iar "%s" "%s" "%s" "%s" %s' % (first, last, inventory_path, pwd, filename)
+    shown = 'save iar "%s" "%s" "%s" "%s" %s' % (first, last, inventory_path, ("***" if pwd else ""), filename)
+    _emit(ctx, _run(ctx, cmd, redacted_command=shown))
 
 
 @archive_group.command("load-iar")
 @click.argument("first")
 @click.argument("last")
+@click.argument("inventory_path")
 @click.option("--password", "pwd", default="")
 @click.argument("filename")
 @click.option("--merge", is_flag=True, help="Merge into existing inventory.")
 @click.pass_context
-def archive_load_iar(ctx, first, last, pwd, filename, merge):
+def archive_load_iar(ctx, first, last, inventory_path, pwd, filename, merge):
     """Load an IAR into a user's inventory."""
+    # Console syntax: load iar [-m|--merge] <first> <last> <inventory path> <password> [<path>].
     flag = "-m " if merge else ""
-    _emit(ctx, _run(ctx, 'load iar %s"%s" "%s" "%s" %s' % (flag, first, last, pwd, filename)))
+    cmd = 'load iar %s"%s" "%s" "%s" "%s" %s' % (flag, first, last, inventory_path, pwd, filename)
+    shown = 'load iar %s"%s" "%s" "%s" "%s" %s' % (flag, first, last, inventory_path, ("***" if pwd else ""), filename)
+    _emit(ctx, _run(ctx, cmd, redacted_command=shown))
 
 
 @click.group(name="config")

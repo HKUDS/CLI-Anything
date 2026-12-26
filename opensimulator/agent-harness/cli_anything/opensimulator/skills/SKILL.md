@@ -80,10 +80,10 @@ created by viewers or scripts. This group inspects, edits and deletes objects.
 
 ### archive — OAR / IAR import-export
 
-    archive save-oar <file> [--noassets]
-    archive load-oar <file> [--merge] [--noassets]
-    archive save-iar <first> <last> <file> [--password <p>]
-    archive load-iar <first> <last> <file> [--merge] [--password <p>]
+    archive save-oar <file> [--no-assets]
+    archive load-oar <file> [--merge] [--skip-assets]
+    archive save-iar <first> <last> <inventory-path> [--password <p>] <file>
+    archive load-iar <first> <last> <inventory-path> [--merge] [--password <p>] <file>
 
 ### config — runtime simulator configuration
 
@@ -116,6 +116,8 @@ that keeps one console session and passes typed lines straight to the server.
   fixed settle delay is enough alone.
 - Credentials come only from `OPENSIM_CONSOLE_USER` / `OPENSIM_CONSOLE_PASS`.
   There is no hardcoded fallback; an unset credential raises a clear error.
+- `--json` output redacts the `save-iar` / `load-iar` password (shown as `***`)
+  so a credential never leaks into the recorded command string.
 - Console text escapes `<`, `>` and `&` as entities; the parser unescapes them.
 - The console has no command that creates a prim from scratch. Objects are
   inspected/edited/deleted here and created by viewers or scripts.

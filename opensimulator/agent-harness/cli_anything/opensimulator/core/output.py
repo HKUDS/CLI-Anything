@@ -13,7 +13,7 @@ def emit_result(result, json_mode):
     """
     if json_mode:
         payload = {
-            "command": result.command,
+            "command": result.redacted_command,
             "lines": [
                 {"number": n, "text": t} for n, t in result.lines
             ],

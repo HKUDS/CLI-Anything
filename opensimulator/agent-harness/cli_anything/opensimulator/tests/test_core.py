@@ -1,7 +1,14 @@
 """Unit tests for the REST console backend (no server required)."""
 
+import json
+
+import pytest
+
+from cli_anything.opensimulator.core.output import emit_result
 from cli_anything.opensimulator.utils.opensim_backend import (
+    ConsoleError,
     ConsoleResult,
+    OpenSimConsole,
     parse_lines,
     resolve_creds,
 )
@@ -44,7 +51,73 @@ def test_resolve_creds_defaults_when_env_unset(monkeypatch):
 
 def test_resolve_creds_cli_args_override_env(monkeypatch):
     monkeypatch.setenv("OPENSIM_CONSOLE_URL", "http://localhost:9999")
-    base, user, password = resolve_creds(url="http://other:8080", user="u", password="p")
+    base, user, password = resolve_creds("http://other:8080", user="u", password="p")
     assert base == "http://other:8080"
     assert user == "u"
     assert password == "p"
+
+
+def test_console_result_redacted_command_defaults_to_command():
+    result = ConsoleResult("show version", [(1, "Version: ...")])
+    assert result.redacted_command == "show version"
+
+
+def test_emit_result_json_uses_redacted_command(capsys):
+    result = ConsoleResult(
+        'save iar "Alice" "Chung" "/" "secret-value" a.iar',
+        [(1, "ok")],
+        redacted_command='save iar "Alice" "Chung" "/" "***" a.iar',
+    )
+    emit_result(result, True)
+    data = json.loads(capsys.readouterr().out)
+    assert data["command"] == 'save iar "Alice" "Chung" "/" "***" a.iar'
+
+
+# -- run() polling loop ------------------------------------------------
+# ReadResponses is a long-polling, incremental endpoint: each poll returns
+# only lines produced since the previous poll. run() must accumulate every
+# poll's lines and must fail (not return empty) when the prompt never arrives.
+
+
+def test_run_accumulates_output_across_polls(monkeypatch):
+    console = OpenSimConsole(url="http://x", user="u", password="p")
+    monkeypatch.setattr(console, "_start_session", lambda: "sid")
+
+    priming = (
+        '<ConsoleSession>'
+        '<Line Number="1" Prompt="false" Input="false">boot</Line>'
+        "</ConsoleSession>"
+    )
+    feeds = [
+        '<ConsoleSession><Line Number="10" Prompt="false" Input="false">first</Line></ConsoleSession>',
+        '<ConsoleSession><Line Number="11" Prompt="false" Input="false">second</Line>'
+        '<Line Number="12" Prompt="true" Input="false">Region #</Line></ConsoleSession>',
+    ]
+    state = {"primed": False}
+
+    def fake_read(sid):
+        if not state["primed"]:
+            state["primed"] = True
+            return priming
+        return feeds.pop(0) if feeds else "<ConsoleSession></ConsoleSession>"
+
+    monkeypatch.setattr(console, "_read_responses", fake_read)
+    monkeypatch.setattr(console, "_req", lambda *a, **k: "")  # SessionCommand no-op
+
+    result = console.run("show version", settle=0)
+    assert [t for _, t in result.lines] == ["first", "second"]
+
+
+def test_run_raises_console_error_on_prompt_timeout(monkeypatch):
+    console = OpenSimConsole(url="http://x", user="u", password="p")
+    monkeypatch.setattr(console, "_start_session", lambda: "sid")
+    monkeypatch.setattr(
+        console,
+        "_read_responses",
+        lambda sid: '<ConsoleSession><Line Number="2" Prompt="false" Input="false">'
+        "partial</Line></ConsoleSession>",
+    )
+    monkeypatch.setattr(console, "_req", lambda *a, **k: "")
+
+    with pytest.raises(ConsoleError):
+        console.run("save oar region.oar", settle=0, timeout=0.05)
