@@ -1513,6 +1513,25 @@
           "url": "https://github.com/workcr"
         }
       ]
+    },
+    {
+      "name": "opensimulator",
+      "display_name": "OpenSimulator",
+      "version": "0.1.0",
+      "description": "Stateful CLI for the OpenSimulator REST console: server status, regions, objects, terrain, users, scripts, OAR/IAR archives and raw console commands",
+      "requires": "OpenSimulator running with -console=rest; OPENSIM_CONSOLE_URL/USER/PASS exported",
+      "homepage": "http://opensimulator.org",
+      "source_url": null,
+      "install_cmd": "pip install git+https://github.com/HKUDS/CLI-Anything.git#subdirectory=opensimulator/agent-harness",
+      "entry_point": "cli-anything-opensimulator",
+      "skill_md": "skills/cli-anything-opensimulator/SKILL.md",
+      "category": "3d",
+      "contributors": [
+        {
+          "name": "sanchorelaxo",
+          "url": "https://github.com/sanchorelaxo"
+        }
+      ]
     }
   ]
 }
