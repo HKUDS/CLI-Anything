@@ -12,6 +12,9 @@ cd comfyui/agent-harness && pip install -e .
 
 ## Prerequisites
 
+Workflow file commands run offline. To submit a generation job, you need
+the following prerequisites.
+
 1. [ComfyUI](https://github.com/comfyanonymous/ComfyUI) installed and running
 2. ComfyUI server accessible at `http://localhost:8188` (default)
 3. At least one checkpoint model installed in ComfyUI's `models/checkpoints/` directory
@@ -27,6 +30,9 @@ cli-anything-comfyui models checkpoints
 
 # List workflows
 cli-anything-comfyui workflow list
+
+# Check the graph offline and inspect the valid field before queueing
+cli-anything-comfyui --json workflow validate my_workflow.json
 
 # Queue a workflow from a JSON file
 cli-anything-comfyui queue prompt --workflow my_workflow.json
@@ -72,24 +78,24 @@ cli-anything-comfyui --url http://192.168.1.100:8188 system stats
 
 ## Workflow JSON Format
 
-ComfyUI workflows use a node graph format. Export them from the ComfyUI web UI via **Save (API Format)**:
+Export a graph from ComfyUI with **Save (API Format)**. This two-node
+example connects the first output of `EmptyImage` to `SaveImage`.
 
 ```json
 {
-  "3": {
-    "class_type": "KSampler",
-    "inputs": {
-      "cfg": 7,
-      "denoise": 1,
-      "model": ["4", 0],
-      "positive": ["6", 0],
-      "negative": ["7", 0],
-      "latent_image": ["5", 0],
-      "sampler_name": "euler",
-      "scheduler": "normal",
-      "seed": 42,
-      "steps": 20
-    }
+  "1": {
+    "class_type": "EmptyImage",
+    "inputs": {"width": 512, "height": 512, "batch_size": 1, "color": 0}
+  },
+  "2": {
+    "class_type": "SaveImage",
+    "inputs": {"images": ["1", 0], "filename_prefix": "example"}
   }
 }
 ```
+
+`workflow list` and `workflow validate` check the whole graph offline. They
+flag malformed links, missing source nodes and dependency cycles. Use
+`workflow validate` for details. Exit code 0 means the check ran successfully.
+Read `valid`, `errors` and `warnings` before submitting a job. Only the server
+can verify installed nodes, input types and available output slots.

@@ -18,7 +18,8 @@ pip install cli-anything-comfyui
 
 **Prerequisites:**
 - Python 3.10+
-- ComfyUI must be installed and running at http://localhost:8188
+- Queue, model, image and system commands need a running ComfyUI server (default http://localhost:8188).
+- Workflow file commands run offline.
 
 ## Usage
 
@@ -55,9 +56,13 @@ Workflow management commands.
 
 | Command | Description |
 |---------|-------------|
-| `list` | List saved workflows |
+| `list` | List JSON files and their offline validation results |
 | `load` | Load a workflow from a JSON file |
-| `validate` | Validate a workflow JSON against the ComfyUI node graph |
+| `validate` | Check API-format nodes, links and dependency cycles offline |
+
+Run `cli-anything-comfyui --json workflow validate my_workflow.json` before
+queueing. Check `valid` and review `warnings` even when the command exits 0.
+The server still checks node availability, types and output slots.
 
 ### Queue
 
@@ -177,7 +182,7 @@ When using this CLI programmatically:
 2. **Check return codes** - 0 for success, non-zero for errors
 3. **Parse stderr** for error messages on failure
 4. **Use absolute paths** for all file operations
-5. **Verify ComfyUI is running** with `system stats` before other commands
+5. **Verify ComfyUI is running** with `system stats` before server operations
 
 ## More Information
 
@@ -187,4 +192,4 @@ When using this CLI programmatically:
 
 ## Version
 
-1.0.0
+1.0.1
