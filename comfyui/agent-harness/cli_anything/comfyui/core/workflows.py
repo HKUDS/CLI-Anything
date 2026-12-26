@@ -5,6 +5,7 @@ and an inputs dict. This module handles the file-level operations for workflows.
 """
 
 import json
+from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 
 
@@ -76,7 +77,7 @@ def list_workflows(directory: str) -> list[dict]:
         directory: Directory to search for workflow files.
 
     Returns:
-        List of dicts with filename, path, and node_count for each workflow.
+        Filename, path, node count and offline validation result for each file.
 
     Raises:
         RuntimeError: If the directory does not exist.
@@ -92,11 +93,13 @@ def list_workflows(directory: str) -> list[dict]:
         try:
             with open(p, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            node_count = len(data) if isinstance(data, dict) else 0
-            valid = isinstance(data, dict)
-        except Exception:
+        except (OSError, ValueError, RecursionError):
             node_count = 0
             valid = False
+        else:
+            report = validate_workflow(data)
+            node_count = report["node_count"]
+            valid = report["valid"]
 
         results.append({
             "filename": p.name,
@@ -111,8 +114,8 @@ def list_workflows(directory: str) -> list[dict]:
 def validate_workflow(workflow: dict) -> dict:
     """Validate a workflow's structure.
 
-    Checks that the workflow is a dict of nodes, and each node has
-    a 'class_type' and 'inputs' field.
+    Check API-format nodes, links and dependencies without a running server.
+    Node availability, input types and output counts require server schemas.
 
     Args:
         workflow: Workflow dict to validate.
@@ -134,6 +137,7 @@ def validate_workflow(workflow: dict) -> dict:
     if len(workflow) == 0:
         warnings.append("Workflow is empty (no nodes)")
 
+    graph = TopologicalSorter()
     for node_id, node in workflow.items():
         if not isinstance(node, dict):
             errors.append(f"Node '{node_id}': must be a dict, got {type(node).__name__}")
@@ -141,14 +145,39 @@ def validate_workflow(workflow: dict) -> dict:
 
         if "class_type" not in node:
             errors.append(f"Node '{node_id}': missing 'class_type' field")
+        elif not isinstance(node["class_type"], str) or not node["class_type"].strip():
+            errors.append(f"Node '{node_id}': 'class_type' must be a non-empty string")
 
         if "inputs" not in node:
             warnings.append(f"Node '{node_id}': missing 'inputs' field")
-        elif not isinstance(node["inputs"], dict):
+            continue
+        if not isinstance(node["inputs"], dict):
             errors.append(
                 f"Node '{node_id}': 'inputs' must be a dict, "
                 f"got {type(node['inputs']).__name__}"
             )
+            continue
+
+        # A direct list is a link. Literal lists are wrapped in {"__value__": ...}.
+        for name, value in node["inputs"].items():
+            if not isinstance(value, list):
+                continue
+            where = f"Node '{node_id}', input '{name}'"
+            if len(value) != 2 or not isinstance(value[0], str):
+                errors.append(f"{where}: expected [node_id (string), output_index]")
+                continue
+            source, slot = value
+            if type(slot) is not int or slot < 0:  # JSON booleans are not slots.
+                errors.append(f"{where}: output index must be a non-negative integer")
+            elif source not in workflow:
+                errors.append(f"{where}: references missing node '{source}'")
+            else:
+                graph.add(node_id, source)
+
+    try:
+        graph.prepare()
+    except CycleError as exc:
+        errors.append("Dependency cycle: " + " -> ".join(exc.args[1]))
 
     return {
         "valid": len(errors) == 0,

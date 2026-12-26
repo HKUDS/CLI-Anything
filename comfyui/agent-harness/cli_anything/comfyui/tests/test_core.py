@@ -194,6 +194,29 @@ class TestWorkflowList:
         result = workflow_mod.list_workflows(str(tmp_path))
         assert result == []
 
+    def test_list_uses_workflow_validation(self, tmp_path, sample_workflow):
+        cases = {
+            "good": sample_workflow,
+            "empty": {},
+            "missing_type": {"1": {"inputs": {}}},
+            "broken": {"1": {"class_type": "SaveImage", "inputs": {"images": ["2", 0]}}},
+        }
+        for name, workflow in cases.items():
+            (tmp_path / f"{name}.json").write_text(json.dumps(workflow))
+        (tmp_path / "bad.json").write_text("{")
+        (tmp_path / "array.json").write_text("[]")
+
+        result = workflow_mod.list_workflows(str(tmp_path))
+        rows = {row["filename"]: (row["valid"], row["node_count"]) for row in result}
+        assert rows == {
+            "good.json": (True, len(sample_workflow)),
+            "empty.json": (True, 0),
+            "missing_type.json": (False, 1),
+            "broken.json": (False, 1),
+            "bad.json": (False, 0),
+            "array.json": (False, 0),
+        }
+
     def test_list_nonexistent_directory(self):
         """Should raise RuntimeError for nonexistent directory."""
         with pytest.raises(RuntimeError, match="not found"):
@@ -223,6 +246,12 @@ class TestWorkflowValidate:
         assert result["valid"] is False
         assert any("class_type" in e for e in result["errors"])
 
+    @pytest.mark.parametrize("class_type", [None, "  ", []])
+    def test_invalid_class_type(self, class_type):
+        result = workflow_mod.validate_workflow({"1": {"class_type": class_type, "inputs": {}}})
+        assert not result["valid"]
+        assert "class_type" in result["errors"][0]
+
     def test_non_dict_inputs(self):
         """Should error when inputs is not a dict."""
         wf = {"1": {"class_type": "CLIPTextEncode", "inputs": ["bad"]}}
@@ -234,6 +263,50 @@ class TestWorkflowValidate:
         result = workflow_mod.validate_workflow("not a dict")
         assert result["valid"] is False
         assert result["node_count"] == 0
+
+    def test_dangling_link_names_both_nodes_and_the_input(self, sample_workflow):
+        del sample_workflow["8"]
+        result = workflow_mod.validate_workflow(sample_workflow)
+        assert not result["valid"]
+        assert len(result["errors"]) == 1
+        error = result["errors"][0]
+        assert "9" in error and "images" in error and "8" in error
+
+    @pytest.mark.parametrize("link", [
+        [], ["8"], ["8", 0, 1], [8, 0], [[], 0], ["8", "0"],
+        ["8", -1], ["8", True], ["8", 0.5],
+    ])
+    def test_invalid_link_shape_or_slot(self, sample_workflow, link):
+        sample_workflow["9"]["inputs"]["images"] = link
+        result = workflow_mod.validate_workflow(sample_workflow)
+        assert not result["valid"]
+        assert "images" in result["errors"][0]
+
+    @pytest.mark.parametrize("source", ["x", "y"])
+    def test_dependency_cycle(self, source):
+        workflow = {
+            "x": {"class_type": "ImageInvert", "inputs": {"image": [source, 0]}},
+            "y": {"class_type": "ImageInvert", "inputs": {"image": ["x", 0]}},
+        }
+        result = workflow_mod.validate_workflow(workflow)
+        assert not result["valid"]
+        assert "cycle" in result["errors"][0].lower()
+        assert "x" in result["errors"][0]
+
+    def test_forward_reference_and_wrapped_list(self):
+        workflow = {
+            "out": {"class_type": "Custom", "inputs": {
+                "image": ["sub:1", 0], "choices": {"__value__": ["literal", 0]},
+            }},
+            "sub:1": {"class_type": "Source", "inputs": {}},
+        }
+        assert workflow_mod.validate_workflow(workflow)["valid"]
+
+    def test_deep_chain(self):
+        workflow = {"0": {"class_type": "Source", "inputs": {}}}
+        for i in range(1, 1500):
+            workflow[str(i)] = {"class_type": "Step", "inputs": {"in": [str(i - 1), 0]}}
+        assert workflow_mod.validate_workflow(workflow)["valid"]
 
 
 # ── Queue Tests ──────────────────────────────────────────────────
@@ -602,6 +675,16 @@ class TestCLIWorkflow:
         data = json.loads(result.output)
         assert data["valid"] is False
         assert len(data["errors"]) == 2
+
+    def test_broken_graph_json_matches_listing(self, tmp_path, sample_workflow):
+        sample_workflow["9"]["inputs"]["images"] = ["missing", 0]
+        path = tmp_path / "broken.json"
+        path.write_text(json.dumps(sample_workflow))
+        checked = run_cli_subprocess(["--json", "workflow", "validate", str(path)])
+        listed = run_cli_subprocess(["--json", "workflow", "list", str(tmp_path)])
+        assert checked.returncode == listed.returncode == 0
+        assert json.loads(checked.stdout)["valid"] is False
+        assert json.loads(listed.stdout)[0]["valid"] is False
 
     def test_workflow_validate_human_summary(self, runner, tmp_path, workflow_file):
         """Without --json the human-readable summary line is still printed."""
