@@ -1084,6 +1084,13 @@ Each application received complete, production-ready CLI interfaces — not demo
 <td align="center">✅ 208</td>
 </tr>
 <tr>
+<td align="center"><strong>🌍 <a href="opensimulator/agent-harness/">OpenSimulator</a></strong></td>
+<td>3D Virtual World Server</td>
+<td><code>cli-anything-opensimulator</code></td>
+<td>OpenSimulator REST console (stateful session)</td>
+<td align="center">✅ <a href="opensimulator/agent-harness/">New</a></td>
+</tr>
+<tr>
 <td align="center"><strong>✏️ Inkscape</strong></td>
 <td>Vector Graphics</td>
 <td><code>cli-anything-inkscape</code></td>
