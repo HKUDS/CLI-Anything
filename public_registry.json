@@ -537,6 +537,28 @@
           "url": "https://vivideo.ai"
         }
       ]
+    },
+    {
+      "name": "creative-figma",
+      "display_name": "Creative Figma CLI",
+      "version": "0.1.1",
+      "description": "Unofficial CLI for AI agents to create and revise editable Figma layers, preserve drafts, and verify each change with a fresh read.",
+      "category": "design",
+      "requires": "Node.js >= 22.13, Figma Desktop on macOS or a dedicated Chrome profile for live editing",
+      "homepage": "https://www.figma.com/",
+      "source_url": "https://github.com/rcaferati/creative-figma-cli",
+      "package_manager": "npm",
+      "npm_package": "creative-figma",
+      "install_cmd": "npm install -g creative-figma",
+      "npx_cmd": "npx creative-figma",
+      "skill_md": "https://raw.githubusercontent.com/rcaferati/creative-figma-cli/main/skills/creative-figma/SKILL.md",
+      "entry_point": "creative-figma",
+      "contributors": [
+        {
+          "name": "rcaferati",
+          "url": "https://github.com/rcaferati"
+        }
+      ]
     }
   ]
 }
