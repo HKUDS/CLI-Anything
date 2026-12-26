@@ -6,6 +6,25 @@
   },
   "clis": [
     {
+      "name": "sap-gui",
+      "display_name": "SAP GUI for Windows",
+      "version": "0.3.1",
+      "description": "Inspect an authenticated SAP GUI session, read fields and status messages, and export ALV results to JSON and CSV.",
+      "requires": "Windows, Python 3.11+, SAP GUI for Windows with Scripting enabled and an authorized signed-in session",
+      "homepage": "https://help.sap.com/docs/sap_gui_for_windows",
+      "source_url": "https://github.com/emanuelluzia/CLI-Anything-SAP-GUI",
+      "install_cmd": "pip install git+https://github.com/emanuelluzia/CLI-Anything-SAP-GUI.git@v0.3.1",
+      "entry_point": "cli-anything-sap-gui",
+      "skill_md": "https://raw.githubusercontent.com/emanuelluzia/CLI-Anything-SAP-GUI/v0.3.1/skills/cli-anything-sap-gui/SKILL.md",
+      "category": "automation",
+      "contributors": [
+        {
+          "name": "emanuelluzia",
+          "url": "https://github.com/emanuelluzia"
+        }
+      ]
+    },
+    {
       "name": "jumpserver",
       "display_name": "JumpServer",
       "version": "0.1.0",
