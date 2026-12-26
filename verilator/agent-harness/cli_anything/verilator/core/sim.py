@@ -946,7 +946,10 @@ def run_simulation(
             except OSError:
                 continue
             for f in entries:
-                if not f.is_file():
+                if f.is_symlink() or not f.is_file():
+                    # A link is not an artifact this run produced: relocating its target
+                    # would move an archived waveform out of its original location and
+                    # publish stale data as the current waveform.
                     continue
                 try:
                     real = f.resolve()
@@ -972,10 +975,10 @@ def run_simulation(
             if known in found:
                 continue
             try:
-                if not known.is_file():
+                if known.is_symlink() or not known.is_file():
                     # A candidate recorded from a comment or an inactive branch may name a
-                    # directory the executable creates for logs; only regular files can be
-                    # trace artifacts.
+                    # directory the executable creates for logs, and a symlink may point at
+                    # an archived waveform; only regular files can be trace artifacts.
                     continue
                 st = known.stat()
             except OSError:
@@ -1003,8 +1006,15 @@ def run_simulation(
             )
 
     def _is_fresh(path: Path, snapshot: dict[Path, tuple[int, ...]]) -> bool:
-        """True when this run produced `path`: it is new or its signature changed."""
+        """True when this run produced `path`: a new or changed regular file.
+
+        Directories and symlinks are never artifacts of this run: a directory named
+        `sim.vcd` would make later queries fail, and a link may point at an archived
+        waveform this run never wrote.
+        """
         try:
+            if path.is_symlink() or not path.is_file():
+                return False
             st = path.stat()
         except OSError:
             return False

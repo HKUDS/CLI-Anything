@@ -1438,6 +1438,81 @@ class TestWaveformEngine:
         assert res["passed"] is True
         assert res["trace_file"] == str(run_dir / "published.vcd")
 
+    def test_new_symlink_to_archive_is_not_relocated(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        archive = tmp_path / "archive"
+        archive.mkdir()
+        archived = archive / "old.vcd"
+        archived.write_text(
+            "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! a $end\n"
+            "$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+        )
+        # The run only creates a symlink to an archived waveform outside the run directory
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            f"ln -sf '{archived}' latest.vcd\n"
+            "echo 'RUN_OK'\n"
+        )
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="symlink_archive", top_module="tb", work_dir=str(fake_bin_dir))
+        _record_build(sess, fake_bin)
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="published.vcd")
+        run_dir = tmp_path / "sym_runs"
+        res = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert res["passed"] is True
+        assert res["trace_file"] is None
+        assert archived.is_file(), "an archived waveform was moved out of its original location"
+
+    def test_directories_are_not_published_as_artifacts(self, tmp_path: Path):
+        fake_bin_dir = tmp_path / "obj_dir"
+        fake_bin_dir.mkdir(parents=True)
+        fake_bin = fake_bin_dir / "Vtb"
+        # The simulator creates directories with the artifact names and writes nothing
+        fake_bin.write_text(
+            "#!/bin/sh\n"
+            "mkdir -p sim.vcd coverage.dat\n"
+            "echo 'RUN_OK'\n"
+        )
+        fake_bin.chmod(0o755)
+
+        sess = Session()
+        proj_mod.create_project(sess, name="dir_artifacts", top_module="tb", work_dir=str(fake_bin_dir))
+        proj_mod.configure_trace(sess, enabled=True, fmt="vcd", trace_file="sim.vcd")
+        proj_mod.configure_coverage(sess, enabled=True, mode="all", dat_file="coverage.dat")
+        _record_build(sess, fake_bin)
+        run_dir = tmp_path / "dir_art_runs"
+        res = sim_mod.run_simulation(sess, cwd=str(run_dir))
+        assert res["passed"] is True
+        assert res["trace_file"] is None
+        assert res["coverage_file"] is None
+        assert (run_dir / "sim.vcd").is_dir()
+
+    def test_escaped_vcd_reference_keeps_bracket_suffix(self, tmp_path: Path):
+        # Brackets belong to an escaped identifier, not to a packed-range suffix
+        vcd = tmp_path / "escaped_refs.vcd"
+        vcd.write_text(
+            "$timescale 1ns $end\n"
+            "$scope module top $end\n"
+            "$var wire 8 ! \\data[7:0] $end\n"
+            '$var wire 8 " \\data[15:8] $end\n'
+            "$upscope $end\n"
+            "$enddefinitions $end\n"
+            "#0\n"
+            "b00000001 !\n"
+            'b00000010 "\n'
+            "#10\n"
+            "b00000011 !\n"
+        )
+        hier = wave_mod.list_hierarchy(str(vcd))
+        assert hier["signal_count"] == 2
+        assert {s["name"] for s in hier["signals"]} == {"\\data[7:0]", "\\data[15:8]"}
+        at_0 = wave_mod.query_slice(str(vcd), ["\\data[7:0]"], start_time=0, end_time=0)
+        assert at_0["samples"][0]["values"]["top.\\data[7:0]"] == "0x01"
+
     def test_open_project_invalidates_replaced_artifacts(self, tmp_path: Path, monkeypatch):
         from cli_anything.verilator import verilator_cli
 

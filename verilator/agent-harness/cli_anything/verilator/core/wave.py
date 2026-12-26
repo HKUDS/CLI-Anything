@@ -274,7 +274,13 @@ def parse_vcd(vcd_path: str) -> VcdWaveform:
                             msb = int(m.group("msb")) if m.group("msb") else None
                             lsb = int(m.group("lsb")) if m.group("lsb") else None
 
-                            if msb is None:
+                            if raw_name.startswith("\\"):
+                                # Escaped references keep their complete name: the brackets
+                                # belong to the identifier (`\data[7:0]`), not to a packed
+                                # range suffix, so compact-range normalisation must not
+                                # collapse distinct references onto the same signal.
+                                pass
+                            elif msb is None:
                                 rm = _RANGE_SUFFIX_RE.match(raw_name)
                                 if rm and rm.group("lsb") is not None:
                                     raw_name = rm.group("base")
