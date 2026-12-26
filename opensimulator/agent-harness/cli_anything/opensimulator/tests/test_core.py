@@ -1,6 +1,7 @@
 """Unit tests for the REST console backend (no server required)."""
 
 import json
+import urllib.request
 
 import pytest
 
@@ -121,3 +122,34 @@ def test_run_raises_console_error_on_prompt_timeout(monkeypatch):
 
     with pytest.raises(ConsoleError):
         console.run("save oar region.oar", settle=0, timeout=0.05)
+
+
+def test_run_timeout_error_uses_redacted_command(monkeypatch):
+    console = OpenSimConsole(url="http://x", user="u", password="p")
+    monkeypatch.setattr(console, "_start_session", lambda: "sid")
+    monkeypatch.setattr(
+        console,
+        "_read_responses",
+        lambda sid: '<ConsoleSession><Line Number="2" Prompt="false" Input="false">'
+        "partial</Line></ConsoleSession>",
+    )
+    monkeypatch.setattr(console, "_req", lambda *a, **k: "")
+
+    cmd = 'save iar "Alice" "Chung" "/" "secret-value" a.iar'
+    redacted = 'save iar "Alice" "Chung" "/" "***" a.iar'
+    with pytest.raises(ConsoleError) as exc:
+        console.run(cmd, redacted_command=redacted, settle=0, timeout=0.05)
+    message = str(exc.value)
+    assert "secret-value" not in message
+    assert "***" in message
+
+
+def test_req_wraps_transport_timeout_in_console_error(monkeypatch):
+    console = OpenSimConsole(url="http://x", user="u", password="p")
+
+    def stall(*args, **kwargs):
+        raise TimeoutError("the read timed out")
+
+    monkeypatch.setattr(urllib.request, "urlopen", stall)
+    with pytest.raises(ConsoleError):
+        console._req("/ReadResponses/sid/")

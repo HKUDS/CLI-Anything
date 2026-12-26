@@ -120,6 +120,11 @@ class OpenSimConsole:
                 "Cannot reach the OpenSim console at %s: %s"
                 % (self.base, exc.reason)
             ) from exc
+        except TimeoutError as exc:
+            raise ConsoleError(
+                "Timed out talking to the OpenSim console at %s: %s"
+                % (self.base, exc)
+            ) from exc
 
     def _start_session(self):
         if not self.user or not self.password:
@@ -176,9 +181,10 @@ class OpenSimConsole:
                 break
 
         if not prompt_seen:
+            shown = redacted_command if redacted_command is not None else command
             raise ConsoleError(
                 "Timed out after %.1fs waiting for the console prompt after "
-                "command %r" % (timeout, command)
+                "command %r" % (timeout, shown)
             )
 
         lines = [

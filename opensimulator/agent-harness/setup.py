@@ -27,7 +27,7 @@ setup(
     packages=find_namespace_packages(include=["cli_anything.*"]),
     include_package_data=True,
     package_data={
-        "cli_anything.opensimulator": ["skills/*.md"],
+        "cli_anything.opensimulator": ["README.md", "skills/*.md"],
     },
     entry_points={
         "console_scripts": [
