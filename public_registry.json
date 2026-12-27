@@ -541,7 +541,7 @@
     {
       "name": "creative-figma",
       "display_name": "Creative Figma CLI",
-      "version": "0.1.1",
+      "version": "0.1.4",
       "description": "Unofficial CLI for AI agents to create and revise editable Figma layers, preserve drafts, and verify each change with a fresh read.",
       "category": "design",
       "requires": "Node.js >= 22.13, Figma Desktop on macOS or a dedicated Chrome profile for live editing",
