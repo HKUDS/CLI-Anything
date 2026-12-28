@@ -255,7 +255,7 @@ Use the CLI-Anything generator when you need a new harness for software, a codeb
 
 - **Python 3.10+**
 - Target software or source repo available locally or online
-- A supported AI coding agent: [Claude Code](#-claude-code) | [Cursor](#-cursor) | [Pi](#-pi-coding-agent) | [OpenClaw](#-openclaw) | [OpenCode](#-opencode) | [Codex](#-codex) | [Hermes](#-hermes) | [Reasonix](#-reasonix) | [Qodercli](#-qodercli) | [GitHub Copilot CLI](#-github-copilot-cli) | [More Platforms](#-more-platforms-coming-soon)
+- A supported AI coding agent: [Claude Code](#-claude-code) | [Cursor](#-cursor) | [Pi](#-pi-coding-agent) | [OpenClaw](#-openclaw) | [OpenCode](#-opencode) | [Codex](#-codex) | [Hermes](#-hermes) | [Reasonix](#-reasonix) | [Rovo CLI](#-rovo-cli) | [Qodercli](#-qodercli) | [GitHub Copilot CLI](#-github-copilot-cli) | [More Platforms](#-more-platforms-coming-soon)
 
 ### Pick Your Agent Platform
 
@@ -722,6 +722,32 @@ The Reasonix skill adapts the same methodology used by the Claude Code plugin an
 Codex/Hermes skills, binding Reasonix's `bash`, `write_file`, `edit_file`,
 `multi_edit`, `grep`, `glob`, and optional `mcp__codegraph__search` / `mcp__codegraph__context` tools to the
 7-phase harness workflow while keeping the generated Python harness format unchanged.
+</details>
+
+<details>
+
+<summary><h4 id="-rovo-cli">⚡ Rovo CLI <sup><code>Experimental</code></sup> <sup><code>Community</code></sup></h4></summary>
+
+From the root of a CLI-Anything checkout, install the personal skill with Python 3.10 or later.
+
+**macOS or Linux**
+
+```bash
+python3 rovo-skill/scripts/install.py
+```
+
+**Windows PowerShell**
+
+```powershell
+py -3 .\rovo-skill\scripts\install.py
+```
+
+The installer copies the skill and shared methodology to [Rovo CLI's personal skills directory](https://community.atlassian.com/forums/discussion/3315222/introducing-rovo-cli-beta) at `~/.rovo/skills/cli-anything`. It refuses to overwrite an existing skill and leaves `~/.rovodev` alone.
+
+Start a new Rovo CLI session in your workspace and try:
+
+> Use the cli-anything skill to validate the harness in ./gimp/agent-harness.
+
 </details>
 
 <details>
@@ -1500,6 +1526,7 @@ cli-anything/
 │   └── tests/                           # Installer resource-sync regression test
 ├── 🧭 hermes-skill/                     # Hermes Agent skill entry point
 ├── 🧠 reasonix-skill/                   # Reasonix skill entry point
+├── 🧭 rovo-skill/                       # Rovo CLI skill entry point
 ├── 🎨 gimp/agent-harness/               # GIMP CLI (107 tests)
 ├── 🧊 blender/agent-harness/            # Blender CLI (208 tests)
 ├── ✏️ inkscape/agent-harness/            # Inkscape CLI (202 tests)
