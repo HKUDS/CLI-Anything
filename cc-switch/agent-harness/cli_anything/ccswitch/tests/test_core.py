@@ -901,3 +901,131 @@ def test_all_command_groups(runner):
     assert "usage" in result.output
     assert "settings" in result.output
     assert "sessions" in result.output
+
+
+@pytest.mark.parametrize("settings,expected", [
+    ({"currentProviderCodex": "local"}, "local"),
+    ({"currentProviderCodex": "missing"}, "old"),
+    ({"currentProviderCodex": None}, "old"),
+    ({"currentProviderCodex": 42}, "old"),
+    ({"currentProviderCodex": "other-app"}, "old"),
+    ({}, "old"),
+    (None, "old"),
+    ("{broken", "old"),
+])
+def test_effective_provider_subprocess(tmp_path, monkeypatch, settings, expected):
+    import subprocess
+
+    unrelated = tmp_path / "unrelated-home"
+    monkeypatch.setenv("CCSWITCH_HOME", str(unrelated))
+    (unrelated / ".cc-switch").mkdir(parents=True)
+    (unrelated / ".cc-switch" / "settings.json").write_text(
+        json.dumps({"currentProviderCodex": "local"})
+    )
+    db_path = tmp_path / "cc-switch.db"
+    conn = _init_cli_db(db_path)
+    conn.executemany("INSERT INTO providers VALUES (?, ?, ?, ?, ?, ?, ?)", [
+        ("old", "codex", "Old", "default", 1, 0, "{}"),
+        ("local", "codex", "Local", "default", 0, 1, "{}"),
+        ("local", "gemini", "Gemini Local", "default", 1, 0, "{}"),
+        ("other-app", "gemini", "Other App", "default", 0, 1, "{}"),
+    ])
+    conn.commit()
+    conn.close()
+    settings_path = tmp_path / "settings.json"
+    if settings is not None:
+        settings_path.write_text(settings if isinstance(settings, str) else json.dumps(settings))
+    original = settings_path.read_bytes() if settings_path.exists() else None
+
+    def run(*args):
+        import shutil
+        installed = shutil.which("cli-anything-ccswitch")
+        command = [installed] if installed else [
+            sys.executable, "-m", "cli_anything.ccswitch.ccswitch_cli",
+        ]
+        return subprocess.check_output([*command, "--db", str(db_path), *args], text=True)
+
+    data = json.loads(run("--json", "status"))
+    assert data["current"] == {"codex": expected.title(), "gemini": "Gemini Local"}
+    assert expected.title() in run("status")
+    for args in [("providers", "list"), ("providers", "list", "--app", "codex")]:
+        rows = json.loads(run("--json", *args))
+        codex_rows = [row for row in rows if row.get("app_type", "codex") == "codex"]
+        assert {row["id"]: row["is_current"] for row in codex_rows} == {
+            "old": int(expected == "old"), "local": int(expected == "local"),
+        }
+    data = json.loads(run("--json", "providers", "get", "local", "--app", "codex"))
+    assert data["is_current"] == int(expected == "local")
+    assert f"Current: {expected == 'local'}" in run("providers", "get", "local", "--app", "codex")
+    assert (settings_path.read_bytes() if settings_path.exists() else None) == original
+    with sqlite3.connect(db_path) as db:
+        assert db.execute("SELECT id FROM providers WHERE app_type='codex' AND is_current=1").fetchone()[0] == "old"
+
+
+def test_set_current_updates_device_preference(runner, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("CCSWITCH_HOME", str(tmp_path / "unrelated-home"))
+    db_path = tmp_path / "cc-switch.db"
+    conn = _init_cli_db(db_path)
+    conn.executemany("INSERT INTO providers VALUES (?, ?, ?, ?, ?, ?, ?)", [
+        ("old", "codex", "Old", "default", 1, 0, json.dumps({"config": 'model = "old"'})),
+        ("local", "codex", "Local", "default", 0, 1, json.dumps({"config": 'model = "local"'})),
+    ])
+    conn.commit()
+    conn.close()
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text(json.dumps({"currentProviderCodex": "local", "currentProviderGemini": "keep", "showInTray": True}))
+    result = runner.invoke(cli, ["--db", str(db_path), "providers", "set-current", "old", "--app", "codex"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(settings_path.read_text()) == {
+        "currentProviderCodex": "old", "currentProviderGemini": "keep", "showInTray": True,
+    }
+    assert 'model = "old"' in (tmp_path / ".codex" / "config.toml").read_text()
+    result = runner.invoke(cli, ["--db", str(db_path), "--json", "status"])
+    assert json.loads(result.output)["current"]["codex"] == "Old"
+
+
+def test_effective_provider_default_db(runner, tmp_path, monkeypatch):
+    monkeypatch.setenv("CCSWITCH_HOME", str(tmp_path))
+    config_dir = tmp_path / ".cc-switch"
+    config_dir.mkdir()
+    db = _init_cli_db(config_dir / "cc-switch.db")
+    db.executemany("INSERT INTO providers VALUES (?, ?, ?, ?, ?, ?, ?)", [
+        ("db", "claude", "DB", "default", 1, 0, "{}"),
+        ("device", "claude", "Device", "default", 0, 1, "{}"),
+    ])
+    db.commit()
+    db.close()
+    (config_dir / "settings.json").write_text(json.dumps({"currentProviderClaude": "device"}))
+    result = runner.invoke(cli, ["--json", "status"])
+    assert result.exit_code == 0
+    assert json.loads(result.output)["current"] == {"claude": "Device"}
+
+
+def test_set_current_settings_write_failure_rolls_back_database(runner, tmp_path, monkeypatch):
+    from cli_anything.ccswitch import ccswitch_cli
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    db_path = tmp_path / "cc-switch.db"
+    db = _init_cli_db(db_path)
+    db.executemany("INSERT INTO providers VALUES (?, ?, ?, ?, ?, ?, ?)", [
+        ("old", "codex", "Old", "default", 1, 0, json.dumps({"config": 'model = "old"'})),
+        ("new", "codex", "New", "default", 0, 1, json.dumps({"config": 'model = "new"'})),
+    ])
+    db.commit()
+    db.close()
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text(json.dumps({"currentProviderCodex": "old"}))
+    original = settings_path.read_bytes()
+    def fail_settings_write(path, data):
+        raise OSError("fixture write error")
+    monkeypatch.setattr(ccswitch_cli, "_write_json_config", fail_settings_write)
+    result = runner.invoke(cli, ["--db", str(db_path), "providers", "set-current", "new", "--app", "codex"])
+    assert result.exit_code != 0
+    assert "live app config may have changed" in result.output
+    assert "database switch was not committed" in result.output
+    assert settings_path.read_bytes() == original
+    with sqlite3.connect(db_path) as db:
+        assert db.execute("SELECT id FROM providers WHERE is_current=1").fetchone()[0] == "old"

@@ -3,7 +3,7 @@ from setuptools import setup, find_namespace_packages
 
 setup(
     name="cli-anything-ccswitch",
-    version="1.0.0",
+    version="1.0.1",
     description="CLI interface for CC Switch — manage AI coding tool configurations",
     author="cli-anything contributors",
     python_requires=">=3.10",

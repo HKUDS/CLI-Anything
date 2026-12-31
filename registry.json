@@ -46,7 +46,7 @@
     {
       "name": "cc-switch",
       "display_name": "CC Switch",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "description": "Manage AI coding tool configurations - inspect providers, skills, MCP servers, usage stats, and proxy settings",
       "requires": "CC Switch installed with active database",
       "homepage": "https://github.com/HKUDS/CLI-Anything",
