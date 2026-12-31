@@ -15,14 +15,51 @@ import json as _json
 import os as _os
 import sys
 import tempfile as _tempfile
+from pathlib import Path
 from collections.abc import Mapping
 from copy import deepcopy as _deepcopy
 import click
 import tomlkit
 
-from .utils.db import connect_db, load_config, load_settings, VALID_APP_TYPES
+from .utils.db import connect_db, get_settings_path, load_config, load_settings, VALID_APP_TYPES
 
 _MANAGED_APPS = VALID_APP_TYPES
+# CC Switch's exclusive-provider apps store a device-local selection that
+# takes precedence over the synced database marker (settings.rs).
+_CURRENT_PROVIDER_KEYS = {
+    "claude": "currentProviderClaude",
+    "codex": "currentProviderCodex",
+    "gemini": "currentProviderGemini",
+}
+
+
+def _provider_settings(db_path):
+    # Never combine an overridden database with the default home's settings.
+    path = Path(db_path).parent / "settings.json" if db_path else get_settings_path()
+    try:
+        data = _json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    return path, data if isinstance(data, dict) else {}
+
+
+def _local_provider_ids(db, db_path) -> dict[str, str]:
+    _, settings = _provider_settings(db_path)
+    result = {}
+    for app, key in _CURRENT_PROVIDER_KEYS.items():
+        provider_id = settings.get(key)
+        if isinstance(provider_id, str) and provider_id and db.execute(
+            "SELECT 1 FROM providers WHERE app_type=? AND id=?", (app, provider_id),
+        ).fetchone():
+            result[app] = provider_id
+    return result
+
+
+def _with_effective_current(row, app, local_ids):
+    data = dict(row)
+    if app in local_ids:
+        data["is_current"] = int(data["id"] == local_ids[app])
+    return data
 
 # ──────────────────────────────────────────────
 # Shared helpers
@@ -202,9 +239,13 @@ def _show_status(ctx: click.Context) -> None:
         # Count providers
         prov_count = db.execute("SELECT COUNT(*) FROM providers").fetchone()[0]
         # Current provider per app
-        cur = db.execute(
-            "SELECT app_type, name FROM providers WHERE is_current=1 ORDER BY app_type"
-        ).fetchall()
+        local_ids = _local_provider_ids(db, ctx.obj.get("db_path"))
+        cur = [
+            data for row in db.execute(
+                "SELECT app_type, id, name, is_current FROM providers ORDER BY app_type"
+            )
+            if (data := _with_effective_current(row, row["app_type"], local_ids))["is_current"]
+        ]
         # Skill count
         skill_count = db.execute("SELECT COUNT(*) FROM skills").fetchone()[0]
         # MCP count
@@ -262,6 +303,9 @@ def providers_list(ctx: click.Context, app: str | None) -> None:
                 "FROM providers ORDER BY app_type, sort_index"
             ).fetchall()
 
+        local_ids = _local_provider_ids(db, ctx.obj.get("db_path"))
+        rows = [_with_effective_current(row, app or row["app_type"], local_ids) for row in rows]
+
         if ctx.obj.get("json_mode"):
             _json.dump([dict(r) for r in rows], sys.stdout, indent=2, default=str)
             return
@@ -296,7 +340,7 @@ def providers_get(ctx: click.Context, provider_id: str, app: str) -> None:
             click.echo(f"Provider '{provider_id}' not found for app '{app}'", err=True)
             raise SystemExit(1)
 
-        data = dict(row)
+        data = _with_effective_current(row, app, _local_provider_ids(db, ctx.obj.get("db_path")))
         # Parse settings_config JSON
         data["settings_config"] = _json.loads(data["settings_config"])
 
@@ -340,7 +384,20 @@ def providers_set_current(ctx: click.Context, provider_id: str, app: str) -> Non
             "UPDATE providers SET is_current=1 WHERE id=? AND app_type=?", (provider_id, app)
         )
 
+        # Keep an existing device-local selection consistent with the CLI
+        # switch, without creating or overwriting an unrelated settings file.
+        key = _CURRENT_PROVIDER_KEYS.get(app)
         _write_live_config(app, db)
+        settings_path, settings = _provider_settings(ctx.obj.get("db_path"))
+        if key and isinstance(settings.get(key), str) and settings[key] != provider_id:
+            settings[key] = provider_id
+            try:
+                _write_json_config(settings_path, settings)
+            except OSError as exc:
+                raise click.ClickException(
+                    f"Could not update device provider settings; the live app config "
+                    f"may have changed but the database switch was not committed: {exc}"
+                ) from exc
         db.commit()
         click.echo(f"Switched {app} to provider: {row['name']}")
     finally:
