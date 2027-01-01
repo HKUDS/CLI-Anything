@@ -36,6 +36,9 @@ ODF_NS = {
     "xlink": "http://www.w3.org/1999/xlink",
 }
 
+# OpenFormula namespace, bound to the "of:" prefix of table:formula values
+OPENFORMULA_NS = "urn:oasis:names:tc:opendocument:xmlns:of:1.2"
+
 # MIME types for ODF document types
 ODF_MIMETYPES = {
     "writer": "application/vnd.oasis.opendocument.text",
@@ -73,6 +76,11 @@ def create_content_xml(doc_type: str, project: Dict[str, Any]) -> str:
 
     # Root element
     root = ET.Element(_ns("office", "document-content"))
+    if doc_type == "calc":
+        # "of:" only appears inside table:formula attribute values, so
+        # ElementTree never declares it. Without the declaration LibreOffice
+        # cannot resolve the prefix and every formula evaluates to an error.
+        root.set("xmlns:of", OPENFORMULA_NS)
     root.set(_nsattr("office", "version"), "1.2")
 
     # Automatic styles

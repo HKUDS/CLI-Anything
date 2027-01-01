@@ -895,6 +895,22 @@ class TestCalcToXLSX:
         print(f"\n  CSV output: {result['output']} ({result['file_size']:,} bytes)")
         print(f"  CSV content:\n{content}")
 
+    def test_calc_formulas_are_evaluated(self, tmp_dir):
+        proj = create_document(doc_type="calc", name="Formula Test")
+        set_cell(proj, "A1", "12000", cell_type="float")
+        set_cell(proj, "A2", "25", cell_type="float")
+        set_cell(proj, "A3", "10", cell_type="float")
+        set_cell(proj, "B1", "0", cell_type="float", formula="=A1/(A2-A3)")
+        set_cell(proj, "B2", "0", cell_type="float", formula="=SUM(A1:A3)")
+        set_cell(proj, "B3", "0", cell_type="float", formula="=IF(A1>5;1;2)")
+
+        csv_path = os.path.join(tmp_dir, "formulas.csv")
+        export(proj, csv_path, preset="csv", overwrite=True)
+
+        with open(csv_path) as f:
+            rows = [line.strip().split(",") for line in f if line.strip()]
+        assert [row[1] for row in rows] == ["800", "12035", "1"]
+
     def test_calc_to_pdf(self, tmp_dir):
         proj = create_document(doc_type="calc", name="PDF Calc")
         set_cell(proj, "A1", "Budget Item")
