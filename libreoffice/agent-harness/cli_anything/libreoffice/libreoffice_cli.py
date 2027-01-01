@@ -443,7 +443,8 @@ def calc_rename_sheet(index, name):
 @click.argument("value")
 @click.option("--type", "cell_type", default="string", help="Cell type: string, float")
 @click.option("--sheet", "-s", type=int, default=0, help="Sheet index")
-@click.option("--formula", type=str, default=None, help="Cell formula")
+@click.option("--formula", type=str, default=None,
+              help="Cell formula, e.g. '=SUM(A1:A3)'. Separate arguments with ';'")
 @handle_error
 def calc_set_cell(ref, value, cell_type, sheet, formula):
     """Set a cell value."""
