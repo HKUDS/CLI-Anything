@@ -125,3 +125,28 @@ The test suite should cover three layers:
 3. subprocess tests against the installed `cli-anything-qgis` executable
 
 That combination checks both the library layer and the packaging/runtime contract.
+
+## Windows (OSGeo4W) runtime notes
+
+The standard QGIS Windows installers (the OSGeo4W-based MSI and the OSGeo4W
+network installer) do not expose PyQGIS or `qgis_process` to an ordinary Python
+environment:
+
+- `import qgis.core` only works inside QGIS's bundled Python, after
+  `bin\o4w_env.bat` sets `PATH`, `PYTHONPATH`, `QGIS_PREFIX_PATH` and
+  `QT_PLUGIN_PATH`.
+- `qgis_process.exe` lives in `apps\qgis-ltr\bin` (or `apps\qgis\bin`), which
+  is not on `PATH`. `bin` only ships `qgis_process-qgis-ltr.bat`, so the
+  harness's `find_qgis_process()` cannot find it.
+
+To run the harness on Windows, install it into a directory QGIS's bundled
+Python can import, then launch it through a wrapper that captures the
+`o4w_env.bat` environment once, adds `apps\qgis-ltr\bin` to `PATH`, sets
+`QGIS_PREFIX_PATH`, `QT_PLUGIN_PATH` and `PYTHONPATH`, and starts
+`<QGIS>\bin\python.exe -m cli_anything.qgis <args>` directly (not through a
+`.cmd`/`.bat` wrapper, whose `%*` corrupts non-ASCII arguments). Avoid
+`QT_QPA_PLATFORM=offscreen` on Windows: without a font database, layout
+exports render glyphs as boxes.
+
+The full step-by-step setup is in
+[`cli_anything/qgis/README.md`](cli_anything/qgis/README.md#windows-osgeo4w).

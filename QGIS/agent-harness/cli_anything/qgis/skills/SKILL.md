@@ -13,6 +13,23 @@ Use this skill when you need to inspect or modify QGIS projects from the termina
 - PyQGIS importable from the Python environment running the CLI
 - Python 3.10+
 
+### Windows (OSGeo4W)
+
+Standard QGIS Windows installers keep PyQGIS and `qgis_process.exe` inside the
+QGIS install (`bin\o4w_env.bat`, `apps\qgis-ltr\bin`), so the harness does not
+work from an ordinary Python. Install it into QGIS's bundled Python and launch
+it through a wrapper that captures the `o4w_env.bat` environment and adds
+`apps\qgis-ltr\bin` to `PATH`:
+
+```powershell
+uv pip install --python "<QGIS>\apps\Python312\python.exe" --target <dir> "git+https://github.com/HKUDS/CLI-Anything.git#subdirectory=QGIS/agent-harness"
+```
+
+- Call `o4w_env.bat` once to capture its environment (`cmd /c "call o4w_env.bat && set"`), then start `<QGIS>\bin\python.exe -m cli_anything.qgis <args>` with that environment plus `apps\qgis-ltr\bin` on `PATH`, `QGIS_PREFIX_PATH`, `QT_PLUGIN_PATH` and `PYTHONPATH`.
+- Do not forward arguments through a `.cmd`/`.bat` wrapper (`%*` corrupts non-ASCII text such as `Demostración` or `30 × 20 m`); pass the argument list directly.
+- Do not set `QT_QPA_PLATFORM=offscreen` on Windows: it has no font database and layout exports render every glyph as a box.
+- See [`README.md`](../README.md#windows-osgeo4w) for the full steps.
+
 ## Agent guidance
 
 - Prefer `--json` for all machine-driven use.

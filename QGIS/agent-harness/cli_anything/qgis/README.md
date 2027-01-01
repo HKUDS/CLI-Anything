@@ -58,6 +58,44 @@ cli-anything-qgis --help
 cli-anything-qgis --json process help native:printlayouttopdf
 ```
 
+### Windows (OSGeo4W)
+
+The standard QGIS Windows installers (the OSGeo4W-based MSI and the OSGeo4W
+network installer) do not expose PyQGIS or `qgis_process` to an ordinary
+Python environment:
+
+- `import qgis.core` only works inside QGIS's bundled Python, after
+  `bin\o4w_env.bat` has set `PATH`, `PYTHONPATH`, `QGIS_PREFIX_PATH` and
+  `QT_PLUGIN_PATH`.
+- `qgis_process.exe` lives in `apps\qgis-ltr\bin` (or `apps\qgis\bin`), which
+  is not on `PATH`. The `bin` folder only ships
+  `qgis_process-qgis-ltr.bat`, so `find_qgis_process()` does not see it.
+
+A setup that works on Windows 11 with QGIS 3.44.15 LTR:
+
+1. Install the harness into a location QGIS's own Python can import, for
+   example:
+
+   ```powershell
+   uv pip install --python "<QGIS>\apps\Python312\python.exe" --target <dir> "git+https://github.com/HKUDS/CLI-Anything.git#subdirectory=QGIS/agent-harness"
+   ```
+
+2. Run it through a small launcher. Call `o4w_env.bat` once only to capture
+   its environment (`cmd /c "call o4w_env.bat && set"`), then add
+   `apps\qgis-ltr\bin` to `PATH`, set `QGIS_PREFIX_PATH`, `QT_PLUGIN_PATH` and
+   `PYTHONPATH`, and start `<QGIS>\bin\python.exe -m cli_anything.qgis <args>`
+   with `subprocess.call([...], env=env)`.
+
+Two pitfalls to avoid:
+
+- **Do not forward arguments through a `.cmd`/`.bat` wrapper.** Passing user
+  arguments through `cmd.exe` (`%*`) corrupts non-ASCII text, so layout labels
+  such as `Demostración` or `30 × 20 m` arrive garbled. Pass the argument list
+  directly (`CreateProcessW`) to keep them intact.
+- **Do not set `QT_QPA_PLATFORM=offscreen` on Windows.** The offscreen
+  platform has no font database there, so layout exports render every glyph
+  as a box. Use the default platform.
+
 ## Agent guidance
 
 Prefer `--json` unless a human-readable summary is specifically more useful.
